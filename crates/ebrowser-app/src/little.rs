@@ -163,7 +163,7 @@ impl AppDelegate {
         let page = match configuration {
             Some(c) => unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, c) },
             None => {
-                let c = unsafe { WKWebViewConfiguration::new(mtm) };
+                let c = self.page_configuration();
                 unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &c) }
             }
         };
@@ -325,7 +325,7 @@ impl AppDelegate {
     }
 }
 
-fn app_delegate(mtm: objc2::MainThreadMarker) -> Option<Retained<AppDelegate>> {
+pub(crate) fn app_delegate(mtm: objc2::MainThreadMarker) -> Option<Retained<AppDelegate>> {
     use objc2::Message;
     let delegate = objc2_app_kit::NSApplication::sharedApplication(mtm).delegate()?;
     let any: &AnyObject = ProtocolObject::as_ref(&*delegate);

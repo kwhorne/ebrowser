@@ -18,3 +18,4 @@ base64.workspace = true
 percent-encoding = "2"
 serde.workspace = true
 serde_json.workspace = true
+security-framework = "3.7.0"

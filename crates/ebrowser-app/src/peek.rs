@@ -122,7 +122,7 @@ impl AppDelegate {
         let page = match configuration {
             Some(config) => unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, config) },
             None => {
-                let config = unsafe { WKWebViewConfiguration::new(mtm) };
+                let config = self.page_configuration();
                 unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &config) }
             }
         };

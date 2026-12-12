@@ -7,7 +7,9 @@ mod floating;
 mod drag;
 mod library;
 mod little;
+mod passwords;
 mod peek;
+mod settings;
 mod sidebar;
 mod split;
 mod ui;
@@ -26,7 +28,7 @@ use ebrowser_core::{AppSettings, Id, SidebarDocument, SpaceTheme, Timestamp};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{
+use objc2_app_kit::{NSPopUpButton, 
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBackingStoreType,
     NSBox, NSButton, NSControl, NSControlTextEditingDelegate, NSEventModifierFlags, NSPasteboard, NSPasteboardTypeString,
     NSTextFieldDelegate, NSTextView, NSFocusRingType, NSMenu, NSMenuDelegate, NSMenuItem, NSTableColumn, NSTableView,
@@ -107,6 +109,8 @@ struct Ivars {
     float: floating::FloatIvars,
     peek: peek::PeekIvars,
     little: little::LittleIvars,
+    logins: passwords::LoginIvars,
+    settings_ui: settings::SettingsIvars,
     /// The panes a split row's menu names, by item tag.
     pane_menu_tabs: RefCell<Vec<Id>>,
 }
@@ -506,6 +510,42 @@ define_class!(
             self.menu_item_enabled(item)
         }
 
+        /// ⌘,.
+        #[unsafe(method(showSettings:))]
+        fn show_settings_action(&self, _sender: Option<&AnyObject>) {
+            self.show_settings();
+        }
+
+        #[unsafe(method(settingsSearchEngine:))]
+        fn settings_search_engine_action(&self, sender: &NSPopUpButton) {
+            self.settings_search_engine(sender.indexOfSelectedItem());
+        }
+
+        #[unsafe(method(settingsArchiveAfter:))]
+        fn settings_archive_after_action(&self, sender: &NSPopUpButton) {
+            self.settings_archive_after(sender.indexOfSelectedItem());
+        }
+
+        #[unsafe(method(settingsToggle:))]
+        fn settings_toggle_action(&self, sender: &NSButton) {
+            self.settings_toggle(sender.tag(), sender.state() == objc2_app_kit::NSControlStateValueOn);
+        }
+
+        #[unsafe(method(settingsImportChoice:))]
+        fn settings_import_choice_action(&self, sender: &NSButton) {
+            self.settings_import_choice(sender.tag(), sender.state() == objc2_app_kit::NSControlStateValueOn);
+        }
+
+        #[unsafe(method(settingsImport:))]
+        fn settings_import_action(&self, _sender: Option<&AnyObject>) {
+            self.import_from_arc();
+        }
+
+        #[unsafe(method(settingsRemoveLogin:))]
+        fn settings_remove_login_action(&self, sender: &NSButton) {
+            self.remove_login(sender.tag());
+        }
+
         /// ⌥⌘N.
         #[unsafe(method(newLittleWindow:))]
         fn new_little_window(&self, _sender: Option<&AnyObject>) {
@@ -689,6 +729,13 @@ define_class!(
 
         #[unsafe(method(closeTab:))]
         fn close_tab(&self, _sender: Option<&AnyObject>) {
+            if self.settings_is_key() {
+                let window = self.ivars().settings_ui.views.borrow().as_ref().map(|v| v.window.clone());
+                if let Some(w) = window {
+                    w.performClose(None);
+                }
+                return;
+            }
             // ⌘W: the Little Window with the keys, else the Peek, else the tab.
             if let Some(i) = self.key_little() {
                 // Not borrowed while it closes: closing takes it off the list.
@@ -862,6 +909,7 @@ impl AppDelegate {
             save_file(&settings_path, &settings);
         }
         *self.ivars().settings.borrow_mut() = settings;
+        self.load_logins();
         let (mut prefs, _) = load_file(&data_folder().join("windows.json"), WindowPrefs::default);
         let (archive, _) = load_file(&data_folder().join("archive.json"), Vec::new);
         let (history, _) = load_file::<Vec<HistoryEntry>>(&data_folder().join("history.json"), Vec::new);
@@ -1372,7 +1420,7 @@ impl AppDelegate {
             return p.clone();
         }
         let mtm = self.mtm();
-        let config = unsafe { WKWebViewConfiguration::new(mtm) };
+        let config = self.page_configuration();
         let page = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &config) };
         page.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         unsafe {
@@ -1550,6 +1598,8 @@ impl AppDelegate {
         let shift_cmd = cmd | NSEventModifierFlags::Shift;
 
         let app_menu = submenu(mtm, &bar, "ebrowser");
+        add_item(mtm, &app_menu, "Settings…", Some(sel!(showSettings:)), ",", cmd);
+        app_menu.addItem(&NSMenuItem::separatorItem(mtm));
         add_item(mtm, &app_menu, "Quit ebrowser", Some(sel!(terminate:)), "q", cmd);
 
         let file = submenu(mtm, &bar, "File");

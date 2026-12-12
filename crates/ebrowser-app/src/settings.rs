@@ -1,0 +1,437 @@
+//! Settings (⌘,), after Cra's settings window: General (search engine, archiving), Links (Peek and
+//! Little Windows), Passwords (what is saved, to remove) and Import (Arc's spaces, pinned tabs,
+//! folders and favorites, Today, archive and passwords).
+
+use std::cell::{Cell, RefCell};
+
+use ebrowser_core::import::{self, ImportChoice};
+use ebrowser_core::passwords;
+use ebrowser_core::settings::AutoArchiveThreshold;
+use ebrowser_core::typed::SearchEngine;
+use ebrowser_core::{Id, Timestamp};
+use objc2::rc::Retained;
+use objc2::sel;
+use objc2::{DefinedClass, MainThreadOnly};
+use objc2_app_kit::{
+    NSBackingStoreType, NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSPopUpButton, NSScrollView,
+    NSTabView, NSTabViewItem, NSTextField, NSView, NSWindow, NSWindowStyleMask,
+};
+use objc2_foundation::NSString;
+
+use crate::ui::{FlippedView, label, rect};
+use crate::{AppDelegate, data_folder, home_directory};
+
+const WIDTH: f64 = 620.0;
+const HEIGHT: f64 = 460.0;
+const LEFT: f64 = 32.0;
+
+pub const ENGINES: [SearchEngine; 5] = [SearchEngine::Google, SearchEngine::Duckduckgo, SearchEngine::Bing, SearchEngine::Kagi, SearchEngine::Startpage];
+const ARCHIVE_LABELS: [&str; 6] = ["12 hours", "24 hours", "7 days", "30 days", "90 days", "180 days"];
+
+/// The switches, by tag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    AutoArchive = 1,
+    PeekPinned = 2,
+    PeekShift = 3,
+    LittleOptionCommand = 4,
+}
+
+impl Switch {
+    const ALL: [Switch; 4] = [Switch::AutoArchive, Switch::PeekPinned, Switch::PeekShift, Switch::LittleOptionCommand];
+    fn from_tag(tag: isize) -> Option<Switch> {
+        Switch::ALL.into_iter().find(|s| *s as isize == tag)
+    }
+}
+
+/// What Import brings, by tag.
+const IMPORT_SPACES: isize = 10;
+const IMPORT_TODAY: isize = 11;
+const IMPORT_ARCHIVE: isize = 12;
+const IMPORT_PASSWORDS: isize = 13;
+
+pub struct SettingsViews {
+    pub window: Retained<NSWindow>,
+    logins: Retained<FlippedView>,
+    logins_scroll: Retained<NSScrollView>,
+    logins_count: Retained<NSTextField>,
+    import_status: Retained<NSTextField>,
+    import_result: Retained<NSTextField>,
+    import_button: Retained<NSButton>,
+    today_box: Retained<NSButton>,
+}
+
+#[derive(Default)]
+pub struct SettingsIvars {
+    pub views: RefCell<Option<SettingsViews>>,
+    /// Import's checkboxes: spaces, Today, archive, passwords.
+    choices: Cell<[bool; 4]>,
+    /// The logins Passwords lists, by row tag.
+    rows: RefCell<Vec<Id>>,
+}
+
+fn flipped(mtm: objc2::MainThreadMarker) -> Retained<FlippedView> {
+    FlippedView::new(mtm, rect(0.0, 0.0, WIDTH - 20.0, HEIGHT - 60.0))
+}
+
+fn checkbox(mtm: objc2::MainThreadMarker, title: &str, on: bool, tag: isize, target: &AnyObject, action: objc2::runtime::Sel, y: f64) -> Retained<NSButton> {
+    let b = unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str(title), Some(target), Some(action), mtm) };
+    b.setFrame(rect(LEFT, y, WIDTH - 2.0 * LEFT, 22.0));
+    b.setTag(tag);
+    b.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+    b
+}
+
+use objc2::runtime::AnyObject;
+
+fn heading(mtm: objc2::MainThreadMarker, text: &str, y: f64) -> Retained<NSTextField> {
+    let l = label(mtm, text, &NSFont::boldSystemFontOfSize(13.0), &NSColor::labelColor());
+    l.setFrame(rect(LEFT, y, WIDTH - 2.0 * LEFT, 18.0));
+    l
+}
+
+fn note(mtm: objc2::MainThreadMarker, text: &str, y: f64, height: f64) -> Retained<NSTextField> {
+    let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
+    l.setFont(Some(&NSFont::systemFontOfSize(11.5)));
+    l.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    l.setFrame(rect(LEFT, y, WIDTH - 2.0 * LEFT - 20.0, height));
+    l
+}
+
+fn popup(mtm: objc2::MainThreadMarker, items: &[&str], selected: usize, target: &AnyObject, action: objc2::runtime::Sel, x: f64, y: f64) -> Retained<NSPopUpButton> {
+    let p = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(x, y, 180.0, 26.0), false);
+    for i in items {
+        p.addItemWithTitle(&NSString::from_str(i));
+    }
+    p.selectItemAtIndex(selected as isize);
+    unsafe {
+        p.setTarget(Some(target));
+        p.setAction(Some(action));
+    }
+    p
+}
+
+impl AppDelegate {
+    pub(crate) fn settings_is_key(&self) -> bool {
+        let views = self.ivars().settings_ui.views.borrow();
+        views.as_ref().is_some_and(|v| v.window.isKeyWindow())
+    }
+
+    /// ⌘,: the window, made the first time.
+    pub(crate) fn show_settings(&self) {
+        if let Some(w) = self.ivars().settings_ui.views.borrow().as_ref().map(|v| v.window.clone()) {
+            self.refresh_logins();
+            self.refresh_import_status();
+            w.makeKeyAndOrderFront(None);
+            return;
+        }
+        let mtm = self.mtm();
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                rect(0.0, 0.0, WIDTH, HEIGHT),
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setTitle(&NSString::from_str("Settings"));
+        window.center();
+        let Some(content) = window.contentView() else { return };
+        let tabs = NSTabView::new(mtm);
+        tabs.setFrame(rect(10.0, 10.0, WIDTH - 20.0, HEIGHT - 20.0));
+        content.addSubview(&tabs);
+        let target = self.as_any();
+        let settings = self.ivars().settings.borrow().clone();
+
+        // General
+        let general = flipped(mtm);
+        general.addSubview(&heading(mtm, "Search", 20.0));
+        let engine_label = label(mtm, "Search engine", &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
+        engine_label.setFrame(rect(LEFT, 50.0, 160.0, 20.0));
+        general.addSubview(&engine_label);
+        let engine = ENGINES.iter().position(|e| *e == settings.search_engine).unwrap_or(0);
+        let labels: Vec<&str> = ENGINES.iter().map(|e| e.label()).collect();
+        general.addSubview(&popup(mtm, &labels, engine, target, sel!(settingsSearchEngine:), LEFT + 170.0, 46.0));
+        general.addSubview(&heading(mtm, "Tabs", 100.0));
+        general.addSubview(&checkbox(mtm, "Archive Today's tabs automatically", settings.auto_archive_enabled, Switch::AutoArchive as isize, target, sel!(settingsToggle:), 128.0));
+        let after_label = label(mtm, "Archive tabs after", &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
+        after_label.setFrame(rect(LEFT, 162.0, 160.0, 20.0));
+        general.addSubview(&after_label);
+        let after = AutoArchiveThreshold::ALL.iter().position(|t| *t == settings.auto_archive).unwrap_or(0);
+        general.addSubview(&popup(mtm, &ARCHIVE_LABELS, after, target, sel!(settingsArchiveAfter:), LEFT + 170.0, 158.0));
+        general.addSubview(&note(mtm, "Tabs in Today that you haven't looked at for this long go to the Archive, as in Arc. Pinned tabs and favorites stay.", 192.0, 34.0));
+        add_tab(mtm, &tabs, "General", &general);
+
+        // Links
+        let links = flipped(mtm);
+        links.addSubview(&heading(mtm, "Peek", 20.0));
+        links.addSubview(&checkbox(mtm, "Open links to other sites from pinned tabs in Peek", settings.peek_links_to_other_sites, Switch::PeekPinned as isize, target, sel!(settingsToggle:), 48.0));
+        links.addSubview(&checkbox(mtm, "Shift-click a link to open it in Peek", settings.peek_on_shift_click, Switch::PeekShift as isize, target, sel!(settingsToggle:), 76.0));
+        links.addSubview(&heading(mtm, "Little Windows", 120.0));
+        links.addSubview(&checkbox(mtm, "⌥⌘-click a link to open it in a Little Window", settings.little_window_on_option_command_click, Switch::LittleOptionCommand as isize, target, sel!(settingsToggle:), 148.0));
+        add_tab(mtm, &tabs, "Links", &links);
+
+        // Passwords
+        let pw = flipped(mtm);
+        let logins_count = label(mtm, "", &NSFont::boldSystemFontOfSize(13.0), &NSColor::labelColor());
+        logins_count.setFrame(rect(LEFT, 20.0, WIDTH - 2.0 * LEFT, 18.0));
+        pw.addSubview(&logins_count);
+        pw.addSubview(&note(mtm, "They fill in when you click into a site's sign-in field. Each password is encrypted with a key kept in your macOS Keychain.", 42.0, 32.0));
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(LEFT, 82.0, WIDTH - 2.0 * LEFT - 20.0, HEIGHT - 170.0));
+        scroll.setHasVerticalScroller(true);
+        scroll.setBorderType(objc2_app_kit::NSBorderType::BezelBorder);
+        let list = FlippedView::new(mtm, rect(0.0, 0.0, WIDTH - 2.0 * LEFT - 24.0, 10.0));
+        scroll.setDocumentView(Some(&list));
+        pw.addSubview(&scroll);
+        add_tab(mtm, &tabs, "Passwords", &pw);
+
+        // Import
+        let imp = flipped(mtm);
+        imp.addSubview(&heading(mtm, "Import from Arc", 20.0));
+        let import_status = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
+        import_status.setFrame(rect(LEFT, 44.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
+        imp.addSubview(&import_status);
+        let choices = [true, true, true, true];
+        self.ivars().settings_ui.choices.set(choices);
+        imp.addSubview(&checkbox(mtm, "Spaces, pinned tabs, folders and favorites", choices[0], IMPORT_SPACES, target, sel!(settingsImportChoice:), 88.0));
+        let today_box = checkbox(mtm, "Today's tabs", choices[1], IMPORT_TODAY, target, sel!(settingsImportChoice:), 114.0);
+        today_box.setFrame(rect(LEFT + 20.0, 114.0, WIDTH - 2.0 * LEFT - 20.0, 22.0));
+        imp.addSubview(&today_box);
+        imp.addSubview(&checkbox(mtm, "Archived tabs", choices[2], IMPORT_ARCHIVE, target, sel!(settingsImportChoice:), 140.0));
+        imp.addSubview(&checkbox(mtm, "Passwords", choices[3], IMPORT_PASSWORDS, target, sel!(settingsImportChoice:), 166.0));
+        imp.addSubview(&note(mtm, "macOS asks for your password to let ebrowser read Arc's saved passwords. Arc's spaces come in as new spaces next to yours; nothing in Arc changes.", 194.0, 34.0));
+        let import_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Import from Arc"), Some(target), Some(sel!(settingsImport:)), mtm) };
+        import_button.setFrame(rect(LEFT - 6.0, 236.0, 160.0, 32.0));
+        import_button.setKeyEquivalent(&NSString::from_str("\r"));
+        imp.addSubview(&import_button);
+        let import_result = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
+        import_result.setFrame(rect(LEFT, 278.0, WIDTH - 2.0 * LEFT - 20.0, 80.0));
+        imp.addSubview(&import_result);
+        add_tab(mtm, &tabs, "Import", &imp);
+
+        *self.ivars().settings_ui.views.borrow_mut() = Some(SettingsViews {
+            window: window.clone(),
+            logins: list,
+            logins_scroll: scroll,
+            logins_count,
+            import_status,
+            import_result,
+            import_button,
+            today_box,
+        });
+        self.refresh_logins();
+        self.refresh_import_status();
+        window.makeKeyAndOrderFront(None);
+    }
+
+    fn save_settings(&self) {
+        crate::save_file(&data_folder().join("settings.json"), &*self.ivars().settings.borrow());
+    }
+
+    pub(crate) fn settings_search_engine(&self, index: isize) {
+        let Some(engine) = ENGINES.get(index.max(0) as usize) else { return };
+        self.ivars().settings.borrow_mut().search_engine = *engine;
+        self.save_settings();
+    }
+
+    pub(crate) fn settings_archive_after(&self, index: isize) {
+        let Some(t) = AutoArchiveThreshold::ALL.get(index.max(0) as usize) else { return };
+        self.ivars().settings.borrow_mut().set_auto_archive(*t);
+        self.save_settings();
+    }
+
+    pub(crate) fn settings_toggle(&self, tag: isize, on: bool) {
+        let Some(switch) = Switch::from_tag(tag) else { return };
+        {
+            let mut s = self.ivars().settings.borrow_mut();
+            match switch {
+                Switch::AutoArchive => s.auto_archive_enabled = on,
+                Switch::PeekPinned => s.peek_links_to_other_sites = on,
+                Switch::PeekShift => s.peek_on_shift_click = on,
+                Switch::LittleOptionCommand => s.little_window_on_option_command_click = on,
+            }
+        }
+        self.save_settings();
+    }
+
+    pub(crate) fn settings_import_choice(&self, tag: isize, on: bool) {
+        let mut c = self.ivars().settings_ui.choices.get();
+        let Some(i) = [IMPORT_SPACES, IMPORT_TODAY, IMPORT_ARCHIVE, IMPORT_PASSWORDS].iter().position(|t| *t == tag) else { return };
+        c[i] = on;
+        self.ivars().settings_ui.choices.set(c);
+        self.refresh_import_status();
+    }
+
+    /// What Arc holds, and whether there is anything to import.
+    fn refresh_import_status(&self) {
+        let views = self.ivars().settings_ui.views.borrow();
+        let Some(v) = views.as_ref() else { return };
+        let dir = import::arc_support_dir(std::path::Path::new(&home_directory()));
+        let c = self.ivars().settings_ui.choices.get();
+        v.today_box.setEnabled(c[0]);
+        let text = if !import::arc_is_available(&dir) {
+            v.import_button.setEnabled(false);
+            "Arc was not found on this Mac.".to_string()
+        } else {
+            v.import_button.setEnabled(c.iter().any(|x| *x));
+            match import::arc_plan_from(&dir) {
+                Ok(plan) => {
+                    let n = plan.counts();
+                    let logins = passwords::chromium_profiles(&dir.join("User Data")).len();
+                    format!(
+                        "Found in Arc: {} {}, {} pinned {}, {} {}, {} {} in Today and {} archived {}{}.",
+                        n.spaces,
+                        plural(n.spaces, "space", "spaces"),
+                        n.pinned,
+                        plural(n.pinned, "tab", "tabs"),
+                        n.favorites,
+                        plural(n.favorites, "favorite", "favorites"),
+                        n.today,
+                        plural(n.today, "tab", "tabs"),
+                        n.archived,
+                        plural(n.archived, "tab", "tabs"),
+                        if logins > 0 { ", and saved passwords" } else { "" }
+                    )
+                }
+                Err(e) => e.to_string(),
+            }
+        };
+        v.import_status.setStringValue(&NSString::from_str(&text));
+    }
+
+    /// Import: Arc's sidebar into new spaces, its archive, and its passwords into logins.json.
+    pub(crate) fn import_from_arc(&self) {
+        let dir = import::arc_support_dir(std::path::Path::new(&home_directory()));
+        let [spaces, today, archive, logins] = self.ivars().settings_ui.choices.get();
+        let mut lines: Vec<String> = Vec::new();
+        if spaces || archive {
+            match import::arc_plan_from(&dir) {
+                Ok(mut plan) => {
+                    if !spaces {
+                        plan.spaces.clear();
+                    }
+                    let r = {
+                        let mut arch = self.ivars().archive.borrow_mut();
+                        self.with_doc(|d| import::apply(d, &mut arch, &plan, ImportChoice { today: spaces && today, archive }, Timestamp::now()))
+                    };
+                    if spaces {
+                        lines.push(format!(
+                            "{} {} with {} {} and {} {}.",
+                            r.spaces,
+                            plural(r.spaces, "space", "spaces"),
+                            r.tabs,
+                            plural(r.tabs, "tab", "tabs"),
+                            r.folders,
+                            plural(r.folders, "folder", "folders")
+                        ));
+                    }
+                    if archive {
+                        lines.push(format!("{} archived {}.", r.archived, plural(r.archived, "tab", "tabs")));
+                    }
+                    self.save();
+                    self.save_archive();
+                    self.reload_sidebar();
+                }
+                Err(e) => lines.push(e.to_string()),
+            }
+        }
+        if logins {
+            lines.push(self.import_arc_logins(&dir));
+        }
+        let text = format!("Imported from Arc:\n{}", lines.join("\n"));
+        if let Some(v) = self.ivars().settings_ui.views.borrow().as_ref() {
+            v.import_result.setStringValue(&NSString::from_str(&text));
+        }
+        self.refresh_logins();
+    }
+
+    fn import_arc_logins(&self, dir: &std::path::Path) -> String {
+        let secret = match crate::passwords::arc_secret() {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let Some(own) = self.own_key() else { return "Passwords: ebrowser could not use its Keychain item.".into() };
+        let arc = passwords::chromium_key(&secret);
+        match passwords::read_chromium_logins(&dir.join("User Data"), &arc) {
+            Ok(found) => {
+                let r = self.ivars().logins.store.borrow_mut().import(&found, &own, "Arc");
+                self.save_logins();
+                if r.kept > 0 {
+                    format!("{} {} ({} already saved).", r.added, plural(r.added, "password", "passwords"), r.kept)
+                } else {
+                    format!("{} {}.", r.added, plural(r.added, "password", "passwords"))
+                }
+            }
+            Err(passwords::ReadError::NotFound) => "No saved passwords in Arc.".into(),
+            Err(passwords::ReadError::Unreadable(e)) => format!("Could not read Arc's passwords ({e})."),
+        }
+    }
+
+    /// Passwords: a row per login, site and user, with Remove.
+    fn refresh_logins(&self) {
+        let mtm = self.mtm();
+        let views = self.ivars().settings_ui.views.borrow();
+        let Some(v) = views.as_ref() else { return };
+        for s in v.logins.subviews().to_vec() {
+            s.removeFromSuperview();
+        }
+        let store = self.ivars().logins.store.borrow();
+        let n = store.logins.len();
+        v.logins_count.setStringValue(&NSString::from_str(&format!("{n} saved {}", plural(n, "password", "passwords"))));
+        let width = v.logins_scroll.contentSize().width;
+        let row_h = 40.0;
+        let mut ids = Vec::new();
+        for (i, l) in store.logins.iter().enumerate() {
+            let y = i as f64 * row_h;
+            let site = label(mtm, &l.site(), &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
+            site.setFrame(rect(12.0, y + 4.0, width - 120.0, 17.0));
+            v.logins.addSubview(&site);
+            let who = if l.username.is_empty() { "No user name".to_string() } else { l.username.clone() };
+            let user = label(mtm, &who, &NSFont::systemFontOfSize(11.0), &NSColor::secondaryLabelColor());
+            user.setFrame(rect(12.0, y + 21.0, width - 120.0, 15.0));
+            v.logins.addSubview(&user);
+            let remove = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Remove"), Some(self.as_any()), Some(sel!(settingsRemoveLogin:)), mtm) };
+            remove.setFrame(rect(width - 96.0, y + 6.0, 84.0, 28.0));
+            remove.setTag(i as isize);
+            v.logins.addSubview(&remove);
+            ids.push(l.id);
+        }
+        let empty = n == 0;
+        if empty {
+            let none = label(mtm, "No saved passwords. Import them from Arc under Import.", &NSFont::systemFontOfSize(12.0), &NSColor::secondaryLabelColor());
+            none.setFrame(rect(12.0, 12.0, width - 24.0, 18.0));
+            v.logins.addSubview(&none);
+        }
+        let height = (n as f64 * row_h).max(v.logins_scroll.contentSize().height);
+        v.logins.setFrameSize(objc2_foundation::NSSize::new(width, height));
+        *self.ivars().settings_ui.rows.borrow_mut() = ids;
+    }
+
+    pub(crate) fn remove_login(&self, tag: isize) {
+        let id = self.ivars().settings_ui.rows.borrow().get(tag.max(0) as usize).copied();
+        let Some(id) = id else { return };
+        let site = self.ivars().logins.store.borrow().logins.iter().find(|l| l.id == id).map(|l| l.site()).unwrap_or_default();
+        let ok = crate::ui::ask(self.mtm(), &format!("Remove the saved password for {site}?"), "It is removed from ebrowser only.", "Remove", &[]);
+        if ok.is_none() {
+            return;
+        }
+        if self.ivars().logins.store.borrow_mut().remove(id) {
+            self.save_logins();
+        }
+        self.refresh_logins();
+    }
+}
+
+fn add_tab(mtm: objc2::MainThreadMarker, tabs: &NSTabView, title: &str, view: &NSView) {
+    let _ = mtm;
+    let item = NSTabViewItem::new();
+    item.setLabel(&NSString::from_str(title));
+    item.setView(Some(view));
+    tabs.addTabViewItem(&item);
+}
+
+fn plural<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
+    if n == 1 { one } else { many }
+}

@@ -48,7 +48,7 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
 - [ ] `keybindings.json` and the other fixtures
 - [ ] Choosing the tab shown after a close as Cra does (opener, tabs shown before), closed groups
 - [ ] Sidebar width from windows.json is used, but cannot be dragged yet
-- [ ] Arc's own toolbar preference for the toolbar migration (needs Arc import)
+- [ ] Arc's own toolbar preference for the toolbar migration
 - [x] Spaces in the sidebar: dock at the bottom, ⌃1–⌃9 and ⌘⌥←/→, New/Rename/Delete Space, each
       space remembers its tab; Cra's ten theme presets and Auto, drawn with Cra's palette and Oklab
       gradient over the whole window
@@ -113,5 +113,21 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       on the card, swipe to close, a Peek per tab that waits while another tab shows, close
       confirmation for forms; Little Windows: their command bar rows, profile chip, extensions,
       find bar, auto-archive after hours idle, ⌥⌘N while ebrowser is in the background
+- [x] Settings (⌘,): General (search engine, archiving), Links (Peek, Little Windows), Passwords
+      (the saved logins, to remove) and Import
+- [x] Import from Arc, after Cra's ArcImporter: Arc's spaces with their icons and themes, favorites,
+      pinned tabs and folders (Arc's bookmarks), Today, split views and archived tabs, as new
+      spaces ("Home 2" when "Home" is taken); Cra's Arc fixture is in fixtures/cra/arc
+- [x] Passwords from Arc: every profile's Login Data, decrypted with the "Arc Safe Storage"
+      Keychain secret (macOS asks first), kept in logins.json (owner-only) with each password
+      encrypted as Chromium does under ebrowser's own "ebrowser Safe Storage" secret; filled in
+      when a sign-in field of the page's own origin gets the focus, over https or on localhost,
+      by a script in WebKit's client world that pages can't reach. Debug builds take
+      `EBROWSER_TEST_ARC_SECRET` and `EBROWSER_TEST_SECRET` instead of the Keychain, so tests
+      never read it; fixtures/make-arc-logins.py writes the made-up Login Data
+- [ ] Passwords: saving new ones on sign-in, a picker for several logins per site, showing or
+      copying a password behind Touch ID, passkeys; import from Chrome, Safari, Firefox, Dia;
+      Arc's cookies (staying signed in), history, Air Traffic Control routes and profiles
+- [ ] Settings: Cra's Profiles, Shortcuts, Icon, Advanced, Privacy and Extensions panes
 - [ ] Easels, Boosts, ...
 - [ ] App bundle (`.app`), signing

@@ -97,5 +97,21 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       tab stays and a copy of its page joins; a split left with one pane gives way to it
 - [ ] Split View: grids and stacks, layout presets, dropping a tab on the page to split, swapping
       panes by drag, full-screen video in a pane, middle-click to add a pane, Option-click links
-- [ ] Peek, Little Windows, ...
+- [x] Peek after Cra: a pinned tab's link to another host, a Shift-click, or a pinned tab's pop-up
+      opens on a card over the page (80 % wide, 12 pt from top and bottom, Cra's PeekLayout
+      measured on Arc), growing from the click with Arc's timings while the page behind fades to
+      28 %; Close, Expand (⌘O, a tab at the top of Today with the page as it is) and Add To Split
+      beside it; Esc, ⌘W or a click beside the card close it; a new-tab link inside it leaves for
+      a tab
+- [x] Little Windows (Arc's Little Arc): ⌥⌘N's card in the screen's top-right corner grows from
+      that corner to the page (1400 × 900, or the size kept in windows.json); the bar shows the
+      host (a warning for plain http) and "Open in <space>" (⌘O, or a space from its menu) moves
+      the page to the top of that space's Today; closed, the page goes to the Archive marked as
+      from a Little Window; ⌥⌘-clicked links open in one with the setting on; ⌘L, ⌘R, ⌘[ ⌘] and
+      ⌘W act on it while it has the keys
+- [ ] Peek: the page scaled to 98.5 % behind it, the link's own rectangle to grow from, a toolbar
+      on the card, swipe to close, a Peek per tab that waits while another tab shows, close
+      confirmation for forms; Little Windows: their command bar rows, profile chip, extensions,
+      find bar, auto-archive after hours idle, ⌥⌘N while ebrowser is in the background
+- [ ] Easels, Boosts, ...
 - [ ] App bundle (`.app`), signing

@@ -6,6 +6,8 @@ mod favicons;
 mod floating;
 mod drag;
 mod library;
+mod little;
+mod peek;
 mod sidebar;
 mod split;
 mod ui;
@@ -34,7 +36,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSNotification, NSRect, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
-    WKNavigation, WKNavigationAction, WKNavigationDelegate, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
+    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
 
 use command_bar::{BarMode, BarState};
@@ -103,6 +105,8 @@ struct Ivars {
     drag: drag::DragIvars,
     split: split::SplitIvars,
     float: floating::FloatIvars,
+    peek: peek::PeekIvars,
+    little: little::LittleIvars,
     /// The panes a split row's menu names, by item tag.
     pane_menu_tabs: RefCell<Vec<Id>>,
 }
@@ -148,7 +152,11 @@ define_class!(
 
     unsafe impl NSWindowDelegate for AppDelegate {
         #[unsafe(method(windowWillClose:))]
-        fn window_will_close(&self, _notification: &NSNotification) {
+        fn window_will_close(&self, notification: &NSNotification) {
+            let window = notification.object().and_then(|o| o.downcast::<NSWindow>().ok());
+            if window.is_some_and(|w| self.little_window_closed(&w)) {
+                return;
+            }
             self.save_windows();
         }
     }
@@ -231,11 +239,24 @@ define_class!(
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
             self.page_changed(web_view);
+            if let Some(i) = self.is_little_page(web_view) {
+                self.refresh_little_bar(i);
+            }
+        }
+
+        /// A link clicked in a tab: into a Peek or a Little Window when Cra's rules say so.
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_policy(&self, web_view: &WKWebView, action: &WKNavigationAction, handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
+            let policy = if self.link_goes_elsewhere(web_view, action) { WKNavigationActionPolicy::Cancel } else { WKNavigationActionPolicy::Allow };
+            handler.call((policy,));
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
             self.page_changed(web_view);
+            if let Some(i) = self.is_little_page(web_view) {
+                self.refresh_little_bar(i);
+            }
             self.record_visit(web_view);
             let tab = self.ivars().pages.borrow().iter().find(|(_, p)| &***p == web_view).map(|(id, _)| *id);
             if let Some(tab) = tab {
@@ -249,16 +270,12 @@ define_class!(
         #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn create_web_view(
             &self,
-            _web_view: &WKWebView,
-            _configuration: &WKWebViewConfiguration,
+            web_view: &WKWebView,
+            configuration: &WKWebViewConfiguration,
             action: &WKNavigationAction,
             _features: &WKWindowFeatures,
         ) -> Option<Retained<WKWebView>> {
-            let url = unsafe { action.request().URL() }.and_then(|u| u.absoluteString());
-            if let Some(url) = url {
-                self.open_tab(&url.to_string());
-            }
-            None
+            self.new_window_page(web_view, configuration, action)
         }
     }
 
@@ -405,7 +422,12 @@ define_class!(
 
         #[unsafe(method(closeLibrary:))]
         fn close_library_action(&self, _sender: Option<&AnyObject>) {
-            self.close_library();
+            // Esc closes the Peek first.
+            if self.peek_is_open() {
+                self.close_peek(true);
+            } else {
+                self.close_library();
+            }
         }
 
         #[unsafe(method(libraryPageClicked:))]
@@ -482,6 +504,55 @@ define_class!(
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
             self.menu_item_enabled(item)
+        }
+
+        /// ⌥⌘N.
+        #[unsafe(method(newLittleWindow:))]
+        fn new_little_window(&self, _sender: Option<&AnyObject>) {
+            self.open_little_window(None, None);
+        }
+
+        #[unsafe(method(littleAddressEntered:))]
+        fn little_address_entered_action(&self, sender: &NSTextField) {
+            self.little_address_entered(sender);
+        }
+
+        /// ⌘O: a Little Window's page into its space, else the Peek's into a tab.
+        #[unsafe(method(expandPeek:))]
+        fn expand_peek_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(i) = self.key_little() {
+                self.promote_little(i, None);
+            } else {
+                self.expand_peek();
+            }
+        }
+
+        #[unsafe(method(promoteLittleWindow:))]
+        fn promote_little_action(&self, sender: &NSButton) {
+            let window = sender.window();
+            let i = window.and_then(|w| self.ivars().little.windows.borrow().iter().position(|l| *l.window == *w));
+            if let Some(i) = i {
+                self.promote_little(i, None);
+            }
+        }
+
+        /// The "Open in" menu: the space picked by its place.
+        #[unsafe(method(promoteLittleWindowTo:))]
+        fn promote_little_to(&self, sender: &NSMenuItem) {
+            let space = self.with_doc(|d| d.spaces.get(sender.tag().max(0) as usize).map(|s| s.id));
+            if let Some(i) = self.key_little() {
+                self.promote_little(i, space);
+            }
+        }
+
+        #[unsafe(method(peekClose:))]
+        fn peek_close_action(&self, _sender: Option<&AnyObject>) {
+            self.close_peek(true);
+        }
+
+        #[unsafe(method(peekAddToSplit:))]
+        fn peek_add_to_split_action(&self, _sender: Option<&AnyObject>) {
+            self.peek_add_to_split();
         }
 
         /// ⌘S.
@@ -588,6 +659,10 @@ define_class!(
         /// ⌘L: the command bar, on the tab shown.
         #[unsafe(method(openLocation:))]
         fn open_location(&self, _sender: Option<&AnyObject>) {
+            if let Some(i) = self.key_little() {
+                self.edit_little_address(i);
+                return;
+            }
             self.open_command_bar(BarMode::CurrentTab);
         }
 
@@ -614,6 +689,19 @@ define_class!(
 
         #[unsafe(method(closeTab:))]
         fn close_tab(&self, _sender: Option<&AnyObject>) {
+            // ⌘W: the Little Window with the keys, else the Peek, else the tab.
+            if let Some(i) = self.key_little() {
+                // Not borrowed while it closes: closing takes it off the list.
+                let window = self.ivars().little.windows.borrow().get(i).map(|l| l.window.clone());
+                if let Some(w) = window {
+                    w.performClose(None);
+                }
+                return;
+            }
+            if self.peek_is_open() {
+                self.close_peek(true);
+                return;
+            }
             if let Some(id) = self.ivars().selected.get() {
                 self.close(id);
             }
@@ -632,21 +720,21 @@ define_class!(
 
         #[unsafe(method(reloadPage:))]
         fn reload_page(&self, _sender: Option<&AnyObject>) {
-            if let Some(page) = self.selected_page() {
+            if let Some(page) = self.active_page() {
                 unsafe { page.reload() };
             }
         }
 
         #[unsafe(method(goBack:))]
         fn go_back(&self, _sender: Option<&AnyObject>) {
-            if let Some(page) = self.selected_page() {
+            if let Some(page) = self.active_page() {
                 unsafe { page.goBack() };
             }
         }
 
         #[unsafe(method(goForward:))]
         fn go_forward(&self, _sender: Option<&AnyObject>) {
-            if let Some(page) = self.selected_page() {
+            if let Some(page) = self.active_page() {
                 unsafe { page.goForward() };
             }
         }
@@ -984,7 +1072,16 @@ impl AppDelegate {
     fn menu_item_enabled(&self, item: &NSMenuItem) -> bool {
         let action = item.action();
         if action == Some(sel!(closeLibrary:)) {
-            return self.library_page().is_some();
+            return self.library_page().is_some() || self.peek_is_open();
+        }
+        if action == Some(sel!(expandPeek:)) {
+            let little = self.key_little();
+            let title = match little {
+                Some(_) => "Open in Space",
+                None => "Expand Peek",
+            };
+            item.setTitle(&NSString::from_str(title));
+            return little.is_some() || self.peek_is_open();
         }
         if action == Some(sel!(hideOrShowSidebar:)) {
             item.setTitle(&NSString::from_str(self.sidebar_menu_title()));
@@ -1121,6 +1218,10 @@ impl AppDelegate {
 
     /// Shows tab `id`, bringing its space forward.
     fn select(&self, id: Id) {
+        // Another tab: the Peek over this one goes.
+        if self.peek_is_open() && self.ivars().selected.get() != Some(id) {
+            self.close_peek(false);
+        }
         if let Some(space) = self.with_doc(|d| d.space_of_item(id)) {
             self.ivars().space.set(Some(space));
         }
@@ -1423,6 +1524,7 @@ impl AppDelegate {
         // Over the page's edge, so the sidebar's edge can be dragged.
         self.add_resize_handle(sw);
         self.watch_pane_clicks();
+        self.watch_little_keys();
         // As windows.json left it: hidden, the page fills the window.
         self.apply_sidebar_layout(false);
     }
@@ -1452,6 +1554,7 @@ impl AppDelegate {
 
         let file = submenu(mtm, &bar, "File");
         add_item(mtm, &file, "New Tab", Some(sel!(newTab:)), "t", cmd);
+        add_item(mtm, &file, "New Little Window", Some(sel!(newLittleWindow:)), "n", cmd | NSEventModifierFlags::Option);
         add_item(mtm, &file, "New Space…", Some(sel!(newSpace:)), "", NSEventModifierFlags::empty());
         add_item(mtm, &file, "New Folder", Some(sel!(newFolder:)), "", NSEventModifierFlags::empty());
         add_item(mtm, &file, "Open Location", Some(sel!(openLocation:)), "l", cmd);
@@ -1498,6 +1601,7 @@ impl AppDelegate {
         add_item(mtm, &tabs, "Pin/Unpin Tab", Some(sel!(togglePin:)), "d", cmd);
         add_item(mtm, &tabs, "Add to Favorites", Some(sel!(addFavorite:)), "", NSEventModifierFlags::empty());
         add_item(mtm, &tabs, "Copy URL", Some(sel!(copyURL:)), "c", shift_cmd);
+        add_item(mtm, &tabs, "Expand Peek", Some(sel!(expandPeek:)), "o", cmd);
 
         // Cra's keys: ⌘⌥→ and ⌘⌥← step through spaces, ⌃1–⌃9 go to one.
         let spaces = submenu(mtm, &bar, "Spaces");

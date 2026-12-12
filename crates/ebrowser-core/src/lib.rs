@@ -9,6 +9,7 @@ pub mod drag;
 pub mod favicon;
 pub mod floating;
 pub mod library;
+pub mod peek;
 pub mod filter_lists;
 pub mod live_folder;
 pub mod palette;

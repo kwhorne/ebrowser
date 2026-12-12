@@ -59,6 +59,7 @@ define_class!(
         fn resize_subviews(&self, _old: NSSize) {
             if let Some(app) = app_delegate(self.mtm()) {
                 app.layout_panes();
+                app.layout_peek();
             }
         }
     }
@@ -260,6 +261,9 @@ impl AppDelegate {
     }
 
     fn pane_clicked(&self, event: &NSEvent) {
+        if event.window(self.mtm()).as_deref() == self.ivars().window.borrow().as_deref() {
+            self.note_click(event.locationInWindow());
+        }
         let shown = self.ivars().split.shown.borrow().clone();
         if shown.len() < 2 {
             return;

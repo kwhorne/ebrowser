@@ -1,0 +1,350 @@
+//! Little Windows, after Cra (Arc's Little Arc): one page in a small window of its own. ⌥⌘N opens
+//! a card in the screen's top-right corner to type an address in; the window grows from that
+//! corner to the page. Its bar shows the page's host, and "Open in <space>" (⌘O) moves the page
+//! into that space as a tab. Closed, its page goes to the Archive marked as from a Little Window.
+//! A ⌥⌘-clicked link opens in one when Settings say so.
+
+use std::cell::RefCell;
+
+use ebrowser_core::Timestamp;
+use ebrowser_core::peek::{self, LittleWindowTarget, Rect, card};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{DefinedClass, MainThreadOnly, sel};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSFont, NSMenu, NSScreen, NSTextField, NSWindow,
+    NSWindowStyleMask, NSWindowTitleVisibility,
+};
+use objc2_foundation::{NSRect, NSSize, NSString};
+use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
+
+use crate::AppDelegate;
+use crate::ui::{self, FlippedView, rect};
+
+/// Arc's Little Arc bar, measured at 2x.
+const BAR_HEIGHT: f64 = card::BAR_HEIGHT;
+const CONTROL_HEIGHT: f64 = 30.0;
+const PILL_LEFT: f64 = 83.0;
+const PILL_GAP: f64 = 10.0;
+const RIGHT_MARGIN: f64 = 7.0;
+const EDGE_INSET: f64 = 1.0;
+const OPEN_BUTTON_WIDTH: f64 = 170.0;
+
+pub struct Little {
+    pub window: Retained<NSWindow>,
+    page: Option<Retained<WKWebView>>,
+    /// The address pill: the host, or the whole address while it is edited.
+    field: Retained<NSTextField>,
+    open_in: Retained<NSButton>,
+    target: LittleWindowTarget,
+    /// Moved into a space: its page is a tab now, not archived.
+    promoted: bool,
+}
+
+#[derive(Default)]
+pub struct LittleIvars {
+    pub windows: RefCell<Vec<Little>>,
+}
+
+fn screen_visible(window: Option<&NSWindow>) -> Option<Rect> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    let screen = window.and_then(|w| w.screen()).or_else(|| NSScreen::mainScreen(mtm))?;
+    let f = screen.visibleFrame();
+    Some(Rect::new(f.origin.x, f.origin.y, f.size.width, f.size.height))
+}
+
+fn ns(r: Rect) -> NSRect {
+    rect(r.x, r.y, r.width, r.height)
+}
+
+impl AppDelegate {
+    fn little_index(&self, window: &NSWindow) -> Option<usize> {
+        self.ivars().little.windows.borrow().iter().position(|l| &*l.window == window)
+    }
+
+    /// The Little Window with the keys, if one has them.
+    pub(crate) fn key_little(&self) -> Option<usize> {
+        let mtm = self.mtm();
+        let key = objc2_app_kit::NSApplication::sharedApplication(mtm).keyWindow()?;
+        self.little_index(&key)
+    }
+
+    pub(crate) fn little_page(&self, index: usize) -> Option<Retained<WKWebView>> {
+        self.ivars().little.windows.borrow().get(index).and_then(|l| l.page.clone())
+    }
+
+    pub(crate) fn is_little_page(&self, page: &WKWebView) -> Option<usize> {
+        self.ivars().little.windows.borrow().iter().position(|l| l.page.as_deref() == Some(page))
+    }
+
+    /// ⌥⌘N: the card to type an address in, or with `url` the page at once.
+    pub(crate) fn open_little_window(&self, url: Option<&str>, configuration: Option<&WKWebViewConfiguration>) -> Option<Retained<WKWebView>> {
+        let mtm = self.mtm();
+        let main = self.ivars().window.borrow().clone();
+        let visible = screen_visible(main.as_deref())?;
+        let card_frame = card::frame(visible);
+        let style = NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable
+            | NSWindowStyleMask::Resizable
+            | NSWindowStyleMask::FullSizeContentView;
+        let window = unsafe { NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), ns(card_frame), style, NSBackingStoreType::Buffered, false) };
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setTitlebarAppearsTransparent(true);
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        window.setTitle(&NSString::from_str("Little Window"));
+        window.setMinSize(NSSize::new(card::MIN_SIZE.0, card::MIN_SIZE.1));
+        window.setDelegate(Some(ProtocolObject::from_ref(self)));
+        let content = window.contentView()?;
+        let b = content.bounds();
+
+        let bar = FlippedView::new(mtm, rect(0.0, b.size.height - BAR_HEIGHT, b.size.width, BAR_HEIGHT));
+        bar.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin);
+        content.addSubview(&bar);
+        let pill_w = (b.size.width - PILL_LEFT - PILL_GAP - OPEN_BUTTON_WIDTH - RIGHT_MARGIN).max(80.0);
+        let pill = ui::fill_box(mtm, rect(PILL_LEFT, 8.0, pill_w, CONTROL_HEIGHT), Some(self.palette().selected_fill), 8.0);
+        pill.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        bar.addSubview(&pill);
+        let field = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
+        field.setFrame(rect(PILL_LEFT + 10.0, 14.0, pill_w - 20.0, 18.0));
+        field.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        field.setBezeled(false);
+        field.setDrawsBackground(false);
+        field.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
+        field.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+        field.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+        field.setPlaceholderString(Some(&NSString::from_str("Search or Enter URL…")));
+        unsafe {
+            field.setTarget(Some(self));
+            field.setAction(Some(sel!(littleAddressEntered:)));
+        }
+        bar.addSubview(&field);
+        let open_in = ui::row_button(mtm, "Open in Space", Some("arrow.up.forward.app"), self.palette().text_primary, &NSFont::systemFontOfSize(12.0), self.as_any(), sel!(promoteLittleWindow:));
+        open_in.setFrame(rect(b.size.width - RIGHT_MARGIN - OPEN_BUTTON_WIDTH, 8.0, OPEN_BUTTON_WIDTH, CONTROL_HEIGHT));
+        open_in.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+        unsafe { open_in.setMenu(Some(&self.little_space_menu())) };
+        bar.addSubview(&open_in);
+
+        let target = LittleWindowTarget::new(None, None);
+        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, field: field.clone(), open_in, target, promoted: false });
+        let index = self.ivars().little.windows.borrow().len() - 1;
+        self.refresh_little_bar(index);
+        window.makeKeyAndOrderFront(None);
+        match url {
+            Some(url) => self.little_load(index, url, configuration),
+            None => {
+                window.makeFirstResponder(Some(&field));
+                None
+            }
+        }
+    }
+
+    /// The page for `url` in Little Window `index`, the card grown to a window first.
+    fn little_load(&self, index: usize, url: &str, configuration: Option<&WKWebViewConfiguration>) -> Option<Retained<WKWebView>> {
+        let mtm = self.mtm();
+        let (window, existing) = {
+            let windows = self.ivars().little.windows.borrow();
+            let l = windows.get(index)?;
+            (l.window.clone(), l.page.clone())
+        };
+        if let Some(page) = existing {
+            crate::load(&page, url);
+            return Some(page);
+        }
+        // Grows from the card's top-right corner to the size Little Windows have.
+        if let Some(visible) = screen_visible(Some(&window)) {
+            let saved = self.ivars().prefs.borrow().little_window_size.as_deref().and_then(parse_size);
+            let f = window.frame();
+            let grown = card::expanded(Rect::new(f.origin.x, f.origin.y, f.size.width, f.size.height), card::open_size(saved), visible);
+            window.setFrame_display_animate(ns(grown), true, true);
+        }
+        let content = window.contentView()?;
+        let b = content.bounds();
+        let page = match configuration {
+            Some(c) => unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, c) },
+            None => {
+                let c = unsafe { WKWebViewConfiguration::new(mtm) };
+                unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &c) }
+            }
+        };
+        page.setFrame(rect(EDGE_INSET, EDGE_INSET, b.size.width - 2.0 * EDGE_INSET, b.size.height - BAR_HEIGHT - EDGE_INSET));
+        page.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        page.setWantsLayer(true);
+        if let Some(layer) = page.layer() {
+            layer.setCornerRadius(9.0);
+            layer.setMasksToBounds(true);
+        }
+        unsafe {
+            page.setNavigationDelegate(Some(ProtocolObject::from_ref(self)));
+            page.setUIDelegate(Some(ProtocolObject::from_ref(self)));
+            page.setAllowsBackForwardNavigationGestures(true);
+        }
+        content.addSubview(&page);
+        if configuration.is_none() {
+            crate::load(&page, url);
+        }
+        window.makeFirstResponder(Some(&page));
+        if let Some(l) = self.ivars().little.windows.borrow_mut().get_mut(index) {
+            l.page = Some(page.clone());
+        }
+        self.refresh_little_bar(index);
+        Some(page)
+    }
+
+    /// The bar: the page's host in the pill (an open padlock for plain http), "Open in <space>".
+    pub(crate) fn refresh_little_bar(&self, index: usize) {
+        let windows = self.ivars().little.windows.borrow();
+        let Some(l) = windows.get(index) else { return };
+        let url = l.page.as_ref().and_then(|p| unsafe { p.URL() }).and_then(|u| u.absoluteString()).map(|s| s.to_string());
+        let editing = l.window.firstResponder().is_some_and(|r| l.field.currentEditor().is_some_and(|e| std::ptr::eq(objc2::rc::Retained::as_ptr(&e).cast::<AnyObject>(), (&*r as *const objc2_app_kit::NSResponder).cast::<AnyObject>())));
+        if !editing {
+            let shown = url.as_deref().map(|u| {
+                let host = peek::little_address_host(u).unwrap_or_else(|| u.to_string());
+                if peek::little_address_insecure(u) { format!("⚠︎ {host}") } else { host }
+            });
+            l.field.setStringValue(&NSString::from_str(shown.as_deref().unwrap_or("")));
+        }
+        let last = self.ivars().space.get();
+        let name = last.map(|s| l.target.space(s)).and_then(|s| self.with_doc(|d| d.space(s).map(|s| s.title.clone())));
+        let title = format!(" Open in {}", name.filter(|n| !n.is_empty()).unwrap_or_else(|| "Space".into()));
+        l.open_in.setTitle(&NSString::from_str(&title));
+        if let Some(page) = &l.page {
+            let t = unsafe { page.title() }.map(|s| s.to_string()).unwrap_or_default();
+            l.window.setTitle(&NSString::from_str(if t.is_empty() { "Little Window" } else { &t }));
+        }
+    }
+
+    /// The "Open in" button's menu: the spaces to move the page to.
+    fn little_space_menu(&self) -> Retained<NSMenu> {
+        let mtm = self.mtm();
+        let menu = NSMenu::new(mtm);
+        let spaces = self.with_doc(|d| d.spaces.iter().map(|s| (s.id, s.title.clone())).collect::<Vec<_>>());
+        for (i, (_, title)) in spaces.iter().enumerate() {
+            ui::context_item(mtm, &menu, &format!("Open in {title}"), sel!(promoteLittleWindowTo:), self.as_any(), i as isize);
+        }
+        menu
+    }
+
+    /// Return in the pill: the address or search typed.
+    pub(crate) fn little_address_entered(&self, field: &NSTextField) {
+        let index = self.ivars().little.windows.borrow().iter().position(|l| &*l.field == field);
+        let Some(index) = index else { return };
+        let text = field.stringValue().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        let url = ebrowser_core::typed::destination(&text, self.search_engine(), &crate::home_directory());
+        self.little_load(index, &url, None);
+        let window = self.ivars().little.windows.borrow().get(index).map(|l| l.window.clone());
+        if let (Some(window), Some(page)) = (window, self.little_page(index)) {
+            window.makeFirstResponder(Some(&page));
+        }
+    }
+
+    /// ⌘L in a Little Window: its whole address, to edit.
+    pub(crate) fn edit_little_address(&self, index: usize) {
+        let Some((window, field, page)) = self.ivars().little.windows.borrow().get(index).map(|l| (l.window.clone(), l.field.clone(), l.page.clone())) else { return };
+        let url = page.and_then(|p| unsafe { p.URL() }).and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+        field.setStringValue(&NSString::from_str(&url));
+        window.makeFirstResponder(Some(&field));
+        unsafe { field.selectText(None) };
+    }
+
+    /// "Open in <space>" (⌘O): the page becomes a tab at the top of that space's Today, shown in
+    /// the browser window, and the Little Window goes.
+    pub(crate) fn promote_little(&self, index: usize, space: Option<ebrowser_core::Id>) {
+        let (window, page) = {
+            let mut windows = self.ivars().little.windows.borrow_mut();
+            let Some(l) = windows.get_mut(index) else { return };
+            if let Some(s) = space {
+                l.target.pick(s);
+            }
+            l.promoted = true;
+            (l.window.clone(), l.page.take())
+        };
+        let Some(page) = page else {
+            window.close();
+            return;
+        };
+        let last = self.ivars().space.get();
+        let target = last.map(|s| self.ivars().little.windows.borrow().get(index).map_or(s, |l| l.target.space(s)));
+        page.removeFromSuperview();
+        let id = self.adopt_page(page, target);
+        window.close();
+        if let Some(id) = id {
+            self.select(id);
+        }
+        if let Some(main) = self.ivars().window.borrow().as_ref() {
+            main.makeKeyAndOrderFront(None);
+        }
+    }
+
+    /// A Little Window closing: its page to the Archive unless it moved to a space; its size kept.
+    pub(crate) fn little_window_closed(&self, window: &NSWindow) -> bool {
+        let Some(index) = self.little_index(window) else { return false };
+        let l = self.ivars().little.windows.borrow_mut().remove(index);
+        if let Some(page) = &l.page {
+            let size = window.frame().size;
+            self.ivars().prefs.borrow_mut().little_window_size = Some(format!("{{{}, {}}}", size.width, size.height));
+            self.save_windows();
+            if !l.promoted {
+                let url = unsafe { page.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string());
+                let title = unsafe { page.title() }.map(|s| s.to_string()).unwrap_or_default();
+                if let Some(url) = url.filter(|u| !u.is_empty() && u != "about:blank") {
+                    peek::archive_little_window_page(&mut self.ivars().archive.borrow_mut(), &url, &title, Timestamp::now());
+                    self.save_archive();
+                }
+            }
+            unsafe { page.stopLoading() };
+            page.removeFromSuperview();
+        }
+        true
+    }
+}
+
+impl AppDelegate {
+    /// ⌥⌘N by its key, not its character: on layouts where ⌥N is a dead key (Norwegian's ˜) the
+    /// menu's key equivalent never matches.
+    pub(crate) fn watch_little_keys(&self) {
+        use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags as M};
+        let block = block2::RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+            let e = unsafe { event.as_ref() };
+            let flags = e.modifierFlags() & (M::Command | M::Option | M::Shift | M::Control);
+            // kVK_ANSI_N.
+            if e.keyCode() == 45 && flags == (M::Command | M::Option) {
+                if let Some(app) = objc2::MainThreadMarker::new().and_then(app_delegate) {
+                    app.open_little_window(None, None);
+                    return std::ptr::null_mut();
+                }
+            }
+            event.as_ptr()
+        });
+        let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) };
+        // Kept for the app's life.
+        std::mem::forget(monitor);
+    }
+}
+
+fn app_delegate(mtm: objc2::MainThreadMarker) -> Option<Retained<AppDelegate>> {
+    use objc2::Message;
+    let delegate = objc2_app_kit::NSApplication::sharedApplication(mtm).delegate()?;
+    let any: &AnyObject = ProtocolObject::as_ref(&*delegate);
+    Some(any.downcast_ref::<AppDelegate>()?.retain())
+}
+
+/// `NSStringFromSize`: "{1400, 900}".
+fn parse_size(s: &str) -> Option<(f64, f64)> {
+    let inner = s.trim().strip_prefix('{')?.strip_suffix('}')?;
+    let (w, h) = inner.split_once(',')?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_a_saved_size() {
+        assert_eq!(super::parse_size("{1400, 900}"), Some((1400.0, 900.0)));
+        assert_eq!(super::parse_size("{1000.5,700}"), Some((1000.5, 700.0)));
+        assert_eq!(super::parse_size("1400x900"), None);
+    }
+}

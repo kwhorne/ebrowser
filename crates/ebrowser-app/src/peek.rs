@@ -126,11 +126,8 @@ impl AppDelegate {
                 unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &config) }
             }
         };
-        unsafe {
-            page.setNavigationDelegate(Some(ProtocolObject::from_ref(self)));
-            page.setUIDelegate(Some(ProtocolObject::from_ref(self)));
-            page.setAllowsBackForwardNavigationGestures(true);
-        }
+        self.attach_page(&page);
+        unsafe { page.setAllowsBackForwardNavigationGestures(true) };
         if configuration.is_none() {
             crate::load(&page, url);
         }
@@ -343,10 +340,7 @@ impl AppDelegate {
             }
             Some(id)
         })?;
-        unsafe {
-            page.setNavigationDelegate(Some(ProtocolObject::from_ref(self)));
-            page.setUIDelegate(Some(ProtocolObject::from_ref(self)));
-        }
+        self.attach_page(&page);
         page.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         self.ivars().pages.borrow_mut().insert(id, page);
         self.save();

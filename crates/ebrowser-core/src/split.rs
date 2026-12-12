@@ -350,11 +350,10 @@ impl SidebarDocument {
     }
 
     fn detach_from_parent(&mut self, id: Id) {
-        if let Some(p) = self.item(id).and_then(|i| i.parent_id) {
-            if let Some(parent) = self.item_mut(p) {
+        if let Some(p) = self.item(id).and_then(|i| i.parent_id)
+            && let Some(parent) = self.item_mut(p) {
                 parent.children.retain(|c| *c != id);
             }
-        }
     }
 
     /// A tab dropped on another tab's middle: the two make a split in the target's place, the
@@ -433,11 +432,10 @@ impl SidebarDocument {
             let at = index.unwrap_or(sp.children.len()).min(sp.children.len());
             sp.children.insert(at, pane);
         }
-        if pane == tab {
-            if let Some(from) = from.filter(|f| *f != split) {
+        if pane == tab
+            && let Some(from) = from.filter(|f| *f != split) {
                 self.collapse_split_if_needed(from);
             }
-        }
         true
     }
 

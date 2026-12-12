@@ -131,6 +131,35 @@ impl SidebarDocument {
     /// Moves `id` into `new_parent` at `index` (the end when None). In Pinned or Favorites a tab's
     /// current page becomes its home. A plain folder moved into Today unpacks into its tabs unless
     /// `folder_cards`; a tab group stays in Today. Returns whether anything moved.
+    /// The live folder `id` is, or is in (Cra's `liveFolder(containing:)`).
+    pub fn live_folder_containing(&self, id: Id) -> Option<Id> {
+        let mut current = Some(id);
+        for _ in 0..64 {
+            let item = self.item(current?)?;
+            if item.is_live_folder() {
+                return Some(item.id);
+            }
+            current = item.parent_id;
+        }
+        None
+    }
+
+    fn hide_live_item(&mut self, id: Id, folder: Id) {
+        let Some(url) = self.item(id).and_then(|i| i.tab()).and_then(|t| t.live_item_url.clone()) else { return };
+        if let Some(live) = self.item_mut(folder).and_then(|f| f.live_folder.as_mut()) {
+            if !live.hidden_items.contains(&url) {
+                live.hidden_items.push(url);
+            }
+            // Arc keeps a short list; old pull requests are long closed.
+            let over = live.hidden_items.len().saturating_sub(200);
+            live.hidden_items.drain(..over);
+        }
+        if let Some(t) = self.item_mut(id).and_then(|i| i.tab_mut()) {
+            t.live_item_url = None;
+            t.live_subtitle = None;
+        }
+    }
+
     pub fn move_item(&mut self, id: Id, new_parent: Id, index: Option<usize>, folder_cards: bool) -> bool {
         let Some(item) = self.item(id).cloned() else { return false };
         let Some(target) = self.item(new_parent) else { return false };
@@ -141,17 +170,33 @@ impl SidebarDocument {
         if item.is_tab_group() && !matches!(target.container(), Some(ContainerKind::Today { .. })) {
             return false;
         }
+        // A tab group holds tabs and splits only (Cra's GroupNesting).
+        if target.is_tab_group() && !(item.is_tab() || item.is_split()) {
+            return false;
+        }
+        // A live folder fills itself: nothing is dropped into it, and it never unpacks into Today.
+        let from = item.parent_id;
+        if self.live_folder_containing(new_parent).is_some() && from != Some(new_parent) {
+            return false;
+        }
+        if item.is_live_folder() && into_today {
+            return false;
+        }
+        // Taken out of a live folder: it stays out there (Arc: hiddenItems), and is a plain tab.
+        if from != Some(new_parent)
+            && let Some(live) = from.and_then(|f| self.live_folder_containing(f)) {
+                self.hide_live_item(id, live);
+            }
         if !folder_cards && into_today && item.is_folder() && !item.is_tab_group() && !item.is_link_group() {
             // Out of its place first, so the slots counted below are only the new parent's.
             let from = item.parent_id;
             let old_index = from.and_then(|p| self.item(p)).and_then(|p| p.children.iter().position(|c| *c == id));
             self.detach(id);
             let mut at = index;
-            if let (Some(a), Some(old)) = (at.as_mut(), old_index) {
-                if from == Some(new_parent) && old < *a {
+            if let (Some(a), Some(old)) = (at.as_mut(), old_index)
+                && from == Some(new_parent) && old < *a {
                     *a -= 1;
                 }
-            }
             // Its rows in order, a folder inside unpacked in place: each lands after the last.
             for child in item.children {
                 let before = self.item(new_parent).map_or(0, |p| p.children.len());
@@ -188,11 +233,10 @@ impl SidebarDocument {
         let pinned = matches!(self.root_kind(new_parent), Some(ContainerKind::Pinned { .. } | ContainerKind::Favorites { .. }));
         let it = self.item_mut(id).expect("checked above");
         it.parent_id = Some(new_parent);
-        if pinned {
-            if let Some(tab) = it.tab_mut() {
+        if pinned
+            && let Some(tab) = it.tab_mut() {
                 tab.make_current_page_home();
             }
-        }
         // A pane moved out of its split: a split left with one pane gives way to it.
         if let Some(from) = from.filter(|f| *f != new_parent) {
             self.collapse_split_if_needed(from);
@@ -201,11 +245,10 @@ impl SidebarDocument {
     }
 
     fn detach(&mut self, id: Id) {
-        if let Some(p) = self.item(id).and_then(|i| i.parent_id) {
-            if let Some(parent) = self.item_mut(p) {
+        if let Some(p) = self.item(id).and_then(|i| i.parent_id)
+            && let Some(parent) = self.item_mut(p) {
                 parent.children.retain(|c| *c != id);
             }
-        }
     }
 
     /// A tab in a split moves as its split.
@@ -252,11 +295,10 @@ impl SidebarDocument {
         if !self.move_item(id, space.favorites_container_id, None, true) {
             return false;
         }
-        if let (1, Some(Some(colour))) = (colours.len(), colours.into_iter().next()) {
-            if let Some(tab) = self.tab_mut(id).filter(|t| t.tile_color.is_none()) {
+        if let (1, Some(Some(colour))) = (colours.len(), colours.into_iter().next())
+            && let Some(tab) = self.tab_mut(id).filter(|t| t.tile_color.is_none()) {
                 tab.tile_color = Some(colour);
             }
-        }
         true
     }
 
@@ -529,5 +571,30 @@ mod tests {
         assert!(doc.delete_folder(f, &mut archive, now()));
         assert_eq!(archive.len(), 1);
         assert!(doc.item(inner).is_none() && doc.item(pinned).unwrap().children.is_empty());
+    }
+
+    #[test]
+    fn a_live_folder_stays_whole_and_fills_itself() {
+        use crate::live_folder::LiveFolderData;
+        let mut doc = SidebarDocument::fresh();
+        let s = doc.spaces[0].clone();
+        let f = doc.create_folder("My PRs", s.pinned_container_id, None).unwrap();
+        doc.item_mut(f).unwrap().live_folder = Some(LiveFolderData::default());
+        let pr = doc.add_tab(f, "https://github.com/o/r/pull/2", false).unwrap();
+        doc.tab_mut(pr).unwrap().live_item_url = Some("https://github.com/o/r/pull/2".into());
+        let plain = doc.add_tab(s.today_container_id, "https://a.example/", false).unwrap();
+
+        // Never unpacked into Today, cards or not.
+        assert!(!doc.move_item(f, s.today_container_id, Some(0), false));
+        assert!(!doc.move_item(f, s.today_container_id, Some(0), true));
+        assert!(doc.item(f).is_some_and(|i| i.live_folder.is_some() && i.children == [pr]));
+        // Nothing dropped into it.
+        assert!(!doc.move_item(plain, f, Some(0), false));
+        // Taken out: hidden there, a plain tab.
+        assert!(doc.move_item(pr, s.pinned_container_id, None, false));
+        assert_eq!(doc.item(f).unwrap().live_folder.as_ref().unwrap().hidden_items, ["https://github.com/o/r/pull/2"]);
+        assert!(doc.item(pr).and_then(|i| i.tab()).unwrap().live_item_url.is_none());
+        // Moved within the pinned list, it may still go where pinned items go.
+        assert!(doc.move_item(f, s.pinned_container_id, Some(0), false));
     }
 }

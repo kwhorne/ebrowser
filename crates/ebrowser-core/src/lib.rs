@@ -11,6 +11,7 @@ pub mod floating;
 pub mod import;
 pub mod library;
 pub mod peek;
+pub mod repair;
 pub mod filter_lists;
 pub mod live_folder;
 pub mod palette;

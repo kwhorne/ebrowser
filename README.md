@@ -33,7 +33,10 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
 ## Status
 
 - [x] `sidebar.json`: spaces, containers, tabs, folders, splits, live folders and themes, loaded and
-      saved as Cra does (all 8 sidebar fixtures)
+      saved as Cra does (all 9 sidebar fixtures), and repaired on load as Cra does: missing
+      containers made, a list shared by every space in older files split per space, children that
+      don't resolve, splits down to one pane and containers of spaces that are gone cleared, and
+      anything no container reaches (a cycle too) put in Today rather than lost
 - [x] `settings.json`: all 165 of Cra's settings, with its migrations and its strict and lenient keys
       (all 5 settings fixtures), Air Traffic Control routes, Developer Mode hosts, filter list catalog
 - [x] Address versus search (`TypedURL`) and search engines
@@ -56,7 +59,8 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       New Folder, rename, delete), right-click menus on rows and spaces
 - [x] Favicons: the page's own icon per tab, site icons fetched for rows not loaded (no cookies;
       no local addresses from public pages, checked on the one lookup the connection uses, so
-      DNS rebinding can't get past it; no proxy), Cra's keys and `Favicons/` PNG cache,
+      DNS rebinding can't get past it; never the Fetch standard's bad ports, on any hop; no
+      proxy), Cra's keys and `Favicons/` PNG cache,
       one-gray glyphs (GitHub) drawn in the sidebar's ink; in rows, tiles and the command bar
 - [ ] Custom tab icons, folder icons, favicon colours for tiles and selection tint
 - [x] Drag and drop in the sidebar with Cra's rules: rows and tiles reorder (quarters and halves
@@ -137,13 +141,17 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       Keychain secret (macOS asks first), kept in logins.json (owner-only from the first byte)
       with each password as `v20`: AES-256-GCM under a key from ebrowser's own "ebrowser Safe
       Storage" secret, a random nonce each and the site and user bound in (older `v10` entries
-      move over on first use). When the user focuses a visible sign-in field of the page's own
-      origin, over https or on localhost, a sheet asks "Fill in … for …?" and fills only on Fill,
+      move over on first use; the key is read off the main thread, and what needs it waits). When
+      the user focuses a visible sign-in field of the page's own origin, over https or on
+      localhost, by a press on it or its label or Tab from a field of the same form (a page's own
+      `focus()` counts as trusted in WebKit, a press can't be made by a page), a sheet asks "Fill in … for …?" and fills only on Fill,
       through a script in WebKit's client world that pages can't reach. Debug builds take
       `EBROWSER_TEST_ARC_SECRET` and `EBROWSER_TEST_SECRET` instead of the Keychain, so tests
       never read it; fixtures/make-arc-logins.py writes the made-up Login Data
-- [x] Saving passwords: after a sign-in by the user's own hand (a form sent, a sending button
-      clicked or Enter with a password typed; not Show, Cancel or Forgot), once the page loads another or its password field goes, a card over the page offers
+- [x] Saving passwords: after a sign-in by the user's own hand (a form sent by a press in it or
+      Enter in it, a sending button clicked or Enter with a password typed; not Show, Cancel or
+      Forgot, and not a page's own `requestSubmit()`); the sign-in page is kept without its query
+      or fragment, once the page loads another or its password field goes, a card over the page offers
       Save, Never (kept as neverSave in logins.json, listed in Settings to undo) or Not Now, or
       Update when the user is saved with another password; nothing when it is saved already. A
       form with three password fields saves the new one. The password waits in memory only, for
@@ -154,3 +162,6 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
 - [ ] Settings: Cra's Profiles, Shortcuts, Icon, Advanced, Privacy and Extensions panes
 - [ ] Easels, Boosts, ...
 - [ ] App bundle (`.app`), signing
+- [ ] Icons are decoded with NSImage in the app process, which has no sandbox; WebKit decodes the
+      same formats in its sandboxed web process. A sandboxed decoder (an XPC service) would close
+      that gap

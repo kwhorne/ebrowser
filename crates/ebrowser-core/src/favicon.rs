@@ -122,13 +122,12 @@ pub mod key {
         if let Some(i) = key.find('/') {
             return Some(key[..i].to_string());
         }
-        if key.starts_with('[') {
-            if let Some(close) = key.rfind(']') {
+        if key.starts_with('[')
+            && let Some(close) = key.rfind(']') {
                 // "[::1]:8080" → "[::1]" → "::1", the host as `for_url` gives it.
                 let rest = &key[close + 1..];
                 return Some(if rest.is_empty() { key[1..close].to_string() } else { key[..=close].to_string() });
             }
-        }
         let i = key.rfind(':')?;
         if i == 0 || key[..i].contains(':') {
             return None;
@@ -229,7 +228,23 @@ pub fn may_fetch(url: &str, origin: &str) -> bool {
         return false;
     }
     let Some(host) = fetch_host(url) else { return false };
+    let port = ::url::Url::parse(url).ok().and_then(|u| u.port_or_known_default());
+    if port.is_none_or(is_bad_port) {
+        return false;
+    }
     !is_local(&host) || origin_is_local(origin)
+}
+
+/// The Fetch standard's bad ports, which WebKit won't load a page's resources from either: mail,
+/// shell, file sharing, chat and the like, where an HTTP request could do harm.
+pub fn is_bad_port(port: u16) -> bool {
+    const BAD: &[u16] = &[
+        0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109,
+        110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530,
+        531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190,
+        5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+    ];
+    BAD.contains(&port)
 }
 
 /// The host a request to `url` goes to, only when parsers can't disagree on it: WHATWG's (which
@@ -425,7 +440,7 @@ pub fn origin_for(url: &str, key: &str) -> Option<String> {
 /// would vanish against the fill. `pixels` are premultiplied RGBA, `side`² of them.
 pub fn glyph_is_dark(pixels: &[u8], side: usize) -> Option<bool> {
     let (mut opaque, mut dark, mut light) = (0usize, 0usize, 0usize);
-    for px in pixels.chunks_exact(4).take(side * side) {
+    for px in pixels.as_chunks::<4>().0.iter().take(side * side) {
         if px[3] <= 128 {
             continue;
         }
@@ -509,12 +524,11 @@ impl SiteIconQueue {
         }
         let Some(host) = Self::key(row) else { return false };
         if self.asked.contains(&host) {
-            if row.visible {
-                if let Some(i) = self.margin.iter().position(|f| f.host == host) {
+            if row.visible
+                && let Some(i) = self.margin.iter().position(|f| f.host == host) {
                     let f = self.margin.remove(i);
                     self.visible.push(f);
                 }
-            }
             return self.in_flight.contains(&host)
                 || self.visible.iter().any(|f| f.host == host)
                 || self.margin.iter().any(|f| f.host == host);
@@ -707,5 +721,16 @@ mod tests {
         assert!(a.len() <= 255 && b.len() <= 255);
         assert_ne!(a, b);
         assert_eq!(a, key::file_name(&long));
+    }
+
+    #[test]
+    fn bad_ports_are_never_fetched() {
+        let page = "https://example.com/";
+        assert!(!may_fetch("http://example.com:25/x.ico", page));
+        assert!(!may_fetch("http://example.com:6667/x.ico", page));
+        assert!(!may_fetch("http://example.com:10080/x.ico", page));
+        assert!(!may_fetch("http://localhost:22/x.ico", "http://localhost:3000/"));
+        assert!(may_fetch("https://example.com/x.ico", page));
+        assert!(may_fetch("http://example.com:8080/x.ico", page));
     }
 }

@@ -402,11 +402,10 @@ impl AppDelegate {
         let Some(list) = self.ivars().sidebar_list.borrow().clone() else { return };
         let mark = crate::sidebar::RowTarget::Item(item).mark();
         for view in list.subviews().iter() {
-            if let Some(button) = view.downcast_ref::<NSButton>() {
-                if button.action() == Some(sel!(rowClicked:)) && crate::ui::mark_of(button).as_deref() == Some(mark.as_str()) {
+            if let Some(button) = view.downcast_ref::<NSButton>()
+                && button.action() == Some(sel!(rowClicked:)) && crate::ui::mark_of(button).as_deref() == Some(mark.as_str()) {
                     button.setAlphaValue(0.35);
                 }
-            }
         }
     }
 
@@ -558,8 +557,8 @@ impl AppDelegate {
                         marks.push(row.into_super());
                     }
                 }
-                if let Some(DropTarget::Into(folder)) = target {
-                    if let Some(r) = layout.rows.iter().find(|r| r.item == folder) {
+                if let Some(DropTarget::Into(folder)) = target
+                    && let Some(r) = layout.rows.iter().find(|r| r.item == folder) {
                         let x = r.depth as f64 * INDENT;
                         let fill = fill_box(mtm, rect(x, r.top, width - x, r.height), Some(p.hover_fill), 8.0);
                         fill.setBorderWidth(1.5);
@@ -567,7 +566,6 @@ impl AppDelegate {
                         list.addSubview(&fill);
                         marks.push(fill.into_super());
                     }
-                }
                 if let Some((y, depth)) = place.line {
                     let x = 4.0 + depth as f64 * INDENT;
                     let ring = fill_box(mtm, rect(x, y - 4.0, 8.0, 8.0), None, 4.0);

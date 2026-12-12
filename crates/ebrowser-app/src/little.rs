@@ -125,6 +125,11 @@ impl AppDelegate {
         unsafe {
             field.setTarget(Some(self));
             field.setAction(Some(sel!(littleAddressEntered:)));
+            // Return only: a field ends editing whenever focus moves (another tab clicked, ⌘W, a click in
+            // the page), and its text would be loaded into whichever tab is selected by then.
+            if let Some(cell) = field.cell() {
+                cell.setSendsActionOnEndEditing(false);
+            }
         }
         bar.addSubview(&field);
         let open_in = ui::row_button(mtm, "Open in Space", Some("arrow.up.forward.app"), self.palette().text_primary, &NSFont::systemFontOfSize(12.0), self.as_any(), sel!(promoteLittleWindow:));
@@ -182,11 +187,8 @@ impl AppDelegate {
             layer.setCornerRadius(9.0);
             layer.setMasksToBounds(true);
         }
-        unsafe {
-            page.setNavigationDelegate(Some(ProtocolObject::from_ref(self)));
-            page.setUIDelegate(Some(ProtocolObject::from_ref(self)));
-            page.setAllowsBackForwardNavigationGestures(true);
-        }
+        self.attach_page(&page);
+        unsafe { page.setAllowsBackForwardNavigationGestures(true) };
         content.addSubview(&page);
         if configuration.is_none() {
             crate::load(&page, url);
@@ -330,12 +332,11 @@ impl AppDelegate {
             let e = unsafe { event.as_ref() };
             let flags = e.modifierFlags() & (M::Command | M::Option | M::Shift | M::Control);
             // kVK_ANSI_N.
-            if e.keyCode() == 45 && flags == (M::Command | M::Option) {
-                if let Some(app) = objc2::MainThreadMarker::new().and_then(app_delegate) {
+            if e.keyCode() == 45 && flags == (M::Command | M::Option)
+                && let Some(app) = objc2::MainThreadMarker::new().and_then(app_delegate) {
                     app.open_little_window(None, None);
                     return std::ptr::null_mut();
                 }
-            }
             event.as_ptr()
         });
         let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) };

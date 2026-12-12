@@ -149,3 +149,36 @@ fn fresh_sidebar_round_trips() {
     assert_eq!(again, doc);
     assert_eq!(doc.children(doc.spaces[0].today_container_id).len(), 0);
 }
+
+/// Repair (run on every load) over each of Cra's sidebar files: no tab is lost, the result is
+/// whole (a second repair has nothing to do), and it still reads back.
+#[test]
+fn repair_keeps_every_tab_of_cras_files_and_settles() {
+    use ebrowser_core::sidebar::SidebarDocument;
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/cra/model/input");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if !name.starts_with("sidebar") {
+            continue;
+        }
+        seen += 1;
+        let mut doc: SidebarDocument = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let urls = |d: &SidebarDocument| {
+            let mut u: Vec<String> = d.items.iter().filter_map(|i| i.tab()).map(|t| t.url.clone()).collect();
+            u.sort();
+            u.dedup();
+            u
+        };
+        let before = urls(&doc);
+        let r = doc.repair(None);
+        assert_eq!(urls(&doc), before, "{name}: tabs changed");
+        assert!(!doc.repair(None).changed, "{name}: a second repair changed it");
+        let json = serde_json::to_vec(&doc).unwrap();
+        let back: SidebarDocument = serde_json::from_slice(&json).unwrap();
+        assert_eq!(back.items.len(), doc.items.len(), "{name}");
+        eprintln!("{name}: changed={} copies={}", r.changed, r.favorite_copies.len());
+    }
+    assert_eq!(seen, 9);
+}

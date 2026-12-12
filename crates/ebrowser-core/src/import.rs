@@ -231,11 +231,10 @@ impl Converter<'_> {
                 let factors = sv.get("itemWidthFactors").and_then(Value::as_array).cloned().unwrap_or_default();
                 let mut i = 0;
                 while i + 1 < factors.len() {
-                    if let (Some(pid), Some(f)) = (factors[i].as_str(), factors[i + 1].as_f64()) {
-                        if let Some(at) = panes.iter().position(|p| p.0 == pid) {
+                    if let (Some(pid), Some(f)) = (factors[i].as_str(), factors[i + 1].as_f64())
+                        && let Some(at) = panes.iter().position(|p| p.0 == pid) {
                             split.width_factors[at] = Some(f);
                         }
-                    }
                     i += 2;
                 }
                 split.focus_index = sv.get("focusItemID").and_then(Value::as_str).and_then(|f| panes.iter().position(|p| p.0 == f));
@@ -449,8 +448,8 @@ fn theme_variant(v: &Map<String, Value>, appearance: &str, wt: &Map<String, Valu
     let appearance = v.get("contentOverBackgroundAppearance").and_then(Value::as_str).unwrap_or(appearance).to_string();
     let vibrant = v.get("isVibrant").and_then(Value::as_bool).unwrap_or(false);
     let c0 = obj(v.get("style")).and_then(|s| obj(s.get("color"))).and_then(|c| obj(c.get("_0")));
-    if let Some(s) = c0.and_then(|c| obj(c.get("blendedSingleColor"))).and_then(|s| obj(s.get("_0"))) {
-        if let Some(c) = obj(s.get("color")) {
+    if let Some(s) = c0.and_then(|c| obj(c.get("blendedSingleColor"))).and_then(|s| obj(s.get("_0")))
+        && let Some(c) = obj(s.get("color")) {
             let mods = obj(s.get("modifiers"));
             let mut t = solid_theme(
                 &hex_of(c),
@@ -461,7 +460,6 @@ fn theme_variant(v: &Map<String, Value>, appearance: &str, wt: &Map<String, Valu
             t.set_texture(overlay(mods));
             return Some(t);
         }
-    }
     let g = c0.and_then(|c| obj(c.get("blendedGradient"))).and_then(|g| obj(g.get("_0")));
     let base: Vec<&Map<String, Value>> = g.and_then(|g| g.get("baseColors")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_object).collect()).unwrap_or_default();
     let Some(g) = g.filter(|_| !base.is_empty()) else {
@@ -625,11 +623,10 @@ fn insert(doc: &mut SidebarDocument, items: &[ImportedItem], parent: Id, pinned:
             }
             let ids: Vec<Id> = panes.iter().map(|p| p.0).collect();
             let Some(split) = doc.create_split(&ids, None, true, ids.len().max(crate::split::pane_limit(true)), now) else { continue };
-            if it.custom_title.is_some() {
-                if let Some(s) = doc.item_mut(split) {
+            if it.custom_title.is_some()
+                && let Some(s) = doc.item_mut(split) {
                     s.title = it.custom_title.clone();
                 }
-            }
             if let Some(SidebarItem { data: ItemData::Split(data), .. }) = doc.item_mut(split) {
                 data.orientation = layout.orientation;
                 data.width_factors = panes.iter().filter_map(|(id, i)| layout.width_factors.get(*i).copied().flatten().map(|f| (*id, f))).collect::<BTreeMap<_, _>>();

@@ -22,3 +22,4 @@ security-framework = "3.7.0"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 url = "2"
 zeroize = "1"
+core-foundation = "0.10"

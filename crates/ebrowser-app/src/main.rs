@@ -38,7 +38,8 @@ use objc2_app_kit::{NSPopUpButton,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate,
     NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSNotification, NSRect, NSString, NSURL, NSURLRequest};
+use objc2::Message;
+use objc2_foundation::{NSObjectNSKeyValueObserverRegistration, NSKeyValueObservingOptions, NSNotification, NSRect, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
@@ -73,6 +74,11 @@ struct Ivars {
     window_id: Cell<Option<Id>>,
     /// The focused space.
     space: Cell<Option<Id>>,
+    /// A menu is open (a row's, a space's, the menu bar's). Rebuilding the sidebar then would take
+    /// away the view a context menu belongs to, and AppKit closes the menu; it waits until the
+    /// menu closes, and `sidebar_stale` says one is owed.
+    menu_open: Cell<bool>,
+    sidebar_stale: Cell<bool>,
     selected: Cell<Option<Id>>,
     window: RefCell<Option<Retained<NSWindow>>>,
     material: RefCell<Option<Retained<NSVisualEffectView>>>,
@@ -87,6 +93,8 @@ struct Ivars {
     /// The sidebar's rows as laid out, and the views made for those in view.
     sidebar_rows: RefCell<crate::sidebar::SidebarRows>,
     pages: RefCell<HashMap<Id, Retained<WKWebView>>>,
+    /// Pages whose title is observed (attach_page), until retire_page lets them go.
+    watched_pages: RefCell<Vec<Retained<WKWebView>>>,
     history: RefCell<History>,
     ranking: RefCell<RankingData>,
     /// The command bar while it is open: the dimmed window, the panel, its field and rows.
@@ -172,6 +180,18 @@ define_class!(
     }
 
     unsafe impl NSWindowDelegate for AppDelegate {
+        /// Minimized, the window isn't shown: the watch on its left edge stops, and starts again
+        /// when it comes back.
+        #[unsafe(method(windowDidMiniaturize:))]
+        fn window_did_miniaturize(&self, _note: &NSNotification) {
+            self.update_edge_watch();
+        }
+
+        #[unsafe(method(windowDidDeminiaturize:))]
+        fn window_did_deminiaturize(&self, _note: &NSNotification) {
+            self.update_edge_watch();
+        }
+
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, notification: &NSNotification) {
             let window = notification.object().and_then(|o| o.downcast::<NSWindow>().ok());
@@ -320,6 +340,16 @@ define_class!(
     }
 
     impl AppDelegate {
+        /// A page's title changed (key-value observing, attach_page). WebKit often has it only
+        /// after the navigation finished, and pages change it as they go (unread counts).
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observe_value(&self, key_path: Option<&NSString>, object: Option<&AnyObject>, _change: Option<&AnyObject>, _context: *mut std::ffi::c_void) {
+            if key_path.is_some_and(|k| k.to_string() == "title")
+                && let Some(page) = object.and_then(|o| o.downcast_ref::<WKWebView>()) {
+                    self.title_changed(page);
+                }
+        }
+
         #[unsafe(method(addressEntered:))]
         fn address_entered(&self, sender: &NSTextField) {
             let text = sender.stringValue().to_string();
@@ -388,8 +418,9 @@ define_class!(
                 self.with_doc(|d| d.delete_folder(id, &mut archive, Timestamp::now()));
             }
             self.forget_pages(&gone);
-            self.save();
+            // The Archive first: cut short between the two, a tab is at worst in both, never in neither.
             self.save_archive();
+            self.save();
             if self.ivars().selected.get().is_some_and(|s| gone.contains(&s)) {
                 self.show_no_tab();
             } else {
@@ -709,11 +740,10 @@ define_class!(
                 return;
             }
             let panes = self.with_doc(|d| d.pane_tabs(pane));
-            if !self.ivars().selected.get().is_some_and(|t| panes.contains(&t)) {
-                if let Some(first) = panes.first() {
+            if !self.ivars().selected.get().is_some_and(|t| panes.contains(&t))
+                && let Some(first) = panes.first() {
                     self.select(*first);
                 }
-            }
             self.add_split_view();
         }
 
@@ -770,6 +800,19 @@ define_class!(
         }
 
         /// The sidebar list scrolled: rows coming into view get their views.
+        #[unsafe(method(menuTrackingBegan:))]
+        fn menu_tracking_began(&self, _notification: &NSNotification) {
+            self.ivars().menu_open.set(true);
+        }
+
+        #[unsafe(method(menuTrackingEnded:))]
+        fn menu_tracking_ended(&self, _notification: &NSNotification) {
+            self.ivars().menu_open.set(false);
+            if self.ivars().sidebar_stale.replace(false) {
+                self.reload_sidebar();
+            }
+        }
+
         #[unsafe(method(sidebarScrolled:))]
         fn sidebar_scrolled(&self, _notification: &NSNotification) {
             self.fill_sidebar_rows();
@@ -964,7 +1007,7 @@ impl AppDelegate {
         // What a write cut short by the process ending left behind; nothing is being saved yet.
         store::remove_leftovers(&data_folder());
         let path = data_folder().join("sidebar.json");
-        let (doc, _) = load_file(&path, SidebarDocument::fresh);
+        let (mut doc, _) = load_file(&path, SidebarDocument::fresh);
         let settings_path = data_folder().join("settings.json");
         let (mut settings, fresh) = load_file(&settings_path, AppSettings::default);
         // Cra takes the toolbar from Arc's own preference here; until Arc import is ported, it starts off.
@@ -976,6 +1019,24 @@ impl AppDelegate {
         *self.ivars().settings.borrow_mut() = settings;
         self.load_logins();
         let (mut prefs, _) = load_file(&data_folder().join("windows.json"), WindowPrefs::default);
+        // Whole before anything reads it, as Cra does on every load; a copy of a shared favorite
+        // takes the place of the original in a window's selection and open folders.
+        let focused = prefs.windows.iter().find(|w| !w.is_incognito).and_then(|w| w.focused_space_id);
+        let repaired = doc.repair(focused);
+        for (space, copies) in &repaired.favorite_copies {
+            for w in &mut prefs.windows {
+                if let Some(sel) = w.selected_tab_per_space.get_mut(space)
+                    && let Some(copy) = copies.get(sel) {
+                        *sel = *copy;
+                    }
+            }
+            let open: Vec<Id> = copies.iter().filter(|(old, _)| prefs.expanded_folders.contains(*old)).map(|(_, new)| *new).collect();
+            prefs.expanded_folders.extend(open);
+        }
+        if repaired.changed {
+            save_file(&path, &doc);
+            save_file(&data_folder().join("windows.json"), &prefs);
+        }
         let (archive, _) = load_file(&data_folder().join("archive.json"), ebrowser_core::archive::Archive::new);
         let (history, _) = load_file::<Vec<HistoryEntry>>(&data_folder().join("history.json"), Vec::new);
         let (ranking, _) = load_file(&data_folder().join("commandbar.json"), RankingData::default);
@@ -1171,8 +1232,9 @@ impl AppDelegate {
             return 0;
         }
         self.forget_pages(&gone);
-        self.save();
+        // The Archive first: cut short between the two, a tab is at worst in both, never in neither.
         self.save_archive();
+        self.save();
         count
     }
 
@@ -1295,13 +1357,12 @@ impl AppDelegate {
     fn rename_folder(&self, id: Id) {
         let current = self.with_doc(|d| d.item(id).map(|i| i.display_title())).unwrap_or_default();
         let message = format!("Rename “{current}”");
-        if let Some(answer) = ui::ask(self.mtm(), &message, "", "Rename", &[("Name", &current)]) {
-            if !answer[0].is_empty() && answer[0] != current {
+        if let Some(answer) = ui::ask(self.mtm(), &message, "", "Rename", &[("Name", &current)])
+            && !answer[0].is_empty() && answer[0] != current {
                 self.with_doc(|d| d.rename_item(id, &answer[0]));
                 self.save();
                 self.reload_sidebar();
             }
-        }
     }
 
     /// Pages that left the sidebar stop.
@@ -1319,6 +1380,50 @@ impl AppDelegate {
         }
     }
 
+    /// Makes ebrowser the page's navigation and UI delegate, and observes its title. Once per
+    /// page: a page handed from a Peek or a Little Window to a tab is attached again, harmlessly.
+    pub(crate) fn attach_page(&self, page: &WKWebView) {
+        unsafe {
+            page.setNavigationDelegate(Some(ProtocolObject::from_ref(self)));
+            page.setUIDelegate(Some(ProtocolObject::from_ref(self)));
+        }
+        let mut watched = self.ivars().watched_pages.borrow_mut();
+        if !watched.iter().any(|p| &**p == page) {
+            let observer: &NSObject = self;
+            unsafe {
+                page.addObserver_forKeyPath_options_context(observer, &NSString::from_str("title"), NSKeyValueObservingOptions::New, std::ptr::null_mut());
+            }
+            watched.push(page.retain());
+        }
+    }
+
+    /// The title of `page` changed: its tab keeps it and its row shows it; a Little Window's bar too.
+    fn title_changed(&self, page: &WKWebView) {
+        let title = unsafe { page.title() }.map(|s| s.to_string()).unwrap_or_default();
+        if title.is_empty() {
+            return;
+        }
+        let id = self.ivars().pages.borrow().iter().find(|(_, p)| &***p == page).map(|(id, _)| *id);
+        if let Some(id) = id {
+            let changed = self.with_doc(|d| {
+                let pinned = d.is_pinned(id);
+                match d.item_mut(id) {
+                    Some(item) if item.tab().is_some_and(|t| t.saved_title != title) => {
+                        item.note_page_title(&title, false, pinned);
+                        true
+                    }
+                    _ => false,
+                }
+            });
+            if changed {
+                self.save();
+                self.reload_sidebar();
+            }
+        } else if let Some(i) = self.is_little_page(page) {
+            self.refresh_little_bar(i);
+        }
+    }
+
     /// A page leaving for good: stopped, cut off from ebrowser's delegates, taken off screen, and
     /// anything it had pending about a password dropped.
     pub(crate) fn retire_page(&self, page: &WKWebView) {
@@ -1326,6 +1431,14 @@ impl AppDelegate {
             page.stopLoading();
             page.setNavigationDelegate(None);
             page.setUIDelegate(None);
+        }
+        let watched = {
+            let mut list = self.ivars().watched_pages.borrow_mut();
+            list.iter().position(|p| &**p == page).map(|i| list.swap_remove(i))
+        };
+        if watched.is_some() {
+            let observer: &NSObject = self;
+            unsafe { page.removeObserver_forKeyPath(observer, &NSString::from_str("title")) };
         }
         page.removeFromSuperview();
         self.forget_logins_for_page(page);
@@ -1397,12 +1510,11 @@ impl AppDelegate {
             self.ivars().space.set(Some(space));
         }
         self.ivars().selected.set(Some(id));
-        if let (Some(space), Some(window)) = (self.ivars().space.get(), self.ivars().window_id.get()) {
-            if let Some(w) = self.ivars().prefs.borrow_mut().window_mut(window) {
+        if let (Some(space), Some(window)) = (self.ivars().space.get(), self.ivars().window_id.get())
+            && let Some(w) = self.ivars().prefs.borrow_mut().window_mut(window) {
                 w.focused_space_id = Some(space);
                 w.selected_tab_per_space.insert(space, id);
             }
-        }
         self.with_doc(|d| {
             if let Some(tab) = d.tab_mut(id) {
                 tab.time_last_active_at = Some(Timestamp::now());
@@ -1411,13 +1523,11 @@ impl AppDelegate {
         // In a split, the pane with the keyboard; the split shows with it.
         self.with_doc(|d| d.set_split_focus(id));
         self.show_panes(id);
-        if let Some(page) = self.ivars().pages.borrow().get(&id).cloned() {
-            if let Some(window) = self.ivars().window.borrow().as_ref() {
-                if !self.ivars().split.shown.borrow().is_empty() && self.ivars().bar.borrow().is_none() {
+        if let Some(page) = self.ivars().pages.borrow().get(&id).cloned()
+            && let Some(window) = self.ivars().window.borrow().as_ref()
+                && !self.ivars().split.shown.borrow().is_empty() && self.ivars().bar.borrow().is_none() {
                     window.makeFirstResponder(Some(&page));
                 }
-            }
-        }
         let url = self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone())).unwrap_or_default();
         self.show_address(if url == NEW_TAB_URL { "" } else { &url });
         self.reload_sidebar();
@@ -1519,8 +1629,9 @@ impl AppDelegate {
         self.forget_pages(&gone);
         let fallback = self.with_doc(|d| d.ordered_spaces().first().map(|s| s.id));
         self.ivars().prefs.borrow_mut().forget_space(space, fallback);
-        self.save();
+        // The Archive first: cut short between the two, a tab is at worst in both, never in neither.
         self.save_archive();
+        self.save();
         if self.ivars().space.get() == Some(space) {
             self.ivars().space.set(None);
             if let Some(f) = fallback {
@@ -1557,11 +1668,8 @@ impl AppDelegate {
         let config = self.page_configuration();
         let page = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &config) };
         page.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
-        unsafe {
-            page.setNavigationDelegate(Some(ProtocolObject::from_ref(self)));
-            page.setUIDelegate(Some(ProtocolObject::from_ref(self)));
-            page.setAllowsBackForwardNavigationGestures(true);
-        }
+        self.attach_page(&page);
+        unsafe { page.setAllowsBackForwardNavigationGestures(true) };
         let url = self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone()));
         if let Some(url) = url {
             load(&page, &url);
@@ -1666,6 +1774,11 @@ impl AppDelegate {
         unsafe {
             address.setTarget(Some(self));
             address.setAction(Some(sel!(addressEntered:)));
+            // Return only: a field ends editing whenever focus moves (another tab clicked, ⌘W, a click in
+            // the page), and its text would be loaded into whichever tab is selected by then.
+            if let Some(cell) = address.cell() {
+                cell.setSendsActionOnEndEditing(false);
+            }
         }
         sidebar.addSubview(&address);
 
@@ -1739,6 +1852,11 @@ impl AppDelegate {
     }
 
     fn build_menu(&self) {
+        let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+        unsafe {
+            center.addObserver_selector_name_object(self.as_any(), sel!(menuTrackingBegan:), Some(objc2_app_kit::NSMenuDidBeginTrackingNotification), None);
+            center.addObserver_selector_name_object(self.as_any(), sel!(menuTrackingEnded:), Some(objc2_app_kit::NSMenuDidEndTrackingNotification), None);
+        }
         let mtm = self.mtm();
         let bar = NSMenu::new(mtm);
         let cmd = NSEventModifierFlags::Command;

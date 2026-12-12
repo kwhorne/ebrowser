@@ -290,12 +290,11 @@ impl AppDelegate {
                 rows.addSubview(&fill);
             }
             let favicon = self.favicon(item.favicon_key.as_deref(), ui::system_dark(mtm), 18.0);
-            if favicon.is_none() {
-                if let Some(url) = &item.url {
+            if favicon.is_none()
+                && let Some(url) = &item.url {
                     let row = IconRow { url: url.clone(), icon_key: item.favicon_key.clone(), preset: item.is_preset_site(), visible: true, incognito: false };
                     self.want_site_icon(row);
                 }
-            }
             if let Some((image, ink)) = favicon {
                 let view = objc2_app_kit::NSImageView::imageViewWithImage(&image, mtm);
                 view.setContentTintColor(ink.as_deref());
@@ -397,12 +396,11 @@ impl AppDelegate {
             }
             SuggestionKind::SwitchSpace(space) => self.focus_space(*space),
             SuggestionKind::MoveToSpace(space) => {
-                if let Some(tab) = self.ivars().selected.get() {
-                    if self.with_doc(|d| d.move_to_space(tab, *space)) {
+                if let Some(tab) = self.ivars().selected.get()
+                    && self.with_doc(|d| d.move_to_space(tab, *space)) {
                         self.save();
                         self.select(tab);
                     }
-                }
             }
         }
         self.save_ranking();

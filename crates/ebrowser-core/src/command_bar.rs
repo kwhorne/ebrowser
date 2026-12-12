@@ -182,11 +182,10 @@ pub fn leading_space<'a>(q: &str, ends_in_space: bool, titles: impl Iterator<Ite
         }
         let exact = name == typed;
         let len = name.chars().count();
-        if let Some((_, b_exact, b_len)) = best {
-            if b_exact || (!exact && b_len <= len) {
+        if let Some((_, b_exact, b_len)) = best
+            && (b_exact || (!exact && b_len <= len)) {
                 continue;
             }
-        }
         best = Some((i, exact, len));
     }
     best.map(|b| b.0)
@@ -204,11 +203,10 @@ pub enum FirstRow {
 /// the text names, else what was typed.
 pub fn first_row(typed: &str, space: Option<(usize, &str)>, completion: Option<usize>, command: bool) -> FirstRow {
     let command_leads = command && completion.is_none();
-    if let Some((i, name)) = space {
-        if !command_leads || (typed.ends_with(' ') && names_whole_words(typed, name)) {
+    if let Some((i, name)) = space
+        && (!command_leads || (typed.ends_with(' ') && names_whole_words(typed, name))) {
             return FirstRow::Space(i);
         }
-    }
     match completion {
         Some(c) => FirstRow::Completion(c),
         None if command => FirstRow::Command,
@@ -573,11 +571,10 @@ impl RankingData {
         self.queries_to_selected.insert(q.clone(), url.to_string());
         // Over the cap another query goes (the file keeps no order to pick the oldest by, as in
         // Cra), never the one just learned.
-        if self.queries_to_selected.len() > 500 {
-            if let Some(k) = self.queries_to_selected.keys().find(|k| **k != q).cloned() {
+        if self.queries_to_selected.len() > 500
+            && let Some(k) = self.queries_to_selected.keys().find(|k| **k != q).cloned() {
                 self.queries_to_selected.remove(&k);
             }
-        }
     }
 
     pub fn record_command(&mut self, id: &str) {
@@ -1100,13 +1097,12 @@ fn inline_completion(q: &str, candidates: &[Suggestion]) -> Option<(String, Stri
     };
     let (text, id) = candidates.iter().find_map(|c| completion(c).map(|t| (t, c.id.clone())))?;
     // An open tab on that host leads, completing to its whole address.
-    if let Some(tab) = candidates.iter().find(|c| c.tab_id().is_some() && completion(c).as_deref() == Some(text.as_str())) {
-        if let Some(url) = &tab.url {
+    if let Some(tab) = candidates.iter().find(|c| c.tab_id().is_some() && completion(c).as_deref() == Some(text.as_str()))
+        && let Some(url) = &tab.url {
             let address = completion_address(url);
             let text = if address.to_lowercase().starts_with(q) && address.chars().count() > q.chars().count() { address } else { text };
             return Some((text, tab.id.clone()));
         }
-    }
     Some((text, id))
 }
 

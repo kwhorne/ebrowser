@@ -27,9 +27,10 @@ const OWN_ACCOUNT: &str = "ebrowser";
 const ARC_SERVICE: &str = "Arc Safe Storage";
 const ARC_ACCOUNT: &str = "Arc";
 
-/// Finds the form's password field and the user field before it; when the user (never the page:
-/// `isTrusted`) focuses one that is visible, asks for a login; the app asks the user before it
-/// fills. Values are set through the input's own setter and announced, so frameworks that watch
+/// Finds the form's password field and the user field before it; when the user focuses one that
+/// is visible, asks for a login; the app asks the user before it fills. "The user" means a real
+/// press or key just now: WebKit marks focus and submit events a page causes itself (`focus()`,
+/// `requestSubmit()`) as trusted, but no page can make a trusted pointer or key event. Values are set through the input's own setter and announced, so frameworks that watch
 /// input events see them.
 const SCRIPT: &str = r#"
 (() => {
@@ -52,11 +53,40 @@ const SCRIPT: &str = r#"
       .find(i => kinds.includes((i.getAttribute('type') || '').toLowerCase()) && seen(i)) || null;
     return { pw, user };
   }
+  // The last real press and key, to tell the user's focus and submit from the page's own.
+  let press = { at: 0, target: null };
+  let key = { at: 0, key: '', target: null };
+  document.addEventListener('pointerdown', (e) => {
+    if (e.isTrusted) press = { at: performance.now(), target: e.target };
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.isTrusted) key = { at: performance.now(), key: e.key, target: e.target };
+  }, true);
+  const lately = (g) => performance.now() - g.at < 1000;
+  const inside = (node, scope) => node instanceof Node && (scope === document ? node.isConnected : scope.contains(node));
+  // Pressed on the field or its label, or tabbed to it from a field of the same form.
+  function userFocused(t, e) {
+    if (lately(press) && press.target instanceof Node) {
+      if (press.target === t || t.contains(press.target)) return true;
+      const label = press.target instanceof Element ? press.target.closest('label') : null;
+      if (label && label.control === t) return true;
+    }
+    if (lately(key) && key.key === 'Tab') {
+      const from = e.relatedTarget;
+      return from instanceof HTMLInputElement && from !== t && inside(from, t.form || document);
+    }
+    return false;
+  }
+  // The form sent by a press inside it or Enter in it, just now.
+  function userSent(form) {
+    if (lately(press) && inside(press.target, form)) return true;
+    return lately(key) && key.key === 'Enter' && inside(key.target, form);
+  }
   let asked = null;
   let askedTyped = '';
   document.addEventListener('focusin', (e) => {
     const t = e.target;
-    if (!e.isTrusted || !(t instanceof HTMLInputElement)) return;
+    if (!e.isTrusted || !(t instanceof HTMLInputElement) || !userFocused(t, e)) return;
     const f = find(t);
     if (!f || (t !== f.pw && t !== f.user) || f.pw.value) return;
     const typed = f.user ? f.user.value : '';
@@ -99,7 +129,9 @@ const SCRIPT: &str = r#"
       }
     }, 500);
   }
-  document.addEventListener('submit', (e) => { if (e.isTrusted) capture(e.target); }, true);
+  document.addEventListener('submit', (e) => {
+    if (e.isTrusted && e.target instanceof HTMLFormElement && userSent(e.target)) capture(e.target);
+  }, true);
   // A button that only shows the password, cancels or goes back is not a sign-in.
   const notSending = /\b(show|hide|reveal|vis|skjul|cancel|avbryt|back|tilbake|forgot|glemt)\b/i;
   document.addEventListener('click', (e) => {
@@ -154,6 +186,9 @@ impl Drop for PendingLogin {
 /// A sign-in the page hasn't moved on from by then is forgotten.
 const PENDING_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Something to do once ebrowser's key has been read.
+type KeyWaiter = Box<dyn FnOnce(&AppDelegate, &LoginKey)>;
+
 #[derive(Default)]
 pub struct LoginIvars {
     pub store: RefCell<LoginStore>,
@@ -163,6 +198,10 @@ pub struct LoginIvars {
     controller: OnceCell<Retained<WKUserContentController>>,
     /// ebrowser's key, read from the Keychain once it can be: a refusal is asked again next time.
     key: RefCell<Option<LoginKey>>,
+    /// What waits for the key while it is read off the main thread (the Keychain may ask the
+    /// user first), and whether a read is under way.
+    waiting_for_key: RefCell<Vec<KeyWaiter>>,
+    reading_key: std::cell::Cell<bool>,
     /// The page a fill is being asked for and the question, so one shows at a time and it goes
     /// with its page.
     asking: RefCell<Option<(Retained<WKWebView>, Retained<NSAlert>)>>,
@@ -225,8 +264,25 @@ fn own_secret() -> Option<String> {
             security_framework::random::SecRandom::default().copy_bytes(&mut bytes).ok()?;
             use base64::Engine;
             let secret = base64::engine::general_purpose::STANDARD.encode(bytes);
-            security_framework::passwords::set_generic_password(OWN_SERVICE, OWN_ACCOUNT, secret.as_bytes()).ok()?;
-            Some(secret)
+            // Added, never updated: if another ebrowser made it meanwhile (two first launches at
+            // once), its secret stays and is read, since logins may already be sealed with it.
+            use security_framework::item::{ItemAddOptions, ItemAddValue, ItemClass};
+            let mut add = ItemAddOptions::new(ItemAddValue::Data {
+                class: ItemClass::generic_password(),
+                data: core_foundation::data::CFData::from_buffer(secret.as_bytes()),
+            });
+            add.set_service(OWN_SERVICE).set_account_name(OWN_ACCOUNT);
+            match add.add() {
+                Ok(()) => Some(secret),
+                // errSecDuplicateItem
+                Err(e) if e.code() == -25299 => {
+                    security_framework::passwords::get_generic_password(OWN_SERVICE, OWN_ACCOUNT).ok().and_then(|b| String::from_utf8(b).ok())
+                }
+                Err(e) => {
+                    eprintln!("ebrowser: adding the {OWN_SERVICE} Keychain item failed ({})", e.code());
+                    None
+                }
+            }
         }
         Err(e) => {
             eprintln!("ebrowser: reading the {OWN_SERVICE} Keychain item failed ({})", e.code());
@@ -249,12 +305,35 @@ fn page_realm(page: &WKWebView) -> Option<String> {
 }
 
 impl AppDelegate {
-    pub(crate) fn own_key(&self) -> Option<LoginKey> {
+    /// Runs `then` with ebrowser's key: now when it was read already, else once it has been read
+    /// on another thread. The main thread never waits on the Keychain, which may be asking the
+    /// user. A read that fails drops what waited; the next need reads again.
+    pub(crate) fn with_own_key(&self, then: impl FnOnce(&AppDelegate, &LoginKey) + 'static) {
         if let Some(key) = self.cached_own_key() {
-            return Some(key);
+            then(self, &key);
+            return;
         }
-        let key = read_own_key()?;
-        Some(self.adopt_own_key(key))
+        self.ivars().logins.waiting_for_key.borrow_mut().push(Box::new(then));
+        if self.ivars().logins.reading_key.replace(true) {
+            return;
+        }
+        let started = crate::work::alone("keychain", || {
+            let key = read_own_key();
+            crate::work::on_main(move |app| app.own_key_read(key));
+        });
+        if !started {
+            self.own_key_read(None);
+        }
+    }
+
+    fn own_key_read(&self, key: Option<LoginKey>) {
+        self.ivars().logins.reading_key.set(false);
+        let waiting = std::mem::take(&mut *self.ivars().logins.waiting_for_key.borrow_mut());
+        let Some(key) = key else { return };
+        let key = self.adopt_own_key(key);
+        for then in waiting {
+            then(self, &key);
+        }
     }
 
     /// The key, if it was read already this session.
@@ -383,12 +462,9 @@ impl AppDelegate {
 
     /// A sign-in sent: kept until the page moves on, when it is offered.
     fn sign_in_seen(&self, page: &WKWebView, realm: &str, username: &str, password: &str) {
-        let Some(key) = self.own_key() else { return };
-        let offer = self.ivars().logins.store.borrow().offer(realm, username, password, &key);
-        if offer == SaveOffer::Nothing {
-            *self.ivars().logins.pending.borrow_mut() = None;
-            return;
-        }
+        // What to offer is worked out when the page moves on; the key is read meanwhile.
+        self.with_own_key(|_, _| {});
+        let offer = SaveOffer::Save;
         let origin_url = unsafe { page.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_else(|| realm.to_string());
         *self.ivars().logins.pending.borrow_mut() = Some(PendingLogin {
             page: page.retain(),
@@ -417,9 +493,14 @@ impl AppDelegate {
             }
             p.take().filter(|p| p.at.elapsed() < PENDING_FOR)
         };
-        if let Some(pending) = pending {
-            self.show_save_prompt(pending);
-        }
+        let Some(mut pending) = pending else { return };
+        self.with_own_key(move |app, key| {
+            pending.offer = app.ivars().logins.store.borrow().offer(&pending.realm, &pending.username, &pending.password, key);
+            // Still on screen, and nothing else asking meanwhile.
+            if pending.offer != SaveOffer::Nothing && pending.page.window().is_some() && app.ivars().logins.prompt.borrow().is_none() {
+                app.show_save_prompt(pending);
+            }
+        });
     }
 
     /// The user focused a login field: asks before anything goes into the page, naming the site
@@ -434,7 +515,15 @@ impl AppDelegate {
             passwords::pick(&matches, typed).map(|l| l.id)
         };
         let Some(id) = candidate else { return };
-        let Some(key) = self.own_key() else { return };
+        let (page, frame, realm) = (page.retain(), frame.retain(), realm.to_string());
+        self.with_own_key(move |app, key| app.ask_to_fill(&page, &frame, &realm, id, key));
+    }
+
+    fn ask_to_fill(&self, page: &WKWebView, frame: &objc2_web_kit::WKFrameInfo, realm: &str, id: ebrowser_core::codec::Id, key: &LoginKey) {
+        if self.ivars().logins.asking.borrow().is_some() || page.window().is_none() || page_realm(page).as_deref() != Some(realm) {
+            return;
+        }
+        let key = key.clone();
         let login = {
             let store = self.ivars().logins.store.borrow();
             store.logins.iter().find(|l| l.id == id).and_then(|l| l.password(&key).map(|p| (l.username.clone(), p)))
@@ -566,7 +655,11 @@ impl AppDelegate {
     pub(crate) fn save_password_answer(&self, tag: isize) {
         let Some((card, pending)) = self.ivars().logins.prompt.borrow_mut().take() else { return };
         card.removeFromSuperview();
-        let Some(key) = self.own_key() else { return };
+        self.with_own_key(move |app, key| app.store_answer(tag, &pending, key));
+    }
+
+    fn store_answer(&self, tag: isize, pending: &PendingLogin, key: &LoginKey) {
+        let key = key.clone();
         {
             let mut store = self.ivars().logins.store.borrow_mut();
             match (tag, pending.offer) {

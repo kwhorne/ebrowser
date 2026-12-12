@@ -316,6 +316,26 @@ fn read_login_data(db: &Path, key: &Key) -> Result<Vec<PlainLogin>, ReadError> {
 
 /// The realm a page's logins are kept under: "https://example.com/", lower case, an IPv6 host in
 /// brackets, with a port when it isn't the scheme's own.
+/// A sign-in page's address as a login keeps it (Chromium's origin_url): without the query and
+/// fragment, which often carry session tokens or one-time codes, and without user and password.
+pub fn page_address(url: &str) -> String {
+    match ::url::Url::parse(url) {
+        Ok(mut u) => {
+            u.set_query(None);
+            u.set_fragment(None);
+            let _ = u.set_username("");
+            let _ = u.set_password(None);
+            u.to_string()
+        }
+        Err(_) => url.split(['?', '#']).next().unwrap_or("").to_string(),
+    }
+}
+
+fn page_address_de<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    Ok(page_address(&s))
+}
+
 pub fn realm(scheme: &str, host: &str, port: Option<u16>) -> String {
     let scheme = scheme.to_ascii_lowercase();
     let mut host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
@@ -338,7 +358,9 @@ pub fn realm(scheme: &str, host: &str, port: Option<u16>) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct SavedLogin {
     pub id: Id,
-    #[serde(rename = "originURL")]
+    /// The sign-in page, without its query, fragment or credentials (`page_address`); an older
+    /// file's full address is cut down when it is read.
+    #[serde(rename = "originURL", deserialize_with = "page_address_de")]
     pub origin_url: String,
     pub signon_realm: String,
     pub username: String,
@@ -477,7 +499,7 @@ impl LoginStore {
         let id = Id::new();
         let mut saved = SavedLogin {
             id,
-            origin_url: origin_url.to_string(),
+            origin_url: page_address(origin_url),
             signon_realm: realm.to_string(),
             username: username.to_string(),
             username_element: String::new(),
@@ -546,11 +568,10 @@ pub fn save_store(path: &Path, store: &LoginStore) -> std::io::Result<()> {
 /// Which login to fill on a page: the one whose user is already typed, else the most recent.
 pub fn pick<'a>(logins: &[&'a SavedLogin], typed_user: &str) -> Option<&'a SavedLogin> {
     let typed = typed_user.trim();
-    if !typed.is_empty() {
-        if let Some(l) = logins.iter().find(|l| l.username.eq_ignore_ascii_case(typed)) {
+    if !typed.is_empty()
+        && let Some(l) = logins.iter().find(|l| l.username.eq_ignore_ascii_case(typed)) {
             return Some(l);
         }
-    }
     logins.first().copied()
 }
 
@@ -690,5 +711,28 @@ mod tests {
         assert_eq!(realm("https", "example.com", Some(443)), "https://example.com/");
         assert_eq!(realm("https", "example.com", None), "https://example.com/");
         assert_eq!(realm("http", "localhost", Some(3000)), "http://localhost:3000/");
+    }
+
+    #[test]
+    fn a_login_keeps_its_page_without_query_fragment_or_credentials() {
+        assert_eq!(page_address("https://id.example/login?session=abc&code=123#token=xyz"), "https://id.example/login");
+        assert_eq!(page_address("https://ada:pw@id.example:8443/a/b"), "https://id.example:8443/a/b");
+        assert_eq!(page_address("not a url?x=1"), "not a url");
+        // An entry written before: its full address is cut down when read.
+        let mut v = serde_json::to_value(SavedLogin {
+            id: Id::new(),
+            origin_url: String::new(),
+            signon_realm: "https://id.example/".into(),
+            username: "ada".into(),
+            username_element: String::new(),
+            password_element: String::new(),
+            encrypted_password: String::new(),
+            date_created: Timestamp::now(),
+            source: None,
+        })
+        .unwrap();
+        v["originURL"] = "https://id.example/login?code=1".into();
+        let l: SavedLogin = serde_json::from_value(v).unwrap();
+        assert_eq!(l.origin_url, "https://id.example/login");
     }
 }

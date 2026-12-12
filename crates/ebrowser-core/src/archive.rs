@@ -90,11 +90,10 @@ impl AutoArchiveChoice {
 impl AppSettings {
     /// A profile's "Archive tabs after": its own choice, else the Default profile's.
     pub fn auto_archive_for(&self, profile_id: Option<Id>) -> AutoArchiveChoice {
-        if let Some(p) = profile_id {
-            if let Some(stored) = self.profile_auto_archive.get(&DownloadLocation::key(Some(p))) {
+        if let Some(p) = profile_id
+            && let Some(stored) = self.profile_auto_archive.get(&DownloadLocation::key(Some(p))) {
                 return AutoArchiveChoice::from_stored(stored);
             }
-        }
         if self.auto_archive_enabled { AutoArchiveChoice::After(self.auto_archive) } else { AutoArchiveChoice::Never }
     }
 
@@ -239,13 +238,11 @@ impl SidebarDocument {
             self.item(p).and_then(|parent| parent.children.iter().position(|c| *c == id)).map(|i| i as i64)
         });
         // Closed out of a live folder: the item stays out (Arc: hiddenItems).
-        if let (Some(f), Some(url)) = (folder, item.tab().and_then(|t| t.live_item_url.clone())) {
-            if let Some(live) = self.item_mut(f).and_then(|it| it.live_folder.as_mut()) {
-                if !live.hidden_items.contains(&url) {
+        if let (Some(f), Some(url)) = (folder, item.tab().and_then(|t| t.live_item_url.clone()))
+            && let Some(live) = self.item_mut(f).and_then(|it| it.live_folder.as_mut())
+                && !live.hidden_items.contains(&url) {
                     live.hidden_items.push(url);
                 }
-            }
-        }
         let split = item.parent_id.filter(|p| self.item(*p).is_some_and(SidebarItem::is_split));
         self.remove_item(id);
         // A split left with one pane gives way to it.

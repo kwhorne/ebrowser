@@ -248,11 +248,10 @@ impl AppDelegate {
 
     /// A row on screen has no icon of its own site yet: fetch it.
     pub(crate) fn want_site_icon(&self, row: IconRow) {
-        if let Some(k) = favicon::SiteIconQueue::key(&row) {
-            if self.ivars().favicons.stored(&k).is_some() {
+        if let Some(k) = favicon::SiteIconQueue::key(&row)
+            && self.ivars().favicons.stored(&k).is_some() {
                 return;
             }
-        }
         if !self.ivars().icon_queue.borrow_mut().want(&row) {
             return;
         }
@@ -276,12 +275,11 @@ impl AppDelegate {
     fn site_icon_arrived(&self, host: &str, icon: Option<Vec<u8>>) {
         self.ivars().icon_queue.borrow_mut().finished(host);
         // The page's own icon, if it arrived meanwhile, stays.
-        if let Some(png) = icon {
-            if self.ivars().favicons.stored(host).is_none() {
+        if let Some(png) = icon
+            && self.ivars().favicons.stored(host).is_none() {
                 self.ivars().favicons.store(&png, host, true);
                 self.icons_changed();
             }
-        }
         self.pump_site_icons();
     }
 

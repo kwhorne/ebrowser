@@ -181,15 +181,14 @@ impl TabData {
     /// The line under the tab's title: host and port in developer mode, else a live folder
     /// pull request's author.
     pub fn sidebar_subtitle(&self, developer_mode: bool) -> Option<String> {
-        if developer_mode {
-            if let Some(host) = url::host(&self.url) {
+        if developer_mode
+            && let Some(host) = url::host(&self.url) {
                 let host = host.strip_prefix("www.").unwrap_or(host).to_string();
                 return Some(match url::port(&self.url) {
                     Some(p) => format!("{host}:{p}"),
                     None => host,
                 });
             }
-        }
         if url::host(&self.url) == Some("github.com") {
             return self.live_subtitle.clone();
         }
@@ -650,11 +649,10 @@ impl SidebarItem {
             return;
         }
         self.error_page_title = error_page.then(|| title.to_string());
-        if !error_page {
-            if let Some(tab) = self.tab_mut() {
+        if !error_page
+            && let Some(tab) = self.tab_mut() {
                 tab.note_title(title, pinned);
             }
-        }
     }
 }
 
@@ -964,11 +962,10 @@ impl ItemIndex {
     }
 
     fn find(map: &mut std::collections::HashMap<Id, usize>, items: &[SidebarItem], id: Id) -> Option<usize> {
-        if let Some(&i) = map.get(&id) {
-            if items.get(i).is_some_and(|it| it.id == id) {
+        if let Some(&i) = map.get(&id)
+            && items.get(i).is_some_and(|it| it.id == id) {
                 return Some(i);
             }
-        }
         let at = items.iter().position(|it| it.id == id)?;
         map.clear();
         // The first of a repeated id wins, as the walk finds it.

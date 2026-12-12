@@ -98,6 +98,10 @@ impl AppDelegate {
 
     /// Recolours the window and rebuilds the sidebar's rows and dock from the model.
     pub(crate) fn reload_sidebar(&self) {
+        if self.ivars().menu_open.get() {
+            self.ivars().sidebar_stale.set(true);
+            return;
+        }
         let p = self.palette();
         self.apply_palette(&p);
         self.refresh_floating_ground();
@@ -304,11 +308,10 @@ impl AppDelegate {
         };
         let font = if is_selected { NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold }) } else { NSFont::systemFontOfSize(13.0) };
         let button = drag_button(mtm, &format!(" {title}"), Some(icon), p.text_primary, &font, self.as_any(), sel!(rowClicked:));
-        if row.kind == RowKind::Tab {
-            if let Some((image, ink)) = self.row_favicon(row.id, p.is_dark, 16.0) {
+        if row.kind == RowKind::Tab
+            && let Some((image, ink)) = self.row_favicon(row.id, p.is_dark, 16.0) {
                 crate::ui::set_favicon(&button, &image, ink.as_deref());
             }
-        }
         button.setFrame(rect(frame.origin.x + 8.0, y, frame.size.width - 16.0, ROW_HEIGHT));
         ui::mark_control(&button, &RowTarget::Item(row.id).mark());
         unsafe { button.setMenu(Some(&self.row_menu(row.id))) };

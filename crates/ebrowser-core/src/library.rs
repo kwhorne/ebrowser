@@ -139,10 +139,14 @@ fn needle(query: &str) -> String {
 }
 
 /// The archive as the page lists it: newest first as kept, matching the search and the filter.
-pub fn archive_shown<'a>(archive: &'a [ArchivedItem], query: &str, filter: &ArchiveFilter) -> Vec<&'a ArchivedItem> {
+pub fn archive_shown<'a>(
+    archive: impl IntoIterator<Item = &'a ArchivedItem>,
+    query: &str,
+    filter: &ArchiveFilter,
+) -> Vec<&'a ArchivedItem> {
     let n = needle(query);
     archive
-        .iter()
+        .into_iter()
         .filter(|e| {
             n.is_empty()
                 || e.item.display_title().to_lowercase().contains(&n)
@@ -188,11 +192,16 @@ fn medium_date(d: NaiveDate) -> String {
 /// Items under their day's heading, in their order; a day seen again joins its heading.
 pub fn grouped<T>(items: Vec<T>, date: impl Fn(&T) -> Timestamp, now: Timestamp, offset: FixedOffset) -> Vec<(String, Vec<T>)> {
     let mut out: Vec<(String, Vec<T>)> = Vec::new();
+    // Where each day's heading is, so a long history with many days isn't walked per item.
+    let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for item in items {
         let label = day_label(date(&item), now, offset);
-        match out.iter_mut().find(|(l, _)| *l == label) {
-            Some((_, group)) => group.push(item),
-            None => out.push((label, vec![item])),
+        match at.get(&label) {
+            Some(&i) => out[i].1.push(item),
+            None => {
+                at.insert(label.clone(), out.len());
+                out.push((label, vec![item]));
+            }
         }
     }
     out
@@ -211,9 +220,9 @@ mod tests {
     fn archived(doc: &mut SidebarDocument, url: &str, reason: ArchiveReason, at: &str) -> ArchivedItem {
         let today = doc.spaces[0].today_container_id;
         let id = doc.add_tab(today, url, true).unwrap();
-        let mut archive = Vec::new();
+        let mut archive = crate::archive::Archive::new();
         doc.archive_tab(&mut archive, id, reason, at.parse().unwrap());
-        archive.remove(0)
+        archive.pop_front().unwrap()
     }
 
     #[test]

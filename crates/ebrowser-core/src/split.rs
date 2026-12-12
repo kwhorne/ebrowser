@@ -671,7 +671,7 @@ mod tests {
         assert_eq!(doc.item(split).unwrap().children.len(), 3);
         let extra = doc.add_tab(today, "https://d.example/", false).unwrap();
         assert!(!doc.add_to_split(split, extra, None, 3), "a full split takes no more");
-        doc.archive_tab(&mut Vec::new(), extra, crate::archive::ArchiveReason::Manual, now());
+        doc.archive_tab(&mut crate::archive::Archive::new(), extra, crate::archive::ArchiveReason::Manual, now());
         assert_eq!(doc.item(today).unwrap().children, vec![split]);
         // Separating leaves the tab after the split; the last pane left ends the split.
         doc.set_split_width_factors(split, [(t[2], 0.5), (t[0], 0.25), (t[1], 0.25)].into());
@@ -703,7 +703,7 @@ mod tests {
     fn archiving_a_pane_ends_a_split_of_two() {
         let (mut doc, _, today, t) = doc_with_tabs();
         let split = doc.combine_into_split(t[1], t[0], false, 4, now()).unwrap();
-        let mut archive = Vec::new();
+        let mut archive = crate::archive::Archive::new();
         assert!(doc.archive_tab(&mut archive, t[1], crate::archive::ArchiveReason::Manual, now()));
         assert!(doc.item(split).is_none());
         assert_eq!(doc.item(today).unwrap().children, vec![t[0], t[2]]);

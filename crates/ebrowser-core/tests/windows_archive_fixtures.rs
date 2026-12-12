@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use ebrowser_core::archive::{
-    ArchiveReason, ArchivedItem, AutoArchiveChoice, AutoArchiveNotice, HistoryEntry, IdleTab, RankingData, auto_archive_due,
+    ArchiveReason, AutoArchiveChoice, AutoArchiveNotice, HistoryEntry, IdleTab, RankingData, auto_archive_due,
 };
 use ebrowser_core::settings::AutoArchiveThreshold;
 use ebrowser_core::sidebar::SidebarItem;
@@ -108,7 +108,7 @@ fn incognito_windows_are_not_saved() {
 
 #[test]
 fn archive_history_and_ranking_load_as_recorded() {
-    let (archive, archive_recorded) = load::<Vec<ArchivedItem>>("archive.json");
+    let (archive, archive_recorded) = load::<ebrowser_core::archive::Archive>("archive.json");
     assert_eq!(archive, archive_recorded);
     let (history, history_recorded) = load::<Vec<HistoryEntry>>("history.json");
     assert_eq!(history, history_recorded);
@@ -148,7 +148,7 @@ fn sidebar_with_tabs() -> (SidebarDocument, Id, [Id; 3]) {
 fn shift_command_t_puts_a_tab_back_in_its_place() {
     let (mut doc, today, [a, b, c]) = sidebar_with_tabs();
     let space = doc.spaces[0].id;
-    let mut archive = Vec::new();
+    let mut archive = ebrowser_core::archive::Archive::new();
     let now = t("2026-12-12T10:00:00Z");
     assert!(doc.archive_tab(&mut archive, b, ArchiveReason::Manual, now));
     assert_eq!(doc.item(today).unwrap().children, vec![a, c]);
@@ -174,7 +174,7 @@ fn a_tab_goes_back_into_its_folder_and_pinned_tabs_to_pinned() {
     let x = doc.add_tab(f, "https://x.example/", false).unwrap();
     let y = doc.add_tab(f, "https://y.example/", false).unwrap();
     let p = doc.add_tab(space.pinned_container_id, "https://p.example/", false).unwrap();
-    let mut archive = Vec::new();
+    let mut archive = ebrowser_core::archive::Archive::new();
     let now = t("2026-12-12T10:00:00Z");
     doc.archive_tab(&mut archive, x, ArchiveReason::Manual, now);
     doc.archive_tab(&mut archive, p, ArchiveReason::Manual, now);
@@ -192,7 +192,7 @@ fn empty_tabs_leave_no_entry() {
     let mut doc = SidebarDocument::fresh();
     let today = doc.spaces[0].today_container_id;
     let blank = doc.add_tab(today, "about:blank", true).unwrap();
-    let mut archive = Vec::new();
+    let mut archive = ebrowser_core::archive::Archive::new();
     assert!(doc.archive_tab(&mut archive, blank, ArchiveReason::Manual, t("2026-12-12T10:00:00Z")));
     assert!(archive.is_empty() && doc.item(blank).is_none());
 }
@@ -205,7 +205,7 @@ fn idle_today_tabs_are_archived_unless_selected() {
         doc.tab_mut(tab).unwrap().time_last_active_at = Some(t(at));
     }
     let settings = AppSettings::default();
-    let mut archive = Vec::new();
+    let mut archive = ebrowser_core::archive::Archive::new();
     let selected = BTreeSet::from([c]);
     assert_eq!(doc.run_auto_archive(&mut archive, &settings, &selected, now), 1);
     assert_eq!(archive.iter().map(|e| (e.id(), e.reason)).collect::<Vec<_>>(), [(b, ArchiveReason::Auto)]);

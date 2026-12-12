@@ -934,6 +934,68 @@ pub struct SidebarDocument {
     pub default_profile_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_favorites: Option<Vec<ProfileFavorites>>,
+    /// Where each item is in `items`; not in the file.
+    #[serde(skip)]
+    index: ItemIndex,
+}
+
+/// Where each item sits in `items`, so a lookup by id needn't walk the list. `items` stays a
+/// plain list anyone may change, so the index never trusts itself: a hit is checked against the
+/// list, and a miss is confirmed by a walk, which builds the index again when it finds the item
+/// (it moved, or is new). A lookup is as right as walking the list, and as fast as a hash once
+/// the list settles.
+#[derive(Default)]
+struct ItemIndex(std::cell::RefCell<std::collections::HashMap<Id, usize>>);
+
+impl ItemIndex {
+    /// Takes the item at `pos` out of `items` by moving the last one into its place, which is
+    /// O(1) where shifting every later item up is not (they are some 700 bytes each). The order
+    /// of `items` means nothing; Cra keeps them in a dictionary and writes them in its order.
+    fn swap_remove(&mut self, items: &mut Vec<SidebarItem>, pos: usize) -> SidebarItem {
+        let map = self.0.get_mut();
+        let gone = items.swap_remove(pos);
+        if map.get(&gone.id) == Some(&pos) {
+            map.remove(&gone.id);
+        }
+        if let Some(moved) = items.get(pos) {
+            map.insert(moved.id, pos);
+        }
+        gone
+    }
+
+    fn find(map: &mut std::collections::HashMap<Id, usize>, items: &[SidebarItem], id: Id) -> Option<usize> {
+        if let Some(&i) = map.get(&id) {
+            if items.get(i).is_some_and(|it| it.id == id) {
+                return Some(i);
+            }
+        }
+        let at = items.iter().position(|it| it.id == id)?;
+        map.clear();
+        // The first of a repeated id wins, as the walk finds it.
+        for (i, it) in items.iter().enumerate().rev() {
+            map.insert(it.id, i);
+        }
+        Some(at)
+    }
+}
+
+/// A copy builds its own index; two documents are equal whatever their indexes hold.
+impl Clone for ItemIndex {
+    fn clone(&self) -> Self {
+        ItemIndex::default()
+    }
+}
+
+impl PartialEq for ItemIndex {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for ItemIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ItemIndex")
+    }
 }
 
 impl SidebarDocument {
@@ -967,11 +1029,13 @@ impl SidebarDocument {
             profiles: None,
             default_profile_name: None,
             profile_favorites: None,
+            index: ItemIndex::default(),
         }
     }
 
     pub fn item(&self, id: Id) -> Option<&SidebarItem> {
-        self.items.iter().find(|i| i.id == id)
+        let at = ItemIndex::find(&mut self.index.0.borrow_mut(), &self.items, id)?;
+        self.items.get(at)
     }
 
     pub fn space(&self, id: Id) -> Option<&Space> {
@@ -990,7 +1054,8 @@ impl SidebarDocument {
 
 impl SidebarDocument {
     pub fn item_mut(&mut self, id: Id) -> Option<&mut SidebarItem> {
-        self.items.iter_mut().find(|i| i.id == id)
+        let at = ItemIndex::find(self.index.0.get_mut(), &self.items, id)?;
+        self.items.get_mut(at)
     }
 
     pub fn tab_mut(&mut self, id: Id) -> Option<&mut TabData> {
@@ -1021,13 +1086,21 @@ impl SidebarDocument {
             }
             i += 1;
         }
-        for item in &mut self.items {
-            item.children.retain(|c| !seen.contains(c));
+        // Every list is swept, since a corrupt file can hold an id twice. A short doomed list is
+        // compared directly: a hash per child of a Today with thousands of tabs costs more.
+        if doomed.len() <= 16 {
+            for item in &mut self.items {
+                item.children.retain(|c| !doomed.contains(c));
+            }
+        } else {
+            for item in &mut self.items {
+                item.children.retain(|c| !seen.contains(c));
+            }
         }
         let mut taken = Vec::new();
         for d in &doomed {
-            if let Some(pos) = self.items.iter().position(|it| it.id == *d) {
-                taken.push(self.items.remove(pos));
+            if let Some(pos) = ItemIndex::find(self.index.0.get_mut(), &self.items, *d) {
+                taken.push(self.index.swap_remove(&mut self.items, pos));
             }
         }
         taken

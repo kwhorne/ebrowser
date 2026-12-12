@@ -379,7 +379,7 @@ impl LittleWindowArchive {
 
 /// A Little Window's page, closed: into the Archive at the top, marked as from a Little Window so
 /// restoring puts it in the focused space (Cra's `archiveLittleWindowPage`).
-pub fn archive_little_window_page(archive: &mut Vec<ArchivedItem>, url: &str, title: &str, now: Timestamp) {
+pub fn archive_little_window_page(archive: &mut crate::archive::Archive, url: &str, title: &str, now: Timestamp) {
     let item = SidebarItem::new_tab(url, title, None);
     archive.insert(
         0,
@@ -556,7 +556,7 @@ mod tests {
         assert_eq!(t.space(last), last);
         assert!(LittleWindowArchive::SixHours.expired(6.0 * 3600.0, false));
         assert!(!LittleWindowArchive::SixHours.expired(6.0 * 3600.0, true));
-        let mut archive = Vec::new();
+        let mut archive = crate::archive::Archive::new();
         archive_little_window_page(&mut archive, "https://example.com/", "Example", "2026-12-12T10:00:00Z".parse().unwrap());
         assert_eq!(archive[0].from_little_window, Some(true));
         assert_eq!(archive[0].item.tab().unwrap().url, "https://example.com/");

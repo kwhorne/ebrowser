@@ -71,9 +71,30 @@ pub fn background(job: impl FnOnce() + Send + 'static) {
     POOL.run(Box::new(job));
 }
 
-/// Runs `job` on the disk thread, after every write queued before it.
+/// Set by `finish_disk`: the process is quitting, and a write no longer waits for the disk thread.
+static FINISHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs `job` on the disk thread, after every write queued before it; once the app is quitting
+/// (`finish_disk`), right here, since the process may end before the disk thread gets to it.
 pub fn on_disk(job: impl FnOnce() + Send + 'static) {
-    DISK.run(Box::new(job));
+    if FINISHED.load(std::sync::atomic::Ordering::SeqCst) {
+        job();
+    } else {
+        DISK.run(Box::new(job));
+    }
+}
+
+/// At quit: waits, up to `limit`, for the files handed to `on_disk` so far to be written, and
+/// from then on has `on_disk` write in place (a window closing after the app's last save still
+/// saves). Returns whether the queue finished in time.
+pub fn finish_disk(limit: std::time::Duration) -> bool {
+    let (tx, rx) = mpsc::channel();
+    on_disk(move || {
+        let _ = tx.send(());
+    });
+    let done = rx.recv_timeout(limit).is_ok();
+    FINISHED.store(true, std::sync::atomic::Ordering::SeqCst);
+    done
 }
 
 /// Runs `job` on a thread of its own: for long work that would hold a pool thread up.

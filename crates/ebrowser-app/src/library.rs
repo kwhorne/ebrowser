@@ -259,7 +259,7 @@ impl AppDelegate {
             match page {
                 LibraryPage::Archive => {
                     let archive = self.ivars().archive.borrow();
-                    let shown: Vec<_> = library::archive_shown(&archive, &state.query, &state.filter);
+                    let shown: Vec<_> = library::archive_shown(archive.iter(), &state.query, &state.filter);
                     let groups = library::grouped(shown, |e| e.archived_at, now, offset);
                     (flatten(groups, |e| LibraryRow::Archived(e.id())), archive.is_empty())
                 }
@@ -308,8 +308,10 @@ impl AppDelegate {
         usize::try_from(row).ok().and_then(|r| self.ivars().library.borrow().rows.get(r).cloned())
     }
 
+    /// Asked of every row when the table loads, so it reads the row without copying it.
     pub(crate) fn library_row_height(&self, row: isize) -> f64 {
-        match self.library_row(row) {
+        let library = self.ivars().library.borrow();
+        match usize::try_from(row).ok().and_then(|r| library.rows.get(r)) {
             Some(LibraryRow::Header(_)) => HEADER_ROW,
             _ => ITEM_ROW,
         }

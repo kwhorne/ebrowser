@@ -24,6 +24,43 @@ const MAX_TILE_COLUMNS: usize = 4;
 pub const INDENT: f64 = 16.0;
 pub const DOCK_HEIGHT: f64 = 36.0;
 
+/// A Pinned or Today row as laid out: where it sits and the tag of its first click target. The
+/// whole list is laid out as data on every reload; views are made only for the rows in or near
+/// the visible part of the list, and made or dropped as it scrolls, so a space with thousands of
+/// tabs costs what a screenful does.
+pub(crate) struct PlannedRow {
+    row: SidebarRow,
+    top: f64,
+    tag: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct SidebarRows {
+    planned: Vec<PlannedRow>,
+    /// The views of the rows made so far, by their place in `planned`.
+    built: std::collections::HashMap<usize, Vec<Retained<objc2_app_kit::NSView>>>,
+}
+
+/// Where items sit among their parent's children, found once per parent instead of a walk of the
+/// parent's children for every row (which is quadratic in a long Today).
+#[derive(Default)]
+struct Places(std::collections::HashMap<Id, std::collections::HashMap<Id, usize>>);
+
+impl Places {
+    fn of(&mut self, d: &ebrowser_core::SidebarDocument, id: Id) -> Option<(Id, usize)> {
+        let parent = d.item(id)?.parent_id?;
+        let at = self.0.entry(parent).or_insert_with(|| {
+            // Reversed, so an id listed twice keeps its first place, as a walk would find it.
+            d.item(parent).map(|p| p.children.iter().enumerate().rev().map(|(i, c)| (*c, i)).collect()).unwrap_or_default()
+        });
+        Some((parent, *at.get(&id)?))
+    }
+}
+
+/// How far beyond the visible part rows are made, and kept, in screenfuls.
+const MADE_BEYOND: f64 = 1.0;
+const KEPT_BEYOND: f64 = 2.0;
+
 /// What a sidebar row or tile stands for, by its tag.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RowTarget {
@@ -50,6 +87,9 @@ impl AppDelegate {
         for view in list.subviews().iter() {
             view.removeFromSuperview();
         }
+        let mut planned: Vec<PlannedRow> = Vec::new();
+        let mut places = Places::default();
+        self.ivars().sidebar_rows.borrow_mut().built.clear();
         self.ivars().pane_menu_tabs.borrow_mut().clear();
         let mtm = self.mtm();
         let width = list.frame().size.width;
@@ -114,7 +154,7 @@ impl AppDelegate {
         if !prefs.is_pinned_collapsed(space_id) {
             let rows = self.with_doc(|d| d.rows(space.pinned_container_id, &prefs));
             for row in rows {
-                y = self.add_row(&list, &p, &row, y, width, selected, &mut targets);
+                y = self.plan_row(row, y, &mut targets, &mut planned, &mut places);
             }
         }
 
@@ -133,7 +173,7 @@ impl AppDelegate {
 
         let rows = self.with_doc(|d| d.rows(space.today_container_id, &prefs));
         for row in rows {
-            y = self.add_row(&list, &p, &row, y, width, selected, &mut targets);
+            y = self.plan_row(row, y, &mut targets, &mut planned, &mut places);
         }
 
         let visible = self.ivars().sidebar_scroll.borrow().as_ref().map_or(0.0, |s| s.contentSize().height);
@@ -141,6 +181,8 @@ impl AppDelegate {
         frame.size.height = (y + 8.0).max(visible);
         list.setFrame(frame);
         *self.ivars().row_targets.borrow_mut() = targets;
+        self.ivars().sidebar_rows.borrow_mut().planned = planned;
+        self.fill_sidebar_rows();
         {
             let mut layout = self.ivars().drag.layout.borrow_mut();
             layout.sections = Some(Sections {
@@ -158,6 +200,65 @@ impl AppDelegate {
         self.reload_dock(&p);
     }
 
+    /// Lays out one Pinned or Today row as data: its click targets and where a drop lands.
+    fn plan_row(&self, row: SidebarRow, y: f64, targets: &mut Vec<RowTarget>, planned: &mut Vec<PlannedRow>, places: &mut Places) -> f64 {
+        let tag = targets.len();
+        let place = self.with_doc(|d| {
+            if row.kind == RowKind::Split {
+                targets.extend(d.item(row.id).map(|s| s.children.clone()).unwrap_or_default().into_iter().map(RowTarget::Item));
+            } else {
+                targets.push(RowTarget::Item(row.id));
+            }
+            places.of(d, row.id)
+        });
+        if let Some((parent, index)) = place {
+            self.ivars().drag.layout.borrow_mut().rows.push(HitRow { item: row.id, parent, index, depth: row.depth, top: y, height: ROW_HEIGHT });
+        }
+        planned.push(PlannedRow { row, top: y, tag });
+        y + ROW_HEIGHT
+    }
+
+    /// Makes the views of the rows in or near the visible part of the list, and drops those
+    /// far from it. Called after a reload and as the list scrolls.
+    pub(crate) fn fill_sidebar_rows(&self) {
+        let Some(list) = self.ivars().sidebar_list.borrow().clone() else { return };
+        let Some(scroll) = self.ivars().sidebar_scroll.borrow().clone() else { return };
+        // The list is flipped, and so is the clip view showing it: y counts down from its top.
+        let shown = scroll.contentView().bounds();
+        let (top, h) = (shown.origin.y, shown.size.height.max(ROW_HEIGHT));
+        let (make_from, make_to) = (top - MADE_BEYOND * h, top + (1.0 + MADE_BEYOND) * h);
+        let (keep_from, keep_to) = (top - KEPT_BEYOND * h, top + (1.0 + KEPT_BEYOND) * h);
+        let wanted: Vec<usize> = {
+            let mut rows = self.ivars().sidebar_rows.borrow_mut();
+            let SidebarRows { planned, built } = &mut *rows;
+            built.retain(|i, views| {
+                let keep = planned.get(*i).is_some_and(|r| r.top + ROW_HEIGHT >= keep_from && r.top <= keep_to);
+                if !keep {
+                    for v in views.iter() {
+                        v.removeFromSuperview();
+                    }
+                }
+                keep
+            });
+            let first = planned.partition_point(|r| r.top + ROW_HEIGHT < make_from);
+            (first..planned.len()).take_while(|i| planned[*i].top <= make_to).filter(|i| !built.contains_key(i)).collect()
+        };
+        if wanted.is_empty() {
+            return;
+        }
+        let p = self.palette();
+        let width = list.frame().size.width;
+        let selected = self.ivars().selected.get();
+        for i in wanted {
+            let Some((row, top, tag)) = self.ivars().sidebar_rows.borrow().planned.get(i).map(|r| (r.row.clone(), r.top, r.tag)) else { continue };
+            let views = self.add_row(&list, &p, &row, top, width, selected, tag);
+            self.ivars().sidebar_rows.borrow_mut().built.insert(i, views);
+        }
+        // A row made while it is dragged is faded, as it was when the drag began.
+        self.dim_dragged_row();
+    }
+
+    /// The views of one row, added to `list`; returned so the row can be dropped again.
     #[allow(clippy::too_many_arguments)]
     fn add_row(
         &self,
@@ -167,18 +268,21 @@ impl AppDelegate {
         y: f64,
         width: f64,
         selected: Option<Id>,
-        targets: &mut Vec<RowTarget>,
-    ) -> f64 {
+        tag: usize,
+    ) -> Vec<Retained<objc2_app_kit::NSView>> {
         if row.kind == RowKind::Split {
-            return self.add_split_row(list, p, row, y, width, selected, targets);
+            return self.add_split_row(list, p, row, y, width, selected, tag);
         }
         let mtm = self.mtm();
+        let mut views: Vec<Retained<objc2_app_kit::NSView>> = Vec::new();
         let x = row.depth as f64 * INDENT;
         let frame = rect(x, y, width - x, ROW_HEIGHT);
         let (title, opened) = self.with_doc(|d| (d.item(row.id).map(|i| i.display_title()).unwrap_or_default(), d.tab_for_row(row.id)));
         let is_selected = selected.is_some() && opened == selected;
         if is_selected {
-            list.addSubview(&fill_box(mtm, frame, Some(p.selected_fill), 8.0));
+            let fill = fill_box(mtm, frame, Some(p.selected_fill), 8.0);
+            list.addSubview(&fill);
+            views.push(fill.into_super());
         }
         let icon = match row.kind {
             RowKind::Tab => "globe",
@@ -194,19 +298,11 @@ impl AppDelegate {
             }
         }
         button.setFrame(rect(frame.origin.x + 8.0, y, frame.size.width - 16.0, ROW_HEIGHT));
-        button.setTag(targets.len() as isize);
-        unsafe { button.setMenu(Some(&self.row_menu(targets.len(), row.id))) };
+        button.setTag(tag as isize);
+        unsafe { button.setMenu(Some(&self.row_menu(tag, row.id))) };
         list.addSubview(&button);
-        targets.push(RowTarget::Item(row.id));
-        let place = self.with_doc(|d| {
-            let parent = d.item(row.id).and_then(|i| i.parent_id)?;
-            let index = d.item(parent)?.children.iter().position(|c| *c == row.id)?;
-            Some((parent, index))
-        });
-        if let Some((parent, index)) = place {
-            self.ivars().drag.layout.borrow_mut().rows.push(HitRow { item: row.id, parent, index, depth: row.depth, top: y, height: ROW_HEIGHT });
-        }
-        y + ROW_HEIGHT
+        views.push(button.into_super().into_super());
+        views
     }
 
     /// A split's row, as Arc draws it: one cell per pane side by side, each with its page's icon
@@ -220,15 +316,18 @@ impl AppDelegate {
         y: f64,
         width: f64,
         selected: Option<Id>,
-        targets: &mut Vec<RowTarget>,
-    ) -> f64 {
+        tag: usize,
+    ) -> Vec<Retained<objc2_app_kit::NSView>> {
         let mtm = self.mtm();
+        let mut views: Vec<Retained<objc2_app_kit::NSView>> = Vec::new();
         let x = row.depth as f64 * INDENT;
         let panes = self.with_doc(|d| d.item(row.id).map(|s| s.children.clone()).unwrap_or_default());
         let any_selected = selected.is_some_and(|s| panes.contains(&s));
         let frame = rect(x, y, width - x, ROW_HEIGHT);
-        list.addSubview(&fill_box(mtm, frame, Some(if any_selected { p.selected_fill } else { p.hover_fill }), 8.0));
-        let menu = self.split_row_menu(targets.len(), row.id, &panes);
+        let ground = fill_box(mtm, frame, Some(if any_selected { p.selected_fill } else { p.hover_fill }), 8.0);
+        list.addSubview(&ground);
+        views.push(ground.into_super());
+        let menu = self.split_row_menu(tag, row.id, &panes);
         let n = panes.len().max(1) as f64;
         let inner = frame.size.width - 8.0;
         let cell_w = (inner - 2.0 * (n - 1.0)) / n;
@@ -236,7 +335,9 @@ impl AppDelegate {
             let cx = frame.origin.x + 4.0 + i as f64 * (cell_w + 2.0);
             let is_selected = selected == Some(*pane);
             if is_selected {
-                list.addSubview(&fill_box(mtm, rect(cx, y + 3.0, cell_w, ROW_HEIGHT - 6.0), Some(p.selected_fill), 6.0));
+                let fill = fill_box(mtm, rect(cx, y + 3.0, cell_w, ROW_HEIGHT - 6.0), Some(p.selected_fill), 6.0);
+                list.addSubview(&fill);
+                views.push(fill.into_super());
             }
             let title = self.with_doc(|d| d.item(*pane).map(|i| i.display_title()).unwrap_or_default());
             let font = if is_selected { NSFont::systemFontOfSize_weight(12.0, unsafe { NSFontWeightSemibold }) } else { NSFont::systemFontOfSize(12.0) };
@@ -245,20 +346,12 @@ impl AppDelegate {
                 crate::ui::set_favicon(&button, &image, ink.as_deref());
             }
             button.setFrame(rect(cx + 2.0, y, cell_w - 4.0, ROW_HEIGHT));
-            button.setTag(targets.len() as isize);
+            button.setTag((tag + i) as isize);
             unsafe { button.setMenu(Some(&menu)) };
             list.addSubview(&button);
-            targets.push(RowTarget::Item(*pane));
+            views.push(button.into_super().into_super());
         }
-        let place = self.with_doc(|d| {
-            let parent = d.item(row.id).and_then(|i| i.parent_id)?;
-            let index = d.item(parent)?.children.iter().position(|c| *c == row.id)?;
-            Some((parent, index))
-        });
-        if let Some((parent, index)) = place {
-            self.ivars().drag.layout.borrow_mut().rows.push(HitRow { item: row.id, parent, index, depth: row.depth, top: y, height: ROW_HEIGHT });
-        }
-        y + ROW_HEIGHT
+        views
     }
 
     /// A split row's menu: Arc's Separate All Tabs, Add Tab…, the flip, and each pane's

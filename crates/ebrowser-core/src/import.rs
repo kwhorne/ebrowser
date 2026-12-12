@@ -533,7 +533,7 @@ pub struct ImportChoice {
 /// Adds the plan to the sidebar: each Arc space as a new space ("Home 2" when "Home" is taken),
 /// with its favorites, pinned tabs and folders, and Today when `choice.today`. A folder already
 /// there by name takes the tabs; an address already in a list is not added twice.
-pub fn apply(doc: &mut SidebarDocument, archive: &mut Vec<ArchivedItem>, plan: &ImportPlan, choice: ImportChoice, now: Timestamp) -> ImportResult {
+pub fn apply(doc: &mut SidebarDocument, archive: &mut crate::archive::Archive, plan: &ImportPlan, choice: ImportChoice, now: Timestamp) -> ImportResult {
     let mut result = ImportResult::default();
     let mut imported: HashMap<String, Id> = HashMap::new();
     for sp in &plan.spaces {
@@ -572,7 +572,7 @@ pub fn apply(doc: &mut SidebarDocument, archive: &mut Vec<ArchivedItem>, plan: &
             result.archived += 1;
         }
         archive.extend(added);
-        archive.sort_by_key(|a| std::cmp::Reverse(a.archived_at));
+        archive.make_contiguous().sort_by_key(|a| std::cmp::Reverse(a.archived_at));
         archive.truncate(ARCHIVE_KEPT);
     }
     result
@@ -715,7 +715,7 @@ mod tests {
         let plan = arc_plan_from(&fixture()).unwrap();
         let mut doc = SidebarDocument::fresh();
         let first = doc.spaces[0].title.clone();
-        let mut archive = Vec::new();
+        let mut archive = crate::archive::Archive::new();
         let now = Timestamp::now();
         let r = apply(&mut doc, &mut archive, &plan, ImportChoice { today: true, archive: true }, now);
         assert_eq!(r.spaces, 2);

@@ -47,24 +47,46 @@ pub fn load<T: DeserializeOwned>(path: &Path, fresh: impl FnOnce() -> T) -> io::
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    write_atomically(path, value, 0o644)
+    write_atomically(path, &to_cra_json(value).map_err(io::Error::other)?, 0o644)
+}
+
+/// `save` in two halves: the file's text, made where the value is (the app's main thread), and
+/// `save_text`, which writes it and may run elsewhere.
+pub fn text_of<T: Serialize>(value: &T) -> io::Result<String> {
+    to_cra_json(value).map_err(io::Error::other)
+}
+
+pub fn save_text(path: &Path, text: &str) -> io::Result<()> {
+    write_atomically(path, text, 0o644)
 }
 
 /// `save` for a file only its owner may read (logins.json): the file is made 0600, so no copy of
 /// it is ever readable by others, the temporary one included.
 pub fn save_private<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    write_atomically(path, value, 0o600)
+    write_atomically(path, &to_cra_json(value).map_err(io::Error::other)?, 0o600)
+}
+
+/// Removes the temporary files a write left in `dir` when the process ended in the middle of it
+/// (`.name.<id>.tmp`). Only at startup, before anything is saved: a write in progress has one too.
+pub fn remove_leftovers(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with('.') && name.ends_with(".tmp") && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Written to a temporary file of its own beside `path` (two saves never share one), flushed to
 /// disk, then renamed over it.
-fn write_atomically<T: Serialize>(path: &Path, value: &T, mode: u32) -> io::Result<()> {
+fn write_atomically(path: &Path, text: &str, mode: u32) -> io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let text = to_cra_json(value).map_err(io::Error::other)?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", crate::Id::new()));
     let result = (|| {
@@ -83,6 +105,20 @@ fn write_atomically<T: Serialize>(path: &Path, value: &T, mode: u32) -> io::Resu
 mod tests {
     use super::*;
     use crate::SidebarDocument;
+
+    #[test]
+    fn leftovers_go_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("ebrowser-store-{}", crate::Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [".windows.json.1234.tmp", "windows.json", ".hidden", "notes.tmp"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        remove_leftovers(&dir);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, [".hidden", "notes.tmp", "windows.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn private_files_are_never_readable_by_others() {

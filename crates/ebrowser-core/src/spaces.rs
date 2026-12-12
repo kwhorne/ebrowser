@@ -4,7 +4,7 @@
 //! createFolder) and `SpaceRenameDialog`, without what needs parts not ported yet: shared
 //! favorites, profiles' own favorites lists, splits as drop targets, live folders and ⌘-click groups.
 
-use crate::archive::{ArchiveReason, ArchivedItem};
+use crate::archive::ArchiveReason;
 use crate::codec::{Id, Timestamp};
 use crate::sidebar::{ContainerKind, SidebarDocument, SidebarItem, Space};
 use crate::theme::SpaceTheme;
@@ -70,7 +70,7 @@ impl SidebarDocument {
     /// Deletes a space, the last one never. Its tabs go to the Archive as "space deleted"; its
     /// folders and containers go. Returns whether it went; the windows that showed it are the
     /// caller's (`WindowPrefs::forget_space`).
-    pub fn delete_space(&mut self, id: Id, archive: &mut Vec<ArchivedItem>, now: Timestamp) -> bool {
+    pub fn delete_space(&mut self, id: Id, archive: &mut crate::archive::Archive, now: Timestamp) -> bool {
         if self.space_order.len() <= 1 || !self.space_order.contains(&id) {
             return false;
         }
@@ -271,7 +271,7 @@ impl SidebarDocument {
     }
 
     /// Deletes a folder: its tabs go to the Archive, folders inside it go too.
-    pub fn delete_folder(&mut self, id: Id, archive: &mut Vec<ArchivedItem>, now: Timestamp) -> bool {
+    pub fn delete_folder(&mut self, id: Id, archive: &mut crate::archive::Archive, now: Timestamp) -> bool {
         if !self.item(id).is_some_and(SidebarItem::is_folder) {
             return false;
         }
@@ -421,7 +421,7 @@ mod tests {
 
         let today = doc.space(work).unwrap().today_container_id;
         let tab = doc.add_tab(today, "https://work.example/", true).unwrap();
-        let mut archive = Vec::new();
+        let mut archive = crate::archive::Archive::new();
         let mut prefs = WindowPrefs::default();
         prefs.windows[0].focused_space_id = Some(work);
         prefs.windows[0].selected_tab_per_space.insert(work, tab);
@@ -521,7 +521,7 @@ mod tests {
         let f = doc.create_folder("F", pinned, None).unwrap();
         let inner = doc.create_folder("G", f, None).unwrap();
         doc.add_tab(inner, "https://deep.example/", false).unwrap();
-        let mut archive = Vec::new();
+        let mut archive = crate::archive::Archive::new();
         assert!(doc.delete_folder(f, &mut archive, now()));
         assert_eq!(archive.len(), 1);
         assert!(doc.item(inner).is_none() && doc.item(pinned).unwrap().children.is_empty());

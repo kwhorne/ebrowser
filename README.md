@@ -123,7 +123,15 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       sidebar runs on the main thread
 - [x] Work off the main thread (crates/ebrowser-app/src/work.rs): icons are fetched and made
       PNGs on a pool of six worker threads, not a thread per page load, and written to disk one
-      at a time in order
+      at a time in order. Every data file is copied on the main thread and turned into JSON and
+      written on that disk thread; at quit the app waits for it, and a write cut short by a crash
+      leaves a temporary file that the next launch removes
+- [x] Large amounts (tests/scale.rs; `cargo test --release -p ebrowser-core --test scale --
+      --ignored --nocapture` prints the timings): items are found by id through an index that
+      checks itself against the list; a removed item takes the last one's place (Cra keeps items
+      in a dictionary, so their order in sidebar.json means nothing); the Archive is a deque; the
+      command bar's search keys are made once when it opens; Library groups days with a map; the
+      sidebar lays out every row as data but makes views only for the rows in or near view
 - [x] Passwords from Arc: every profile's Login Data, decrypted with the "Arc Safe Storage"
       Keychain secret (macOS asks first), kept in logins.json (owner-only from the first byte)
       with each password as `v20`: AES-256-GCM under a key from ebrowser's own "ebrowser Safe

@@ -394,7 +394,7 @@ impl AppDelegate {
     }
 
     /// The dragged row's own button, faded while it is away.
-    fn dim_dragged_row(&self) {
+    pub(crate) fn dim_dragged_row(&self) {
         let Some(item) = self.ivars().drag.dragging.borrow().as_ref().map(|d| d.item) else { return };
         let Some(list) = self.ivars().sidebar_list.borrow().clone() else { return };
         let tag = self.ivars().row_targets.borrow().iter().position(|t| *t == crate::sidebar::RowTarget::Item(item));

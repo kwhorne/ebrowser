@@ -19,7 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use ebrowser_core::archive::{ArchiveReason, ArchivedItem, AutoArchiveNotice, HistoryEntry, RankingData};
+use ebrowser_core::archive::{ArchiveReason, AutoArchiveNotice, HistoryEntry, RankingData};
 use ebrowser_core::command_bar::History;
 use ebrowser_core::spaces::renamed_title;
 use ebrowser_core::store::{self, Loaded};
@@ -67,7 +67,7 @@ struct Ivars {
     doc: RefCell<Option<SidebarDocument>>,
     settings: RefCell<AppSettings>,
     prefs: RefCell<WindowPrefs>,
-    archive: RefCell<Vec<ArchivedItem>>,
+    archive: RefCell<ebrowser_core::archive::Archive>,
     /// This window's entry in windows.json.
     window_id: Cell<Option<Id>>,
     /// The focused space.
@@ -85,6 +85,7 @@ struct Ivars {
     address: RefCell<Option<Retained<NSTextField>>>,
     /// What each sidebar row's tag stands for.
     row_targets: RefCell<Vec<RowTarget>>,
+    sidebar_rows: RefCell<crate::sidebar::SidebarRows>,
     /// The dock's spaces by button tag.
     dock_spaces: RefCell<Vec<Id>>,
     pages: RefCell<HashMap<Id, Retained<WKWebView>>>,
@@ -140,6 +141,10 @@ define_class!(
         fn will_terminate(&self, _notification: &NSNotification) {
             self.save();
             self.save_windows();
+            // Files are written on the disk thread: the last of them before the process ends.
+            if !work::finish_disk(std::time::Duration::from_secs(10)) {
+                eprintln!("ebrowser: quit before every file was written");
+            }
         }
 
         /// Coming back to the app is when Arc's archive pass catches up with idle Today tabs.
@@ -766,6 +771,12 @@ define_class!(
             self.show_main_window();
         }
 
+        /// The sidebar list scrolled: rows coming into view get their views.
+        #[unsafe(method(sidebarScrolled:))]
+        fn sidebar_scrolled(&self, _notification: &NSNotification) {
+            self.fill_sidebar_rows();
+        }
+
         #[unsafe(method(copyURL:))]
         fn copy_url(&self, _sender: Option<&AnyObject>) {
             // The page in front: a Little Window's, the Peek's, else the tab's.
@@ -954,6 +965,8 @@ impl AppDelegate {
     // MARK: Model
 
     fn launch(&self) {
+        // What a write cut short by the process ending left behind; nothing is being saved yet.
+        store::remove_leftovers(&data_folder());
         let path = data_folder().join("sidebar.json");
         let (doc, _) = load_file(&path, SidebarDocument::fresh);
         let settings_path = data_folder().join("settings.json");
@@ -967,7 +980,7 @@ impl AppDelegate {
         *self.ivars().settings.borrow_mut() = settings;
         self.load_logins();
         let (mut prefs, _) = load_file(&data_folder().join("windows.json"), WindowPrefs::default);
-        let (archive, _) = load_file(&data_folder().join("archive.json"), Vec::new);
+        let (archive, _) = load_file(&data_folder().join("archive.json"), ebrowser_core::archive::Archive::new);
         let (history, _) = load_file::<Vec<HistoryEntry>>(&data_folder().join("history.json"), Vec::new);
         let (ranking, _) = load_file(&data_folder().join("commandbar.json"), RankingData::default);
         *self.ivars().history.borrow_mut() = History::from_entries(history);
@@ -1168,7 +1181,7 @@ impl AppDelegate {
 
     fn reopen_last_closed(&self) {
         let Some(space) = self.ivars().space.get() else { return };
-        let newest = self.ivars().archive.borrow().first().map(|a| a.id());
+        let newest = self.ivars().archive.borrow().front().map(|a| a.id());
         let Some(id) = newest else { return };
         let restored = {
             let mut archive = self.ivars().archive.borrow_mut();
@@ -1677,6 +1690,17 @@ impl AppDelegate {
         let list = FlippedView::new(mtm, rect(0.0, 0.0, sw - 16.0, 10.0));
         scroll.setDocumentView(Some(&list));
         sidebar.addSubview(&scroll);
+        // Rows are made as they scroll into view (see fill_sidebar_rows).
+        let clip = scroll.contentView();
+        clip.setPostsBoundsChangedNotifications(true);
+        unsafe {
+            objc2_foundation::NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                self.as_any(),
+                sel!(sidebarScrolled:),
+                Some(objc2_app_kit::NSViewBoundsDidChangeNotification),
+                Some(&clip),
+            )
+        };
 
         let dock = FlippedView::new(mtm, rect(8.0, h - DOCK_HEIGHT - 6.0, sw - 16.0, DOCK_HEIGHT));
         // Flipped: a flexible top margin keeps it at the bottom.
@@ -1845,10 +1869,17 @@ fn load_file<T: serde::de::DeserializeOwned>(path: &std::path::Path, fresh: impl
     }
 }
 
-fn save_file<T: serde::Serialize>(path: &std::path::Path, value: &T) {
-    if let Err(e) = store::save(path, value) {
-        eprintln!("ebrowser: saving {}: {e}", path.display());
-    }
+/// The value is copied here, as it is now, and the disk thread makes the file's text and writes
+/// it, in the order the saves came. Copying is a fraction of making the JSON (some 1.5 ms against
+/// 25 ms for a full Archive), so the window doesn't wait on either that or the disk.
+fn save_file<T: serde::Serialize + Clone + Send + 'static>(path: &std::path::Path, value: &T) {
+    let value = value.clone();
+    let path = path.to_path_buf();
+    work::on_disk(move || {
+        if let Err(e) = store::text_of(&value).and_then(|text| store::save_text(&path, &text)) {
+            eprintln!("ebrowser: saving {}: {e}", path.display());
+        }
+    });
 }
 
 fn load(page: &WKWebView, url: &str) {

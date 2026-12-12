@@ -662,7 +662,7 @@ pub struct SuggestionResult {
 /// Everything the bar reads.
 pub struct Context<'a> {
     pub doc: &'a SidebarDocument,
-    pub archive: &'a [ArchivedItem],
+    pub archive: &'a crate::archive::Archive,
     pub history: &'a History,
     pub ranking: &'a RankingData,
     pub settings: &'a AppSettings,
@@ -678,11 +678,16 @@ pub struct Context<'a> {
 
 const LOOSE_BELOW: f64 = 50.0;
 
-struct Indexed<'a, T> {
-    item: &'a T,
-    key: score::Key,
-    id: String,
-    dedupe: Vec<String>,
+/// What the bar scores a query against: a key for every open tab, archived tab and page in the
+/// history it may offer. Making the keys is most of the work of a keystroke with a long history,
+/// so the app makes the index once when the bar opens and scores each keystroke against it.
+/// Entries are found again by id (a tab), id and place (the Archive) or URL (history) only once
+/// they score, and one that went meanwhile is passed over.
+#[derive(Debug, Default)]
+pub struct SearchIndex {
+    tabs: Vec<(Id, score::Key)>,
+    archive: Vec<(Id, usize, score::Key)>,
+    history: Vec<(String, score::Key)>,
 }
 
 fn searchable(title: &str, url: &str) -> score::Key {
@@ -842,8 +847,37 @@ impl Context<'_> {
         out
     }
 
+    /// The keys the bar scores against, for the focused space's profile.
+    pub fn index(&self) -> SearchIndex {
+        let tabs = self.tabs().into_iter().filter_map(|t| Some((t.id, searchable(&t.display_title(), &t.tab()?.url)))).collect();
+        let archive = self
+            .archive
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.item.is_tab() && self.archive_suggested(e))
+            .map(|(at, e)| (e.id(), at, searchable(&e.item.display_title(), e.item.tab().map_or("", |t| t.url.as_str()))))
+            .collect();
+        let profile = self.profile();
+        let history = self
+            .history
+            .by_url
+            .values()
+            .filter(|h| h.suggested_on(profile))
+            .map(|h| (h.url.clone(), searchable(&h.title, &h.url)))
+            .collect();
+        SearchIndex { tabs, archive, history }
+    }
+
     /// What the bar lists for `raw`.
     pub fn suggestions(&self, raw: &str) -> SuggestionResult {
+        if raw.trim().is_empty() {
+            return self.suggestions_in(raw, &SearchIndex::default());
+        }
+        self.suggestions_in(raw, &self.index())
+    }
+
+    /// What the bar lists for `raw`, scored against `index` (from `index()` on this data).
+    pub fn suggestions_in(&self, raw: &str, index: &SearchIndex) -> SuggestionResult {
         let query = raw.trim();
         let q = query.to_lowercase();
         let mut result = SuggestionResult { query: query.to_string(), ..Default::default() };
@@ -852,49 +886,18 @@ impl Context<'_> {
             return result;
         }
 
-        let tabs: Vec<Indexed<SidebarItem>> = self
-            .tabs()
-            .into_iter()
-            .filter_map(|t| {
-                let url = t.tab()?.url.clone();
-                let title = t.display_title();
-                let id = format!("tab:{}", t.id);
-                Some(Indexed { key: searchable(&title, &url), dedupe: dedupe_keys(&id, Some(&url), &title), id, item: t })
-            })
-            .collect();
-        let archive: Vec<Indexed<ArchivedItem>> = self
-            .archive
-            .iter()
-            .filter(|e| e.item.is_tab() && self.archive_suggested(e))
-            .map(|e| {
-                let url = e.item.tab().map(|t| t.url.clone()).unwrap_or_default();
-                let title = e.item.display_title();
-                let id = format!("arch:{}", e.id());
-                Indexed { key: searchable(&title, &url), dedupe: dedupe_keys(&id, Some(&url), &title), id, item: e }
-            })
-            .collect();
-        let profile = self.profile();
-        let history: Vec<Indexed<HistoryEntry>> = self
-            .history
-            .by_url
-            .values()
-            .filter(|h| h.suggested_on(profile))
-            .map(|h| {
-                let title = if h.title.is_empty() { human_url(&h.url) } else { h.title.clone() };
-                let id = format!("hist:{}", h.url);
-                Indexed { key: searchable(&h.title, &h.url), dedupe: dedupe_keys(&id, Some(&h.url), &title), id, item: h }
-            })
-            .collect();
-        let open_urls: HashSet<&str> = tabs.iter().filter_map(|t| t.item.tab().map(|d| d.url.as_str())).collect();
+        let open_urls: HashSet<&str> =
+            index.tabs.iter().filter_map(|(id, _)| self.doc.item(*id)?.tab().map(|d| d.url.as_str())).collect();
         let mut dedupe: HashMap<String, Vec<String>> = HashMap::new();
 
         let mut items: Vec<Suggestion> = Vec::new();
-        for t in &tabs {
-            if Some(t.item.id) == self.current_tab {
+        for (id, key) in &index.tabs {
+            if Some(*id) == self.current_tab {
                 continue;
             }
-            let mut s = score::score(&q, &t.key);
-            let custom = t.item.title.as_ref().map(|c| c.to_lowercase());
+            let Some(item) = self.doc.item(*id).filter(|i| i.is_tab()) else { continue };
+            let mut s = score::score(&q, key);
+            let custom = item.title.as_ref().map(|c| c.to_lowercase());
             let loose = s < LOOSE_BELOW && !custom.as_ref().is_some_and(|c| c.starts_with(&q));
             if custom.is_some_and(|c| c.starts_with(&q)) {
                 s += 40.0;
@@ -902,41 +905,48 @@ impl Context<'_> {
             if s < 30.0 {
                 continue;
             }
-            s += recency_boost(self.age(t.item.tab().and_then(|d| d.time_last_active_at)));
-            s += recent_switches(self.ranking.recently_switched_to_tabs.get(&t.item.id), self.now) as f64 * 3.0;
-            let mut row = self.tab_row(t.item, s);
+            s += recency_boost(self.age(item.tab().and_then(|d| d.time_last_active_at)));
+            s += recent_switches(self.ranking.recently_switched_to_tabs.get(&item.id), self.now) as f64 * 3.0;
+            let mut row = self.tab_row(item, s);
             row.loose = loose;
-            dedupe.insert(t.id.clone(), t.dedupe.clone());
+            let url = item.tab().map(|d| d.url.as_str());
+            dedupe.insert(row.id.clone(), dedupe_keys(&row.id, url, &item.display_title()));
             items.push(row);
         }
-        for a in &archive {
-            let text = score::score(&q, &a.key);
+        for (id, at, key) in &index.archive {
+            let text = score::score(&q, key);
             let mut s = text * 0.85;
             if s < 30.0 {
                 continue;
             }
-            s += recency_boost(self.age(Some(a.item.archived_at))) * 0.5;
-            let mut row = self.archive_row(a.item, s);
+            // Where it was when the index was made, else wherever it went.
+            let entry = self.archive.get(*at).filter(|e| e.id() == *id).or_else(|| self.archive.iter().find(|e| e.id() == *id));
+            let Some(item) = entry else { continue };
+            s += recency_boost(self.age(Some(item.archived_at))) * 0.5;
+            let mut row = self.archive_row(item, s);
             row.loose = text < LOOSE_BELOW;
-            dedupe.insert(a.id.clone(), a.dedupe.clone());
+            let url = item.item.tab().map_or("", |d| d.url.as_str());
+            dedupe.insert(row.id.clone(), dedupe_keys(&row.id, Some(url), &item.item.display_title()));
             items.push(row);
         }
-        for h in &history {
-            if open_urls.contains(h.item.url.as_str()) {
+        for (url, key) in &index.history {
+            if open_urls.contains(url.as_str()) {
                 continue;
             }
-            let text = score::score(&q, &h.key);
+            let text = score::score(&q, key);
             let mut s = text * 0.8;
             if s < 30.0 {
                 continue;
             }
-            s += (h.item.visit_count as f64).min(20.0) * 1.5 + recency_boost(self.age(Some(h.item.last_visit))) * 0.6;
-            let title = if h.item.title.is_empty() { human_url(&h.item.url) } else { h.item.title.clone() };
-            let mut row = Suggestion::new(h.id.clone(), SuggestionKind::History, title, Some(h.item.url.clone()), s);
-            row.subtitle = human_url(&h.item.url);
+            let Some(item) = self.history.by_url.get(url) else { continue };
+            s += (item.visit_count as f64).min(20.0) * 1.5 + recency_boost(self.age(Some(item.last_visit))) * 0.6;
+            let title = if item.title.is_empty() { human_url(&item.url) } else { item.title.clone() };
+            let id = format!("hist:{}", item.url);
+            dedupe.insert(id.clone(), dedupe_keys(&id, Some(&item.url), &title));
+            let mut row = Suggestion::new(id, SuggestionKind::History, title, Some(item.url.clone()), s);
+            row.subtitle = human_url(&item.url);
             row.symbol = Some("clock".into());
             row.loose = text < LOOSE_BELOW;
-            dedupe.insert(h.id.clone(), h.dedupe.clone());
             items.push(row);
         }
         if !q.contains(' ') {
@@ -964,7 +974,7 @@ impl Context<'_> {
             .iter()
             .map(|s| {
                 let command = matches!(s.kind, SuggestionKind::Command(_));
-                let keys = if command { None } else { dedupe.get(&s.id).cloned() };
+                let keys = if command { None } else { dedupe.remove(&s.id) };
                 DedupeRow {
                     keys: keys.unwrap_or_else(|| dedupe_keys(&s.id, if command { None } else { s.url.as_deref() }, &s.title)),
                     score: s.score,
@@ -972,16 +982,24 @@ impl Context<'_> {
                 }
             })
             .collect();
+        // Each row is kept at most once, so it is moved, not copied.
+        let mut found: Vec<Option<Suggestion>> = items.into_iter().map(Some).collect();
         let mut items: Vec<Suggestion> = kept_rows(&rows)
             .into_iter()
-            .map(|(i, score)| Suggestion { score, ..items[i].clone() })
+            .filter_map(|(i, score)| found[i].take().map(|s| Suggestion { score, ..s }))
             .collect();
 
-        let typed_pages: Vec<(typed_completion::Page, &HistoryEntry)> = history
-            .iter()
+        let profile = self.profile();
+        let typed_pages: Vec<(typed_completion::Page, &HistoryEntry)> = self
+            .history
+            .by_url
+            .values()
             .filter_map(|h| {
-                let n = h.item.typed_count.filter(|n| *n > 0)?;
-                typed_completion::Page::new(&h.item.url, n).map(|p| (p, h.item))
+                let n = h.typed_count.filter(|n| *n > 0)?;
+                if !h.suggested_on(profile) {
+                    return None;
+                }
+                typed_completion::Page::new(&h.url, n).map(|p| (p, h))
             })
             .collect();
         let mut completion = self.typed_completion(&q, &mut items, &typed_pages, &dedupe).or_else(|| inline_completion(&q, &items));
@@ -1213,6 +1231,8 @@ mod tests {
         assert_eq!(r.queries_to_selected["github"], "https://github.com/");
     }
 
+    static NO_ARCHIVE: crate::archive::Archive = crate::archive::Archive::new();
+
     fn context<'a>(
         doc: &'a SidebarDocument,
         history: &'a History,
@@ -1223,7 +1243,7 @@ mod tests {
     ) -> Context<'a> {
         Context {
             doc,
-            archive: &[],
+            archive: &NO_ARCHIVE,
             history,
             ranking,
             settings,

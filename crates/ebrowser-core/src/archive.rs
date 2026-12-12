@@ -24,6 +24,10 @@ pub enum ArchiveReason {
     SpaceDeleted,
 }
 
+/// archive.json: newest first. A deque, so a tab closed into a full Archive (10 000 entries of
+/// some 800 bytes) goes in front without moving every other one; it is written as the same list.
+pub type Archive = std::collections::VecDeque<ArchivedItem>;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchivedItem {
@@ -223,7 +227,7 @@ impl SidebarDocument {
 
     /// Sends tab `id` to the Archive (newest first). An empty tab leaves no entry. Returns whether
     /// the tab left the sidebar. Choosing the tab a window shows next is the caller's.
-    pub fn archive_tab(&mut self, archive: &mut Vec<ArchivedItem>, id: Id, reason: ArchiveReason, now: Timestamp) -> bool {
+    pub fn archive_tab(&mut self, archive: &mut Archive, id: Id, reason: ArchiveReason, now: Timestamp) -> bool {
         let Some(item) = self.item(id).filter(|i| i.is_tab()).cloned() else { return false };
         let space_id = self.space_of_item(id);
         let pinned = self.is_pinned(id);
@@ -249,8 +253,7 @@ impl SidebarDocument {
             self.collapse_split_if_needed(split);
         }
         if !item.is_empty_tab() {
-            archive.insert(
-                0,
+            archive.push_front(
                 ArchivedItem {
                     archived_at: now,
                     reason,
@@ -272,7 +275,7 @@ impl SidebarDocument {
     /// `selected` holds the tabs some window shows. Returns how many reached the Archive.
     pub fn run_auto_archive(
         &mut self,
-        archive: &mut Vec<ArchivedItem>,
+        archive: &mut Archive,
         settings: &AppSettings,
         selected: &BTreeSet<Id>,
         now: Timestamp,
@@ -301,7 +304,7 @@ impl SidebarDocument {
     /// its own space is gone. Returns the tab's id.
     pub fn restore_archived(
         &mut self,
-        archive: &mut Vec<ArchivedItem>,
+        archive: &mut Archive,
         id: Id,
         fallback_space: Id,
         in_place: bool,
@@ -310,7 +313,7 @@ impl SidebarDocument {
         let at = archive.iter().position(|a| a.id() == id)?;
         let space_id = archive[at].source_space_id.filter(|s| self.space(*s).is_some()).unwrap_or(fallback_space);
         let space = self.space(space_id)?.clone();
-        let entry = archive.remove(at);
+        let entry = archive.remove(at)?;
         let mut item = entry.item;
         let folder = entry
             .source_folder_id

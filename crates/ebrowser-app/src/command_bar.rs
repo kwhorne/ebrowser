@@ -1,7 +1,7 @@
 //! The command bar over the window: ⌘T opens it for a new tab, ⌘L for the tab shown. What it
 //! lists comes from ebrowser-core's `command_bar`; this file draws it and runs the row picked.
 
-use ebrowser_core::command_bar::{self, CommandSpec, Context, Suggestion, SuggestionKind, SuggestionResult, VISIBLE_ROWS};
+use ebrowser_core::command_bar::{self, CommandSpec, Context, SearchIndex, Suggestion, SuggestionKind, SuggestionResult, VISIBLE_ROWS};
 use ebrowser_core::favicon::IconRow;
 use ebrowser_core::{Id, Timestamp};
 use objc2::runtime::ProtocolObject;
@@ -41,6 +41,9 @@ pub struct BarState {
     pub first: usize,
     /// The bar shows the tab's address untouched: it lists what the empty bar lists.
     pub showing_address: bool,
+    /// The keys every keystroke is scored against, made at the first one and kept while the bar
+    /// is open: with a long history, making them is most of a keystroke's work.
+    pub index: Option<SearchIndex>,
 }
 
 /// The commands the bar finds by name: menu actions with Cra's names and words.
@@ -171,6 +174,7 @@ impl AppDelegate {
 
     pub(crate) fn close_command_bar(&self) {
         let scrim = self.ivars().bar.borrow_mut().take();
+        self.ivars().bar_state.borrow_mut().index = None;
         self.ivars().bar_panel.borrow_mut().take();
         self.ivars().bar_rows.borrow_mut().take();
         if let Some(field) = self.ivars().bar_field.borrow_mut().take() {
@@ -255,7 +259,13 @@ impl AppDelegate {
             home: &home,
             now: Timestamp::now(),
         };
-        ctx.suggestions(query)
+        if query.trim().is_empty() {
+            return ctx.suggestions(query);
+        }
+        let index = self.ivars().bar_state.borrow_mut().index.take().unwrap_or_else(|| ctx.index());
+        let result = ctx.suggestions_in(query, &index);
+        self.ivars().bar_state.borrow_mut().index = Some(index);
+        result
     }
 
     pub(crate) fn draw_command_bar_rows(&self) {

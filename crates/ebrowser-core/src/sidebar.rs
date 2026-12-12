@@ -1,0 +1,1054 @@
+//! The sidebar model (Cra's `SidebarModel.swift`), as `sidebar.json` holds it. Shape follows what
+//! Arc persists in StorableSidebar.json: spaces own a favorites, a pinned and a Today container;
+//! tabs, folders and splits are items in a tree keyed by id with explicit child order.
+
+use std::collections::BTreeMap;
+
+use serde::de::Error as _;
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
+
+use crate::codec::{Id, Timestamp, base64_data, id_map, lenient};
+use crate::live_folder::{LiveFolderData, LiveFolderSource};
+use crate::theme::SpaceTheme;
+use crate::url;
+
+// MARK: - Containers
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContainerKind {
+    Favorites { space_id: Id },
+    Pinned { space_id: Id },
+    Today { space_id: Id },
+}
+
+impl ContainerKind {
+    /// Stands in for the space of a favorites container no one space owns (a profile's shared
+    /// list, or the one every space shared in files from before favorites were per space).
+    pub const SHARED_FAVORITES_SPACE_ID: Id = Id::NIL;
+
+    pub fn space_id(&self) -> Id {
+        match *self {
+            ContainerKind::Favorites { space_id } | ContainerKind::Pinned { space_id } | ContainerKind::Today { space_id } => {
+                space_id
+            }
+        }
+    }
+
+    fn key(&self) -> &'static str {
+        match self {
+            ContainerKind::Favorites { .. } => "favorites",
+            ContainerKind::Pinned { .. } => "pinned",
+            ContainerKind::Today { .. } => "today",
+        }
+    }
+}
+
+impl Serialize for ContainerKind {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut inner = Map::new();
+        inner.insert("spaceID".into(), serde_json::to_value(self.space_id()).map_err(serde::ser::Error::custom)?);
+        let mut m = s.serialize_map(Some(1))?;
+        m.serialize_entry(self.key(), &inner)?;
+        m.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ContainerKind {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Inner {
+            #[serde(rename = "spaceID")]
+            space_id: Option<Id>,
+        }
+        let map = Map::<String, Value>::deserialize(d)?;
+        // Foundation takes the first key it knows; a well-formed file has exactly one.
+        for (key, value) in &map {
+            let inner = || Inner::deserialize(value.clone()).map_err(D::Error::custom);
+            let required = |i: Inner| i.space_id.ok_or_else(|| D::Error::missing_field("spaceID"));
+            return match key.as_str() {
+                "favorites" => Ok(ContainerKind::Favorites {
+                    space_id: inner()?.space_id.unwrap_or(ContainerKind::SHARED_FAVORITES_SPACE_ID),
+                }),
+                "pinned" => Ok(ContainerKind::Pinned { space_id: required(inner()?)? }),
+                "today" => Ok(ContainerKind::Today { space_id: required(inner()?)? }),
+                _ => continue,
+            };
+        }
+        Err(D::Error::custom("No container kind"))
+    }
+}
+
+// MARK: - Tabs
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabData {
+    /// Where the tab is now. Restored on relaunch.
+    pub url: String,
+    /// The tab's home: what a pinned tab resets to; for a Today tab, the URL it was made with.
+    #[serde(rename = "savedURL")]
+    pub saved_url: String,
+    /// Last known page title.
+    pub saved_title: String,
+    pub muted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_last_active_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "activeTabBeforeCreationID")]
+    pub active_tab_before_creation_id: Option<Id>,
+    /// The tab a link opened this one from (Arc: referrerID).
+    #[serde(skip_serializing_if = "Option::is_none", rename = "referrerID")]
+    pub referrer_id: Option<Id>,
+    /// Favicon cache key: the host, then the page's own icon once it loads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favicon_key: Option<String>,
+    /// Favicon cache key of an image the user picked; wins over the site's favicon.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_icon_key: Option<String>,
+    /// Favorite tile background as "#RRGGBB".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tile_color: Option<String>,
+    /// The live folder item this tab shows (Arc: liveItemID.url).
+    #[serde(skip_serializing_if = "Option::is_none", rename = "liveItemURL")]
+    pub live_item_url: Option<String>,
+    /// Line under the title that the live folder writes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_subtitle: Option<String>,
+    /// When its item left the live folder's results.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_gone_at: Option<Timestamp>,
+    /// The page's toolbar colour as last reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme_color: Option<String>,
+    /// A pinned tab's own page title (Arc: resetTabTitle).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home_title: Option<String>,
+}
+
+impl TabData {
+    pub fn new(url: &str, title: &str) -> TabData {
+        TabData {
+            url: url.to_string(),
+            saved_url: url.to_string(),
+            saved_title: title.to_string(),
+            muted: false,
+            time_last_active_at: None,
+            active_tab_before_creation_id: None,
+            referrer_id: None,
+            favicon_key: url::host(url).map(str::to_string),
+            custom_icon_key: None,
+            tile_color: None,
+            live_item_url: None,
+            live_subtitle: None,
+            live_gone_at: None,
+            theme_color: None,
+            home_title: None,
+        }
+    }
+
+    pub fn icon_key(&self) -> Option<&str> {
+        self.custom_icon_key.as_deref().or(self.favicon_key.as_deref())
+    }
+
+    /// A title the page reported. On a pinned tab's own page it is also the home's name.
+    pub fn note_title(&mut self, title: &str, pinned: bool) {
+        self.saved_title = title.to_string();
+        if pinned && self.url == self.saved_url && !title.is_empty() {
+            self.home_title = Some(title.to_string());
+        }
+    }
+
+    /// The current page becomes the home (pinning it, Replace Pinned URL with Current).
+    pub fn make_current_page_home(&mut self) {
+        self.saved_url = self.url.clone();
+        self.home_title = (!self.saved_title.is_empty()).then(|| self.saved_title.clone());
+    }
+
+    /// The line under the tab's title: host and port in developer mode, else a live folder
+    /// pull request's author.
+    pub fn sidebar_subtitle(&self, developer_mode: bool) -> Option<String> {
+        if developer_mode {
+            if let Some(host) = url::host(&self.url) {
+                let host = host.replace("www.", "");
+                return Some(match url::port(&self.url) {
+                    Some(p) => format!("{host}:{p}"),
+                    None => host,
+                });
+            }
+        }
+        if url::host(&self.url) == Some("github.com") {
+            return self.live_subtitle.clone();
+        }
+        None
+    }
+}
+
+impl<'de> Deserialize<'de> for TabData {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            url: Option<String>,
+            #[serde(rename = "savedURL")]
+            saved_url: Option<String>,
+            saved_title: Option<String>,
+            muted: Option<bool>,
+            time_last_active_at: Option<Timestamp>,
+            #[serde(rename = "activeTabBeforeCreationID")]
+            active_tab_before_creation_id: Option<Id>,
+            #[serde(rename = "referrerID")]
+            referrer_id: Option<Id>,
+            favicon_key: Option<String>,
+            custom_icon_key: Option<String>,
+            tile_color: Option<String>,
+            #[serde(rename = "liveItemURL")]
+            live_item_url: Option<String>,
+            live_subtitle: Option<String>,
+            live_gone_at: Option<Timestamp>,
+            theme_color: Option<String>,
+            home_title: Option<String>,
+        }
+        let r = Raw::deserialize(d)?;
+        let url = r.url.unwrap_or_default();
+        Ok(TabData {
+            saved_url: r.saved_url.unwrap_or_else(|| url.clone()),
+            saved_title: r.saved_title.unwrap_or_default(),
+            muted: r.muted.unwrap_or(false),
+            time_last_active_at: r.time_last_active_at,
+            active_tab_before_creation_id: r.active_tab_before_creation_id,
+            referrer_id: r.referrer_id,
+            favicon_key: r.favicon_key.or_else(|| url::host(&url).map(str::to_string)),
+            custom_icon_key: r.custom_icon_key,
+            tile_color: r.tile_color,
+            live_item_url: r.live_item_url,
+            live_subtitle: r.live_subtitle,
+            live_gone_at: r.live_gone_at,
+            theme_color: r.theme_color,
+            home_title: r.home_title,
+            url,
+        })
+    }
+}
+
+// MARK: - Splits
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SplitOrientation {
+    /// Panes side by side (Arc's default).
+    #[default]
+    Horizontal,
+    /// Panes stacked top to bottom.
+    Vertical,
+}
+
+/// A grid split's column and row shares.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SplitGridFactors {
+    pub columns: Vec<f64>,
+    pub rows: Vec<f64>,
+}
+
+/// A split whose panes sit in stacks: its lines, each its panes in order, with their shares.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitStacks {
+    pub lines: Vec<Vec<Id>>,
+    pub line_factors: Vec<f64>,
+    #[serde(with = "id_map")]
+    pub pane_factors: BTreeMap<Id, f64>,
+}
+
+impl<'de> Deserialize<'de> for SplitStacks {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            lines: Vec<Vec<Id>>,
+            #[serde(default)]
+            line_factors: Option<Value>,
+            #[serde(default)]
+            pane_factors: Option<Value>,
+        }
+        #[derive(Deserialize)]
+        struct Panes(#[serde(with = "id_map")] BTreeMap<Id, f64>);
+        let r = Raw::deserialize(d)?;
+        Ok(SplitStacks {
+            lines: r.lines,
+            line_factors: lenient(r.line_factors).unwrap_or_default(),
+            pane_factors: lenient::<Panes>(r.pane_factors).map(|p| p.0).unwrap_or_default(),
+        })
+    }
+}
+
+/// Arc's SidebarSplitViewData: a split is an item whose children are its pane tabs, in order.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitData {
+    #[serde(with = "id_map")]
+    pub width_factors: BTreeMap<Id, f64>,
+    pub orientation: SplitOrientation,
+    /// The pane with keyboard focus (Arc: focusItemID).
+    #[serde(skip_serializing_if = "Option::is_none", rename = "focusTabID")]
+    pub focus_tab_id: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_last_active_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid: Option<SplitGridFactors>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stacks: Option<SplitStacks>,
+}
+
+impl<'de> Deserialize<'de> for SplitData {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Widths(#[serde(with = "id_map")] BTreeMap<Id, f64>);
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            width_factors: Option<Widths>,
+            orientation: Option<SplitOrientation>,
+            #[serde(rename = "focusTabID")]
+            focus_tab_id: Option<Id>,
+            time_last_active_at: Option<Timestamp>,
+            emoji: Option<String>,
+            symbol: Option<String>,
+            #[serde(default)]
+            grid: Option<Value>,
+            #[serde(default)]
+            stacks: Option<Value>,
+        }
+        let r = Raw::deserialize(d)?;
+        Ok(SplitData {
+            width_factors: r.width_factors.map(|w| w.0).unwrap_or_default(),
+            orientation: r.orientation.unwrap_or_default(),
+            focus_tab_id: r.focus_tab_id,
+            time_last_active_at: r.time_last_active_at,
+            emoji: r.emoji,
+            symbol: r.symbol,
+            grid: lenient(r.grid),
+            stacks: lenient(r.stacks),
+        })
+    }
+}
+
+// MARK: - Folder looks
+
+/// A fixed folder glyph colour, for when the theme's own doesn't read well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderIconStyle {
+    White,
+    Black,
+}
+
+/// The 24 symbols of Arc's folder icon picker, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderSymbol {
+    Star, Bookmark, Heart, Bolt, Triangle, Asterisk, Bell, Lightbulb,
+    Chat, People, Tools, Egg, Circle, Moon, Planet, Leaf,
+    Cloud, Paw, Cutlery, Airplane, Music, Video, Code, Skull,
+}
+
+/// A group's colour on Open folders on cards: one of Dia's 8, or a Display P3 0xRRGGBB of one's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GroupColor {
+    Neutral,
+    Green,
+    Blue,
+    Purple,
+    Amber,
+    Rose,
+    Red,
+    Orange,
+    Custom(u32),
+}
+
+impl GroupColor {
+    pub const DIAS: [GroupColor; 8] = [
+        GroupColor::Neutral,
+        GroupColor::Green,
+        GroupColor::Blue,
+        GroupColor::Purple,
+        GroupColor::Amber,
+        GroupColor::Rose,
+        GroupColor::Red,
+        GroupColor::Orange,
+    ];
+
+    pub fn raw_value(&self) -> String {
+        match self {
+            GroupColor::Neutral => "neutral".into(),
+            GroupColor::Green => "green".into(),
+            GroupColor::Blue => "blue".into(),
+            GroupColor::Purple => "purple".into(),
+            GroupColor::Amber => "amber".into(),
+            GroupColor::Rose => "rose".into(),
+            GroupColor::Red => "red".into(),
+            GroupColor::Orange => "orange".into(),
+            GroupColor::Custom(hex) => format!("#{hex:06X}"),
+        }
+    }
+
+    pub fn from_raw_value(raw: &str) -> Option<GroupColor> {
+        if let Some(c) = Self::DIAS.iter().find(|c| c.raw_value() == raw) {
+            return Some(*c);
+        }
+        let digits = raw.strip_prefix('#')?;
+        if digits.len() != 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(digits, 16).ok().map(GroupColor::Custom)
+    }
+}
+
+impl Serialize for GroupColor {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.raw_value())
+    }
+}
+
+// MARK: - Items
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ItemData {
+    Tab(TabData),
+    Folder,
+    Container(ContainerKind),
+    Split(SplitData),
+}
+
+/// Foundation's coding of an enum with values: `{"tab": {"_0": …}}`, `{"folder": {}}`.
+impl Serialize for ItemData {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        fn wrap<T: Serialize, E: serde::ser::Error>(v: &T) -> Result<Value, E> {
+            let mut m = Map::new();
+            m.insert("_0".into(), serde_json::to_value(v).map_err(E::custom)?);
+            Ok(Value::Object(m))
+        }
+        let (key, value) = match self {
+            ItemData::Tab(t) => ("tab", wrap(t)?),
+            ItemData::Folder => ("folder", Value::Object(Map::new())),
+            ItemData::Container(c) => ("container", wrap(c)?),
+            ItemData::Split(sp) => ("split", wrap(sp)?),
+        };
+        let mut m = s.serialize_map(Some(1))?;
+        m.serialize_entry(key, &value)?;
+        m.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ItemData {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let map = Map::<String, Value>::deserialize(d)?;
+        if map.len() != 1 {
+            return Err(D::Error::custom("Invalid number of keys found, expected one."));
+        }
+        let (key, value) = map.into_iter().next().unwrap();
+        fn unwrap<T: serde::de::DeserializeOwned, E: serde::de::Error>(v: Value) -> Result<T, E> {
+            let mut m = Map::<String, Value>::deserialize(v).map_err(E::custom)?;
+            let inner = m.remove("_0").ok_or_else(|| E::missing_field("_0"))?;
+            serde_json::from_value(inner).map_err(E::custom)
+        }
+        match key.as_str() {
+            "tab" => Ok(ItemData::Tab(unwrap(value)?)),
+            "folder" => {
+                Map::<String, Value>::deserialize(value).map_err(D::Error::custom)?;
+                Ok(ItemData::Folder)
+            }
+            "container" => Ok(ItemData::Container(unwrap(value)?)),
+            "split" => Ok(ItemData::Split(unwrap(value)?)),
+            other => Err(D::Error::unknown_variant(other, &["tab", "folder", "container", "split"])),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SidebarItem {
+    pub id: Id,
+    pub parent_id: Option<Id>,
+    /// Custom title set by renaming; None means "use the page title".
+    pub title: Option<String>,
+    pub children: Vec<Id>,
+    pub is_unread: bool,
+    pub created_at: Timestamp,
+    pub data: ItemData,
+    /// A folder's glyph colour; None is Auto.
+    pub folder_icon: Option<FolderIconStyle>,
+    /// Arc's folder glyph picked with Change Icon….
+    pub folder_symbol: Option<FolderSymbol>,
+    /// Any SF Symbol picked with Change Icon…'s search.
+    pub folder_system_symbol: Option<String>,
+    /// An emoji picked under "More folder icons".
+    pub folder_emoji: Option<String>,
+    /// The icon in the glyph's place, not inside it. Saved only when set.
+    pub folder_icon_replaces: Option<bool>,
+    /// Set on a folder that fills itself (Arc: list.automaticLiveFolderData).
+    pub live_folder: Option<LiveFolderData>,
+    /// A Today folder shown as a group header (Tidy Tabs).
+    pub tab_group: Option<bool>,
+    /// A folder ⌘-clicked links made.
+    pub link_group: Option<bool>,
+    /// The pinned tab or favorite whose ⌘-clicked links a link group holds.
+    pub link_group_source: Option<Id>,
+    pub group_color: Option<GroupColor>,
+    pub group_icon_key: Option<String>,
+    /// Saved only when true.
+    pub group_shows_folder: Option<bool>,
+    /// The engine's error page title while a tab shows it. Never saved.
+    pub error_page_title: Option<String>,
+}
+
+impl SidebarItem {
+    fn with_data(parent_id: Option<Id>, title: Option<String>, data: ItemData) -> SidebarItem {
+        SidebarItem {
+            id: Id::new(),
+            parent_id,
+            title,
+            children: Vec::new(),
+            is_unread: false,
+            created_at: Timestamp::now(),
+            data,
+            folder_icon: None,
+            folder_symbol: None,
+            folder_system_symbol: None,
+            folder_emoji: None,
+            folder_icon_replaces: None,
+            live_folder: None,
+            tab_group: None,
+            link_group: None,
+            link_group_source: None,
+            group_color: None,
+            group_icon_key: None,
+            group_shows_folder: None,
+            error_page_title: None,
+        }
+    }
+
+    pub fn new_tab(url: &str, title: &str, parent: Option<Id>) -> SidebarItem {
+        Self::with_data(parent, None, ItemData::Tab(TabData::new(url, title)))
+    }
+
+    pub fn new_folder(name: &str, parent: Option<Id>) -> SidebarItem {
+        Self::with_data(parent, Some(name.to_string()), ItemData::Folder)
+    }
+
+    pub fn new_tab_group(name: &str, parent: Option<Id>) -> SidebarItem {
+        let mut item = Self::new_folder(name, parent);
+        item.tab_group = Some(true);
+        item
+    }
+
+    pub fn new_split(parent: Option<Id>) -> SidebarItem {
+        Self::with_data(parent, None, ItemData::Split(SplitData::default()))
+    }
+
+    pub fn new_container(kind: ContainerKind, id: Id) -> SidebarItem {
+        let mut item = Self::with_data(None, None, ItemData::Container(kind));
+        item.id = id;
+        item
+    }
+
+    pub fn tab(&self) -> Option<&TabData> {
+        match &self.data {
+            ItemData::Tab(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn tab_mut(&mut self) -> Option<&mut TabData> {
+        match &mut self.data {
+            ItemData::Tab(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn split(&self) -> Option<&SplitData> {
+        match &self.data {
+            ItemData::Split(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn container(&self) -> Option<ContainerKind> {
+        match self.data {
+            ItemData::Container(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn is_tab(&self) -> bool {
+        self.tab().is_some()
+    }
+    pub fn is_folder(&self) -> bool {
+        matches!(self.data, ItemData::Folder)
+    }
+    pub fn is_split(&self) -> bool {
+        self.split().is_some()
+    }
+    pub fn is_live_folder(&self) -> bool {
+        self.is_folder() && self.live_folder.is_some()
+    }
+    pub fn is_tab_group(&self) -> bool {
+        self.is_folder() && self.tab_group == Some(true)
+    }
+    pub fn is_link_group(&self) -> bool {
+        self.is_folder() && self.link_group == Some(true)
+    }
+
+    /// A tab with no page yet: Arc's empty split pane.
+    pub fn is_empty_tab(&self) -> bool {
+        self.tab().is_some_and(|t| t.url.is_empty() || t.url == "about:blank")
+    }
+
+    /// What the sidebar shows: the custom name, then the page title (the error page's while it
+    /// shows), then the host.
+    pub fn display_title(&self) -> String {
+        if let Some(t) = self.title.as_ref().filter(|t| !t.is_empty()) {
+            return t.clone();
+        }
+        if let Some(tab) = self.tab() {
+            if self.is_empty_tab() {
+                return "New Tab".into();
+            }
+            if let Some(e) = self.error_page_title.as_ref().filter(|e| !e.is_empty()) {
+                return e.clone();
+            }
+            if !tab.saved_title.is_empty() {
+                return tab.saved_title.clone();
+            }
+            return url::host(&tab.url).unwrap_or(&tab.url).to_string();
+        }
+        if self.is_split() {
+            return "Split View".into();
+        }
+        "Untitled".into()
+    }
+
+    /// A title the tab's page set. An error page's only shows in the row; any other names the tab.
+    pub fn note_page_title(&mut self, title: &str, error_page: bool, pinned: bool) {
+        if !self.is_tab() {
+            return;
+        }
+        self.error_page_title = error_page.then(|| title.to_string());
+        if !error_page {
+            if let Some(tab) = self.tab_mut() {
+                tab.note_title(title, pinned);
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SidebarItemOut<'a> {
+    id: Id,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "parentID")]
+    parent_id: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<&'a String>,
+    children: &'a Vec<Id>,
+    is_unread: bool,
+    created_at: Timestamp,
+    data: &'a ItemData,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder_icon: Option<FolderIconStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder_symbol: Option<FolderSymbol>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder_system_symbol: Option<&'a String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder_emoji: Option<&'a String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder_icon_replaces: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_folder: Option<&'a LiveFolderData>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_folder: Option<&'a LiveFolderData>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tab_group: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link_group: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link_group_source: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_color: Option<GroupColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_icon_key: Option<&'a String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_shows_folder: Option<bool>,
+}
+
+/// A plugin's folder (no GitHub or GitLab source of its own) saves under `pluginFolder`, so an
+/// older Cra, which fails the whole file on a source it doesn't know, reads it as a plain folder.
+impl Serialize for SidebarItem {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let plugin = self.live_folder.as_ref().filter(|l| l.source == LiveFolderSource::Plugin);
+        let live = self.live_folder.as_ref().filter(|l| l.source != LiveFolderSource::Plugin);
+        SidebarItemOut {
+            id: self.id,
+            parent_id: self.parent_id,
+            title: self.title.as_ref(),
+            children: &self.children,
+            is_unread: self.is_unread,
+            created_at: self.created_at,
+            data: &self.data,
+            folder_icon: self.folder_icon,
+            folder_symbol: self.folder_symbol,
+            folder_system_symbol: self.folder_system_symbol.as_ref(),
+            folder_emoji: self.folder_emoji.as_ref(),
+            folder_icon_replaces: self.folder_icon_replaces,
+            live_folder: live,
+            plugin_folder: plugin,
+            tab_group: self.tab_group,
+            link_group: self.link_group,
+            link_group_source: self.link_group_source,
+            group_color: self.group_color,
+            group_icon_key: self.group_icon_key.as_ref(),
+            group_shows_folder: (self.group_shows_folder == Some(true)).then_some(true),
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for SidebarItem {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            id: Id,
+            #[serde(rename = "parentID")]
+            parent_id: Option<Id>,
+            title: Option<String>,
+            children: Vec<Id>,
+            is_unread: bool,
+            created_at: Timestamp,
+            data: ItemData,
+            folder_icon: Option<FolderIconStyle>,
+            folder_symbol: Option<FolderSymbol>,
+            folder_system_symbol: Option<String>,
+            folder_emoji: Option<String>,
+            folder_icon_replaces: Option<bool>,
+            live_folder: Option<LiveFolderData>,
+            plugin_folder: Option<LiveFolderData>,
+            tab_group: Option<bool>,
+            link_group: Option<bool>,
+            link_group_source: Option<Id>,
+            group_color: Option<String>,
+            group_icon_key: Option<String>,
+            group_shows_folder: Option<bool>,
+        }
+        let r = Raw::deserialize(d)?;
+        Ok(SidebarItem {
+            id: r.id,
+            parent_id: r.parent_id,
+            title: r.title,
+            children: r.children,
+            is_unread: r.is_unread,
+            created_at: r.created_at,
+            data: r.data,
+            folder_icon: r.folder_icon,
+            folder_symbol: r.folder_symbol,
+            folder_system_symbol: r.folder_system_symbol,
+            folder_emoji: r.folder_emoji,
+            folder_icon_replaces: r.folder_icon_replaces,
+            live_folder: r.plugin_folder.or(r.live_folder),
+            tab_group: r.tab_group,
+            link_group: r.link_group,
+            link_group_source: r.link_group_source,
+            // A colour a newer app adds loads as none, not as a file that can't be read.
+            group_color: r.group_color.as_deref().and_then(GroupColor::from_raw_value),
+            group_icon_key: r.group_icon_key,
+            group_shows_folder: r.group_shows_folder,
+            error_page_title: None,
+        })
+    }
+}
+
+// MARK: - Spaces and profiles
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Space {
+    pub id: Id,
+    pub title: String,
+    pub emoji: String,
+    pub theme: SpaceTheme,
+    #[serde(rename = "favoritesContainerID")]
+    pub favorites_container_id: Id,
+    #[serde(rename = "pinnedContainerID")]
+    pub pinned_container_id: Id,
+    #[serde(rename = "todayContainerID")]
+    pub today_container_id: Id,
+    pub created_at: Timestamp,
+    /// The profile its pages load in; None is the Default profile.
+    #[serde(skip_serializing_if = "Option::is_none", rename = "profileID")]
+    pub profile_id: Option<Id>,
+    /// An SF Symbol shown instead of `emoji` (then empty).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    /// A small PNG the user gave as the space's icon, shown instead of `emoji` and `symbol`.
+    #[serde(skip_serializing_if = "Option::is_none", with = "base64_data")]
+    pub icon_image: Option<Vec<u8>>,
+    /// The Blank Window this space belongs to.
+    #[serde(skip_serializing_if = "Option::is_none", rename = "standaloneWindowID")]
+    pub standalone_window_id: Option<Id>,
+    /// The keyword of the engine the command bar searches in this space.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_engine: Option<String>,
+}
+
+impl Space {
+    /// Counted in characters, as Swift counts them (one per grapheme).
+    pub const MAXIMUM_TITLE_LENGTH: usize = 60;
+    /// The largest `icon_image` a sidebar.json may carry.
+    pub const MAX_ICON_IMAGE_BYTES: usize = 256 * 1024;
+
+    /// A typed name, cut to the limit. Loading never cuts: a longer name loads as it was.
+    pub fn limited_title(title: &str) -> String {
+        // Swift counts grapheme clusters; chars are a close stand-in until a grapheme crate is needed.
+        title.chars().take(Self::MAXIMUM_TITLE_LENGTH).collect()
+    }
+
+    pub fn rename(&mut self, title: &str) {
+        self.title = Self::limited_title(title);
+    }
+}
+
+impl<'de> Deserialize<'de> for Space {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            id: Id,
+            title: String,
+            emoji: String,
+            theme: SpaceTheme,
+            #[serde(rename = "favoritesContainerID")]
+            favorites_container_id: Option<Id>,
+            #[serde(rename = "pinnedContainerID")]
+            pinned_container_id: Id,
+            #[serde(rename = "todayContainerID")]
+            today_container_id: Id,
+            created_at: Timestamp,
+            #[serde(rename = "profileID")]
+            profile_id: Option<Id>,
+            symbol: Option<String>,
+            #[serde(default, with = "base64_data")]
+            icon_image: Option<Vec<u8>>,
+            #[serde(rename = "standaloneWindowID")]
+            standalone_window_id: Option<Id>,
+            search_engine: Option<String>,
+        }
+        let r = Raw::deserialize(d)?;
+        let mut space = Space {
+            id: r.id,
+            title: r.title,
+            emoji: r.emoji,
+            theme: r.theme,
+            // Spaces saved while favorites were shared get a container on load (repair).
+            favorites_container_id: r.favorites_container_id.unwrap_or_else(Id::new),
+            pinned_container_id: r.pinned_container_id,
+            today_container_id: r.today_container_id,
+            created_at: r.created_at,
+            profile_id: r.profile_id,
+            symbol: r.symbol,
+            // Bytes far past what the app makes came from elsewhere and are dropped.
+            icon_image: r.icon_image.filter(|b| b.len() <= Space::MAX_ICON_IMAGE_BYTES),
+            standalone_window_id: r.standalone_window_id,
+            search_engine: r.search_engine,
+        };
+        // Cra 0.1.31 and older wrote 🌱 beside a space's symbol; the symbol was its icon.
+        if space.symbol.as_ref().is_some_and(|s| !s.is_empty()) {
+            space.emoji.clear();
+        }
+        if space.icon_image.as_ref().is_some_and(|i| !i.is_empty()) {
+            space.emoji.clear();
+            space.symbol = None;
+        }
+        Ok(space)
+    }
+}
+
+/// Arc's Profiles: sign-ins, cookies and site storage kept apart from the Default profile.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BrowserProfile {
+    pub id: Id,
+    pub name: String,
+}
+
+impl BrowserProfile {
+    /// The engine's data folder for it.
+    pub fn directory_name(&self) -> String {
+        format!("Profile {}", self.id)
+    }
+}
+
+/// A profile's favorites list, with shared favorites on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProfileFavorites {
+    /// None is the Default profile.
+    #[serde(rename = "profileID", default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<Id>,
+    #[serde(rename = "containerID")]
+    pub container_id: Id,
+}
+
+// MARK: - The document
+
+/// `sidebar.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidebarDocument {
+    pub version: i64,
+    pub space_order: Vec<Id>,
+    pub spaces: Vec<Space>,
+    /// The favorites container all spaces shared in older files. Only read.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "favoritesContainerID")]
+    pub favorites_container_id: Option<Id>,
+    pub items: Vec<SidebarItem>,
+    /// Profiles besides Default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<Vec<BrowserProfile>>,
+    /// The Default profile's name once renamed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_profile_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_favorites: Option<Vec<ProfileFavorites>>,
+}
+
+impl SidebarDocument {
+    /// A fresh install's sidebar: one space, Personal 🌱, with its three containers.
+    pub fn fresh() -> SidebarDocument {
+        let space_id = Id::new();
+        let fav = SidebarItem::new_container(ContainerKind::Favorites { space_id }, Id::new());
+        let pinned = SidebarItem::new_container(ContainerKind::Pinned { space_id }, Id::new());
+        let today = SidebarItem::new_container(ContainerKind::Today { space_id }, Id::new());
+        let space = Space {
+            id: space_id,
+            title: "Personal".into(),
+            emoji: "🌱".into(),
+            theme: SpaceTheme::first_space(),
+            favorites_container_id: fav.id,
+            pinned_container_id: pinned.id,
+            today_container_id: today.id,
+            created_at: Timestamp::now(),
+            profile_id: None,
+            symbol: None,
+            icon_image: None,
+            standalone_window_id: None,
+            search_engine: None,
+        };
+        SidebarDocument {
+            version: 1,
+            space_order: vec![space_id],
+            spaces: vec![space],
+            favorites_container_id: None,
+            items: vec![fav, pinned, today],
+            profiles: None,
+            default_profile_name: None,
+            profile_favorites: None,
+        }
+    }
+
+    pub fn item(&self, id: Id) -> Option<&SidebarItem> {
+        self.items.iter().find(|i| i.id == id)
+    }
+
+    pub fn space(&self, id: Id) -> Option<&Space> {
+        self.spaces.iter().find(|s| s.id == id)
+    }
+
+    /// The items of `container` in order, skipping ids with no item.
+    pub fn children(&self, container: Id) -> Vec<&SidebarItem> {
+        self.item(container)
+            .map(|c| c.children.iter().filter_map(|id| self.item(*id)).collect())
+            .unwrap_or_default()
+    }
+}
+
+// MARK: - Edits
+
+impl SidebarDocument {
+    pub fn item_mut(&mut self, id: Id) -> Option<&mut SidebarItem> {
+        self.items.iter_mut().find(|i| i.id == id)
+    }
+
+    pub fn tab_mut(&mut self, id: Id) -> Option<&mut TabData> {
+        self.item_mut(id).and_then(SidebarItem::tab_mut)
+    }
+
+    /// A new tab in `parent` (a container or folder), first or last as Settings ▸ "new tabs at
+    /// top" says (on by default, as in Arc). None when `parent` isn't in the sidebar.
+    pub fn add_tab(&mut self, parent: Id, url: &str, at_top: bool) -> Option<Id> {
+        let item = SidebarItem::new_tab(url, "", Some(parent));
+        let id = item.id;
+        let p = self.item_mut(parent)?;
+        if at_top { p.children.insert(0, id) } else { p.children.push(id) }
+        self.items.push(item);
+        Some(id)
+    }
+
+    /// Takes `id` and everything under it out of the sidebar. Returns what it took, `id` first.
+    pub fn remove_item(&mut self, id: Id) -> Vec<SidebarItem> {
+        let mut doomed = vec![id];
+        let mut i = 0;
+        while i < doomed.len() {
+            if let Some(item) = self.item(doomed[i]) {
+                doomed.extend(item.children.iter().copied());
+            }
+            i += 1;
+        }
+        for item in &mut self.items {
+            item.children.retain(|c| *c != id);
+        }
+        let mut taken = Vec::new();
+        for d in &doomed {
+            if let Some(pos) = self.items.iter().position(|it| it.id == *d) {
+                taken.push(self.items.remove(pos));
+            }
+        }
+        taken
+    }
+
+    /// The tab that takes a closed tab's place: the one below it, else the one above (Arc).
+    pub fn close_successor(&self, parent: Id, closing: Id) -> Option<Id> {
+        let siblings = &self.item(parent)?.children;
+        let i = siblings.iter().position(|c| *c == closing)?;
+        siblings.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| siblings.get(j))).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_and_removes_tabs() {
+        let mut doc = SidebarDocument::fresh();
+        let today = doc.spaces[0].today_container_id;
+        let a = doc.add_tab(today, "https://a.example", true).unwrap();
+        let b = doc.add_tab(today, "https://b.example", true).unwrap();
+        let c = doc.add_tab(today, "https://c.example", false).unwrap();
+        assert_eq!(doc.item(today).unwrap().children, vec![b, a, c]);
+        assert_eq!(doc.item(a).unwrap().parent_id, Some(today));
+        assert_eq!(doc.close_successor(today, a), Some(c));
+        assert_eq!(doc.close_successor(today, c), Some(a));
+        let folder = SidebarItem::new_folder("F", Some(today));
+        let f = folder.id;
+        doc.items.push(folder);
+        doc.item_mut(today).unwrap().children.push(f);
+        let inner = doc.add_tab(f, "https://in.example", true).unwrap();
+        let taken = doc.remove_item(f);
+        assert_eq!(taken.iter().map(|i| i.id).collect::<Vec<_>>(), vec![f, inner]);
+        assert!(doc.item(inner).is_none());
+        assert_eq!(doc.item(today).unwrap().children, vec![b, a, c]);
+        assert!(doc.add_tab(Id::new(), "x", true).is_none());
+    }
+}

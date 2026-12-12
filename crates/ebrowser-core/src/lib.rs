@@ -1,0 +1,15 @@
+//! ebrowser's models and decisions: everything that decides something without a window or a
+//! page. A port of Cra's CraCore (https://github.com/VictorKildahl/cra, MIT). Like CraCore, it
+//! never touches AppKit or WebKit, so its tests run anywhere.
+
+pub mod codec;
+pub mod live_folder;
+pub mod sidebar;
+pub mod store;
+pub mod theme;
+pub mod typed;
+pub mod url;
+
+pub use codec::{Id, Timestamp, to_cra_json};
+pub use sidebar::{ContainerKind, ItemData, SidebarDocument, SidebarItem, Space, TabData};
+pub use theme::SpaceTheme;

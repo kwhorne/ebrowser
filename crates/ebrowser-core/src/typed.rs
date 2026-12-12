@@ -1,0 +1,172 @@
+//! What typed text means as an address (Cra's `TypedURL.swift`): the command bar's rule for
+//! telling a URL from a search, and the scheme it gets when it has none. And the search engines
+//! a search goes to (Cra's `SearchEngine`).
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+static SCHEME_SLASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://").unwrap());
+static BARE_SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:").unwrap());
+static LOCALHOST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^localhost\.?(:\d*)?([/?#].*)?$").unwrap());
+static IPV4: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,3}\.){3}\d{1,3}(:\d+)?(/.*)?$").unwrap());
+static IPV4_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,3}\.){3}\d{1,3}").unwrap());
+static HOST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w\-]+(\.[\w\-]+)+(:\d+([/?#]\S*)?|/\S*)?$").unwrap());
+static HOST_PORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w\-]+(\.[\w\-]+)+:\d+([/?#].*)?$").unwrap());
+
+/// Chrome's url_fixer treats absolute and home paths as file addresses.
+fn is_file_path(t: &str) -> bool {
+    t.starts_with('/') || t == "~" || t.starts_with("~/")
+}
+
+/// Swift's `.whitespaces`: spaces and tabs, not newlines.
+fn trim_spaces(s: &str) -> &str {
+    s.trim_matches(|c: char| c.is_whitespace() && c != '\n' && c != '\r')
+}
+
+pub fn looks_like_url(s: &str, file_paths: bool) -> bool {
+    let t = trim_spaces(s);
+    if file_paths && is_file_path(t) {
+        return true;
+    }
+    if t.is_empty() || t.contains(' ') {
+        return false;
+    }
+    if SCHEME_SLASHES.is_match(t) {
+        return true;
+    }
+    if LOCALHOST.is_match(t) || ["about:", "view-source:", "data:", "file:"].iter().any(|p| t.starts_with(p)) {
+        return true;
+    }
+    if IPV4.is_match(t) {
+        return true;
+    }
+    // host.tld[:port][/path|?query|#frag] (query and fragment require a port)
+    if !HOST.is_match(t) {
+        return false;
+    }
+    // A top-level domain is never all digits: "3.14" or "chapter-2.16" is a search, as in Chrome.
+    let host: &str = t.split(['/', ':']).next().unwrap_or("");
+    host.rsplit('.').next().unwrap_or("").chars().any(char::is_alphabetic)
+}
+
+/// The address typed text opens: as it is with a scheme, `http://` for localhost and IPv4,
+/// otherwise `https://`. A path becomes a file URL, `~` under `home`.
+pub fn from_input(s: &str, home: &str) -> String {
+    let t = trim_spaces(s);
+    if is_file_path(t) {
+        let path = match t.strip_prefix('~') {
+            Some(rest) => format!("{home}{rest}"),
+            None => t.to_string(),
+        };
+        return file_url(&path);
+    }
+    if SCHEME_SLASHES.is_match(t) {
+        return t.to_string();
+    }
+    // Before the bare-scheme check: "localhost:3000" is a host and port, not a "localhost:" URL.
+    if LOCALHOST.is_match(t) || IPV4_START.is_match(t) {
+        return format!("http://{t}");
+    }
+    // A dotted host and port opens over HTTPS.
+    if HOST_PORT.is_match(t) {
+        return format!("https://{t}");
+    }
+    if BARE_SCHEME.is_match(t) {
+        return t.to_string();
+    }
+    format!("https://{t}")
+}
+
+/// `URL(fileURLWithPath:).absoluteString`.
+fn file_url(path: &str) -> String {
+    let mut out = String::from("file://");
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// What Return in the address field opens: an address, or a search with `engine`.
+pub fn destination(typed: &str, engine: SearchEngine, home: &str) -> String {
+    if looks_like_url(typed, true) { from_input(typed, home) } else { engine.search_url(trim_spaces(typed)) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchEngine {
+    #[default]
+    Google,
+    Duckduckgo,
+    Bing,
+    Kagi,
+    Startpage,
+}
+
+impl SearchEngine {
+    pub fn label(self) -> &'static str {
+        match self {
+            SearchEngine::Google => "Google",
+            SearchEngine::Duckduckgo => "DuckDuckGo",
+            SearchEngine::Bing => "Bing",
+            SearchEngine::Kagi => "Kagi",
+            SearchEngine::Startpage => "Startpage",
+        }
+    }
+
+    pub fn search_url(self, query: &str) -> String {
+        // `.urlQueryAllowed`, then & and + escaped so they stay in the query.
+        let mut q = String::new();
+        for b in query.bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~!$'()*,;=:@/?".contains(&b) {
+                q.push(b as char);
+            } else {
+                q.push_str(&format!("%{b:02X}"));
+            }
+        }
+        match self {
+            SearchEngine::Google => format!("https://www.google.com/search?q={q}"),
+            SearchEngine::Duckduckgo => format!("https://duckduckgo.com/?q={q}"),
+            SearchEngine::Bing => format!("https://www.bing.com/search?q={q}"),
+            SearchEngine::Kagi => format!("https://kagi.com/search?q={q}"),
+            SearchEngine::Startpage => format!("https://www.startpage.com/sp/search?query={q}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_addresses_from_searches() {
+        for url in ["example.com", "https://x", "localhost:3000", "192.168.0.1:80/a", "about:blank", "/tmp", "~/x", "a.b/c d"] {
+            let expect = url != "a.b/c d";
+            assert_eq!(looks_like_url(url, true), expect, "{url}");
+        }
+        for search in ["3.14", "chapter-2.16", "hello world", "rust", ""] {
+            assert!(!looks_like_url(search, true), "{search}");
+        }
+    }
+
+    #[test]
+    fn gives_a_scheme() {
+        assert_eq!(from_input(" example.com ", "/Users/a"), "https://example.com");
+        assert_eq!(from_input("localhost:3000", "/Users/a"), "http://localhost:3000");
+        assert_eq!(from_input("10.0.0.1", "/Users/a"), "http://10.0.0.1");
+        assert_eq!(from_input("example.com:8443/x", "/Users/a"), "https://example.com:8443/x");
+        assert_eq!(from_input("mailto:a@b.c", "/Users/a"), "mailto:a@b.c");
+        assert_eq!(from_input("~/My File", "/Users/a"), "file:///Users/a/My%20File");
+    }
+
+    #[test]
+    fn searches_keep_ampersands_and_pluses() {
+        assert_eq!(SearchEngine::Google.search_url("c++ & rust"), "https://www.google.com/search?q=c%2B%2B%20%26%20rust");
+        assert_eq!(destination("rust lang", SearchEngine::Duckduckgo, "/"), "https://duckduckgo.com/?q=rust%20lang");
+    }
+}

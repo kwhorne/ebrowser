@@ -1,0 +1,230 @@
+//! AppKit helpers: colours from the core's palette, the window's gradient, flipped containers,
+//! styled rows, menus and small dialogs.
+
+use std::cell::RefCell;
+
+use ebrowser_core::palette::{Rgba, gradient};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSBox,
+    NSBoxType, NSButton, NSColor, NSEventModifierFlags, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
+    NSGradient, NSGradientDrawingOptions, NSImage, NSCellImagePosition, NSLineBreakMode, NSMenu, NSMenuItem, NSTextAlignment,
+    NSTextField, NSTitlePosition, NSView,
+};
+use objc2_foundation::{NSArray, NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
+
+pub fn ns_color(c: Rgba) -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(c.r, c.g, c.b, c.a)
+}
+
+/// Whether macOS shows dark mode now.
+pub fn system_dark(mtm: MainThreadMarker) -> bool {
+    let app = NSApplication::sharedApplication(mtm);
+    let names = unsafe { NSArray::from_slice(&[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) };
+    let best = app.effectiveAppearance().bestMatchFromAppearancesWithNames(&names);
+    best.is_some_and(|b| &*b == unsafe { NSAppearanceNameDarkAqua })
+}
+
+pub fn appearance(dark: bool) -> Option<Retained<NSAppearance>> {
+    NSAppearance::appearanceNamed(unsafe { if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } })
+}
+
+pub fn symbol(name: &str) -> Option<Retained<NSImage>> {
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
+}
+
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+}
+
+pub fn attributed(text: &str, color: Rgba, font: &NSFont) -> Retained<NSAttributedString> {
+    let color = ns_color(color);
+    let keys = unsafe { [NSForegroundColorAttributeName, NSFontAttributeName] };
+    let values: [&AnyObject; 2] = [&color, font];
+    let attrs = NSDictionary::from_slices(&keys, &values);
+    unsafe { NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(text), Some(&attrs)) }
+}
+
+/// A borderless button reading `title` in `color`, with an optional SF Symbol before it.
+pub fn row_button(
+    mtm: MainThreadMarker,
+    title: &str,
+    icon: Option<&str>,
+    color: Rgba,
+    font: &NSFont,
+    target: &AnyObject,
+    action: Sel,
+) -> Retained<NSButton> {
+    let button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(target), Some(action), mtm) };
+    button.setBordered(false);
+    button.setAlignment(NSTextAlignment::Left);
+    button.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    button.setAttributedTitle(&attributed(title, color, font));
+    if let Some(image) = icon.and_then(symbol) {
+        button.setImage(Some(&image));
+        button.setImagePosition(NSCellImagePosition::ImageLeading);
+        button.setContentTintColor(Some(&ns_color(color)));
+    }
+    button
+}
+
+/// A rounded fill behind a row; clear when `fill` is None.
+pub fn fill_box(mtm: MainThreadMarker, frame: NSRect, fill: Option<Rgba>, radius: f64) -> Retained<NSBox> {
+    let b = NSBox::initWithFrame(NSBox::alloc(mtm), frame);
+    b.setBoxType(NSBoxType::Custom);
+    b.setTitlePosition(NSTitlePosition::NoTitle);
+    b.setBorderWidth(0.0);
+    b.setCornerRadius(radius);
+    b.setFillColor(&fill.map(ns_color).unwrap_or_else(NSColor::clearColor));
+    b
+}
+
+pub struct GradientIvars {
+    colors: RefCell<Vec<Rgba>>,
+}
+
+define_class!(
+    /// The space's gradient behind the whole window, along Arc's 45° axis from the top-left.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EBGradientView"]
+    #[ivars = GradientIvars]
+    pub struct GradientView;
+
+    impl GradientView {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let colors = self.ivars().colors.borrow();
+            if colors.is_empty() {
+                return;
+            }
+            let ns: Vec<Retained<NSColor>> = colors.iter().map(|c| ns_color(*c)).collect();
+            let refs: Vec<&NSColor> = ns.iter().map(|c| &**c).collect();
+            let array = NSArray::from_slice(&refs);
+            let Some(g) = NSGradient::initWithColors(NSGradient::alloc(), &array) else { return };
+            let b = self.bounds();
+            let (w, h) = (b.size.width, b.size.height);
+            let (ex, ey) = gradient::unit_end(w, h);
+            let start = NSPoint::new(0.0, h);
+            let end = NSPoint::new(ex * w, h - ey * h);
+            g.drawFromPoint_toPoint_options(
+                start,
+                end,
+                NSGradientDrawingOptions::DrawsBeforeStartingLocation | NSGradientDrawingOptions::DrawsAfterEndingLocation,
+            );
+        }
+
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+
+        /// macOS turned light or dark: the app recolours (Auto themes follow).
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            let app = NSApplication::sharedApplication(self.mtm());
+            if let Some(delegate) = app.delegate() {
+                let _: () = unsafe { msg_send![&*delegate, appearanceChanged: self] };
+            }
+        }
+    }
+);
+
+impl GradientView {
+    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(GradientIvars { colors: RefCell::new(Vec::new()) });
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+
+    pub fn set_colors(&self, colors: Vec<Rgba>) {
+        *self.ivars().colors.borrow_mut() = colors;
+        self.setNeedsDisplay(true);
+    }
+}
+
+define_class!(
+    /// A container laid out from the top down.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EBFlippedView"]
+    pub struct FlippedView;
+
+    impl FlippedView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+    }
+);
+
+impl FlippedView {
+    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+}
+
+pub fn submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &str) -> Retained<NSMenu> {
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+    let item = NSMenuItem::new(mtm);
+    // A nested submenu's row shows the item's own title, not the menu's.
+    item.setTitle(&NSString::from_str(title));
+    item.setSubmenu(Some(&menu));
+    bar.addItem(&item);
+    menu
+}
+
+pub fn add_item(
+    mtm: MainThreadMarker,
+    menu: &NSMenu,
+    title: &str,
+    action: Option<Sel>,
+    key: &str,
+    mods: NSEventModifierFlags,
+) -> Retained<NSMenuItem> {
+    let item = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), action, &NSString::from_str(key))
+    };
+    item.setKeyEquivalentModifierMask(mods);
+    menu.addItem(&item);
+    item
+}
+
+/// A context-menu item sent to `target` with `tag`.
+pub fn context_item(mtm: MainThreadMarker, menu: &NSMenu, title: &str, action: Sel, target: &AnyObject, tag: isize) {
+    let item = add_item(mtm, menu, title, Some(action), "", NSEventModifierFlags::empty());
+    unsafe { item.setTarget(Some(target)) };
+    item.setTag(tag);
+}
+
+/// A key equivalent for an arrow key.
+pub fn arrow(right: bool) -> String {
+    char::from_u32(if right { 0xF703 } else { 0xF702 }).map(String::from).unwrap_or_default()
+}
+
+/// A modal dialog with text fields; the trimmed values when the first button is pressed.
+pub fn ask(mtm: MainThreadMarker, message: &str, info: &str, confirm: &str, fields: &[(&str, &str)]) -> Option<Vec<String>> {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(message));
+    alert.setInformativeText(&NSString::from_str(info));
+    alert.addButtonWithTitle(&NSString::from_str(confirm));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let height = 30.0 * fields.len() as f64;
+    let accessory = FlippedView::new(mtm, rect(0.0, 0.0, 260.0, height));
+    let mut inputs = Vec::new();
+    for (i, (placeholder, value)) in fields.iter().enumerate() {
+        let field = NSTextField::textFieldWithString(&NSString::from_str(value), mtm);
+        field.setFrame(rect(0.0, 30.0 * i as f64, 260.0, 24.0));
+        field.setPlaceholderString(Some(&NSString::from_str(placeholder)));
+        accessory.addSubview(&field);
+        inputs.push(field);
+    }
+    if !fields.is_empty() {
+        alert.setAccessoryView(Some(&accessory));
+        alert.window().setInitialFirstResponder(Some(&inputs[0]));
+    }
+    let answer = alert.runModal();
+    (answer == NSAlertFirstButtonReturn).then(|| inputs.iter().map(|f| f.stringValue().to_string().trim().to_string()).collect())
+}

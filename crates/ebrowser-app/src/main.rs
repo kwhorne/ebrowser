@@ -1,35 +1,42 @@
 //! ebrowser's macOS app: an AppKit window with Arc's sidebar on the left and a WKWebView page.
-//! Decisions live in ebrowser-core; this file only wires them to AppKit and WebKit.
+//! Decisions live in ebrowser-core; this crate only wires them to AppKit and WebKit.
+
+mod sidebar;
+mod ui;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use ebrowser_core::archive::{ArchiveReason, ArchivedItem};
+use ebrowser_core::archive::{ArchiveReason, ArchivedItem, AutoArchiveNotice};
+use ebrowser_core::spaces::renamed_title;
 use ebrowser_core::store::{self, Loaded};
 use ebrowser_core::typed;
 use ebrowser_core::windows::{FrameRect, WindowPrefs};
-use ebrowser_core::{AppSettings, Id, SidebarDocument, Timestamp};
+use ebrowser_core::{AppSettings, Id, SidebarDocument, SpaceTheme, Timestamp};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBackingStoreType,
-    NSButton, NSEventModifierFlags, NSFont, NSLayoutAttribute, NSLineBreakMode,
-    NSMenu, NSMenuItem, NSStackView, NSStackViewGravity, NSTextField, NSUserInterfaceLayoutOrientation,
-    NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSBox, NSButton, NSEventModifierFlags, NSFocusRingType, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate,
+    NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest};
+use objc2_foundation::{NSNotification, NSRect, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
-    WKNavigation, WKNavigationAction, WKNavigationDelegate, WKUIDelegate, WKWebView, WKWebViewConfiguration,
-    WKWindowFeatures,
+    WKNavigation, WKNavigationAction, WKNavigationDelegate, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
+
+use sidebar::{DOCK_HEIGHT, RowTarget};
+use ui::{FlippedView, GradientView, add_item, rect, submenu};
 
 /// The narrowest and widest sidebar a saved width may give.
 const SIDEBAR_WIDTHS: (f64, f64) = (200.0, 480.0);
 /// Room for the traffic lights above the sidebar's contents.
 const TITLEBAR_INSET: f64 = 38.0;
+/// The gap around the page, where the space's colour shows.
+const PAGE_INSET: f64 = 8.0;
 const NEW_TAB_URL: &str = "about:blank";
 
 fn data_folder() -> PathBuf {
@@ -50,14 +57,23 @@ struct Ivars {
     archive: RefCell<Vec<ArchivedItem>>,
     /// This window's entry in windows.json.
     window_id: Cell<Option<Id>>,
+    /// The focused space.
     space: Cell<Option<Id>>,
     selected: Cell<Option<Id>>,
     window: RefCell<Option<Retained<NSWindow>>>,
+    material: RefCell<Option<Retained<NSVisualEffectView>>>,
+    gradient: RefCell<Option<Retained<GradientView>>>,
+    sidebar: RefCell<Option<Retained<FlippedView>>>,
+    sidebar_scroll: RefCell<Option<Retained<NSScrollView>>>,
+    sidebar_list: RefCell<Option<Retained<FlippedView>>>,
+    dock: RefCell<Option<Retained<FlippedView>>>,
     page_area: RefCell<Option<Retained<NSView>>>,
+    address_box: RefCell<Option<Retained<NSBox>>>,
     address: RefCell<Option<Retained<NSTextField>>>,
-    tab_list: RefCell<Option<Retained<NSStackView>>>,
-    /// The sidebar row buttons' tags, mapped to their tabs.
-    row_ids: RefCell<Vec<Id>>,
+    /// What each sidebar row's tag stands for.
+    row_targets: RefCell<Vec<RowTarget>>,
+    /// The dock's spaces by button tag.
+    dock_spaces: RefCell<Vec<Id>>,
     pages: RefCell<HashMap<Id, Retained<WKWebView>>>,
 }
 
@@ -140,7 +156,10 @@ define_class!(
             if text.trim().is_empty() {
                 return;
             }
-            let engine = self.ivars().settings.borrow().search_engine;
+            let space_engine = self.ivars().space.get().and_then(|s| self.with_doc(|d| d.space(s).and_then(|s| s.search_engine.clone())));
+            let engine = space_engine
+                .and_then(|e| serde_json::from_value(serde_json::Value::String(e)).ok())
+                .unwrap_or(self.ivars().settings.borrow().search_engine);
             let url = typed::destination(&text, engine, &home_directory());
             match self.ivars().selected.get() {
                 Some(id) => self.navigate(id, &url),
@@ -150,17 +169,110 @@ define_class!(
 
         #[unsafe(method(rowClicked:))]
         fn row_clicked(&self, sender: &NSButton) {
-            let tag = sender.tag();
-            let id = self.ivars().row_ids.borrow().get(tag as usize).copied();
-            if let Some(id) = id {
-                self.select(id);
+            match self.row_target(sender.tag()) {
+                Some(RowTarget::NewTab) => self.new_tab_and_focus(),
+                Some(RowTarget::Item(id)) => self.open_row(id),
+                None => {}
             }
+        }
+
+        #[unsafe(method(togglePinnedSection:))]
+        fn toggle_pinned_section(&self, _sender: Option<&AnyObject>) {
+            if let Some(space) = self.ivars().space.get() {
+                self.ivars().prefs.borrow_mut().toggle_pinned_collapsed(space);
+                self.reload_sidebar();
+            }
+        }
+
+        #[unsafe(method(togglePinRow:))]
+        fn toggle_pin_row(&self, sender: &NSMenuItem) {
+            if let Some(id) = self.row_item(sender.tag()) {
+                self.toggle_pinned(id);
+            }
+        }
+
+        #[unsafe(method(favoriteRow:))]
+        fn favorite_row(&self, sender: &NSMenuItem) {
+            if let Some(id) = self.row_item(sender.tag()) {
+                self.add_to_favorites(id);
+            }
+        }
+
+        #[unsafe(method(closeRow:))]
+        fn close_row(&self, sender: &NSMenuItem) {
+            if let Some(id) = self.row_item(sender.tag()).and_then(|id| self.with_doc(|d| d.tab_for_row(id))) {
+                self.close(id);
+            }
+        }
+
+        #[unsafe(method(renameRow:))]
+        fn rename_row(&self, sender: &NSMenuItem) {
+            if let Some(id) = self.row_item(sender.tag()) {
+                self.rename_folder(id);
+            }
+        }
+
+        #[unsafe(method(deleteRow:))]
+        fn delete_row(&self, sender: &NSMenuItem) {
+            let Some(id) = self.row_item(sender.tag()) else { return };
+            let gone: Vec<Id> = self.with_doc(|d| d.tabs_under(id).iter().map(|t| t.id).collect());
+            {
+                let mut archive = self.ivars().archive.borrow_mut();
+                self.with_doc(|d| d.delete_folder(id, &mut archive, Timestamp::now()));
+            }
+            self.forget_pages(&gone);
+            self.save();
+            self.save_archive();
+            if self.ivars().selected.get().is_some_and(|s| gone.contains(&s)) {
+                self.show_no_tab();
+            } else {
+                self.reload_sidebar();
+            }
+        }
+
+        /// ⌘D on the tab shown.
+        #[unsafe(method(togglePin:))]
+        fn toggle_pin(&self, _sender: Option<&AnyObject>) {
+            if let Some(id) = self.ivars().selected.get() {
+                self.toggle_pinned(id);
+            }
+        }
+
+        #[unsafe(method(addFavorite:))]
+        fn add_favorite(&self, _sender: Option<&AnyObject>) {
+            if let Some(id) = self.ivars().selected.get() {
+                self.add_to_favorites(id);
+            }
+        }
+
+        #[unsafe(method(newFolder:))]
+        fn new_folder(&self, _sender: Option<&AnyObject>) {
+            let Some(space) = self.ivars().space.get() else { return };
+            let Some(answer) = ui::ask(self.mtm(), "New Folder", "The folder goes at the top of Pinned.", "Create", &[("Name", "New Folder")])
+            else {
+                return;
+            };
+            let name = if answer[0].is_empty() { "New Folder".to_string() } else { answer[0].clone() };
+            let folder = self.with_doc(|d| {
+                let pinned = d.space(space)?.pinned_container_id;
+                d.create_folder(&name, pinned, Some(0))
+            });
+            if let Some(f) = folder {
+                // Opened, and Pinned too, so the new folder is in sight (Cra's createFolder).
+                let item = self.with_doc(|d| d.item(f).cloned());
+                let mut prefs = self.ivars().prefs.borrow_mut();
+                if let Some(item) = item {
+                    prefs.set_expanded(&item, true);
+                }
+                prefs.collapsed_pinned_spaces.remove(&space);
+            }
+            self.save();
+            self.reload_sidebar();
         }
 
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _sender: Option<&AnyObject>) {
-            self.open_tab(NEW_TAB_URL);
-            self.focus_address();
+            self.new_tab_and_focus();
         }
 
         #[unsafe(method(closeTab:))]
@@ -201,6 +313,103 @@ define_class!(
                 unsafe { page.goForward() };
             }
         }
+
+        // MARK: Spaces
+
+        #[unsafe(method(spaceClicked:))]
+        fn space_clicked(&self, sender: &NSButton) {
+            let id = self.ivars().dock_spaces.borrow().get(sender.tag() as usize).copied();
+            if let Some(id) = id {
+                self.focus_space(id);
+            }
+        }
+
+        #[unsafe(method(nextSpace:))]
+        fn next_space(&self, _sender: Option<&AnyObject>) {
+            self.focus_space_offset(1);
+        }
+
+        #[unsafe(method(previousSpace:))]
+        fn previous_space(&self, _sender: Option<&AnyObject>) {
+            self.focus_space_offset(-1);
+        }
+
+        /// ⌃1–⌃9.
+        #[unsafe(method(goToSpace:))]
+        fn go_to_space(&self, sender: &NSMenuItem) {
+            if let Some(id) = self.with_doc(|d| d.space_number(sender.tag() as usize)) {
+                self.focus_space(id);
+            }
+        }
+
+        #[unsafe(method(newSpace:))]
+        fn new_space(&self, _sender: Option<&AnyObject>) {
+            let fields = [("Name", ""), ("Emoji (optional)", "")];
+            let Some(answer) = ui::ask(self.mtm(), "New Space", "A space keeps its own tabs, pinned tabs and colours.", "Create", &fields)
+            else {
+                return;
+            };
+            if answer[0].is_empty() {
+                return;
+            }
+            let emoji: String = answer[1].chars().take(4).collect();
+            let id = self.with_doc(|d| d.create_space(&answer[0], &emoji, None, Timestamp::now()));
+            self.save();
+            self.focus_space(id);
+        }
+
+        #[unsafe(method(renameSpace:))]
+        fn rename_space(&self, _sender: Option<&AnyObject>) {
+            if let Some(space) = self.ivars().space.get() {
+                self.rename_space_dialog(space);
+            }
+        }
+
+        #[unsafe(method(renameSpaceAt:))]
+        fn rename_space_at(&self, sender: &NSMenuItem) {
+            if let Some(space) = self.with_doc(|d| d.space_number(sender.tag() as usize + 1)) {
+                self.rename_space_dialog(space);
+            }
+        }
+
+        #[unsafe(method(deleteSpace:))]
+        fn delete_space(&self, _sender: Option<&AnyObject>) {
+            if let Some(space) = self.ivars().space.get() {
+                self.delete_space_dialog(space);
+            }
+        }
+
+        #[unsafe(method(deleteSpaceAt:))]
+        fn delete_space_at(&self, sender: &NSMenuItem) {
+            if let Some(space) = self.with_doc(|d| d.space_number(sender.tag() as usize + 1)) {
+                self.delete_space_dialog(space);
+            }
+        }
+
+        /// The menu bar's Theme: the focused space takes preset `tag` (999: Auto).
+        #[unsafe(method(setTheme:))]
+        fn set_theme(&self, sender: &NSMenuItem) {
+            if let Some(space) = self.ivars().space.get() {
+                self.apply_theme(space, sender.tag() as usize);
+            }
+        }
+
+        /// A space's menu: the tag is its place × 1000 + the preset.
+        #[unsafe(method(setSpaceTheme:))]
+        fn set_space_theme(&self, sender: &NSMenuItem) {
+            let tag = sender.tag() as usize;
+            if let Some(space) = self.with_doc(|d| d.space_number(tag / 1000 + 1)) {
+                self.apply_theme(space, tag % 1000);
+            }
+        }
+
+        /// macOS turned light or dark: Auto themes follow.
+        #[unsafe(method(appearanceChanged:))]
+        fn appearance_changed(&self, _sender: Option<&AnyObject>) {
+            if self.ivars().sidebar_list.borrow().is_some() {
+                self.reload_sidebar();
+            }
+        }
     }
 );
 
@@ -228,7 +437,7 @@ impl AppDelegate {
             save_file(&settings_path, &settings);
         }
         *self.ivars().settings.borrow_mut() = settings;
-        let (prefs, _) = load_file(&data_folder().join("windows.json"), WindowPrefs::default);
+        let (mut prefs, _) = load_file(&data_folder().join("windows.json"), WindowPrefs::default);
         let (archive, _) = load_file(&data_folder().join("archive.json"), Vec::new);
 
         // One window for now: the first one saved, in the space it showed.
@@ -236,43 +445,34 @@ impl AppDelegate {
         let space = window
             .focused_space_id
             .filter(|s| doc.space(*s).is_some())
-            .or_else(|| doc.space_order.first().copied())
-            .or_else(|| doc.spaces.first().map(|s| s.id));
+            .or_else(|| doc.ordered_spaces().first().map(|s| s.id));
         let remembered = space
             .and_then(|s| window.selected_tab_per_space.get(&s).copied())
             .filter(|t| doc.item(*t).is_some_and(|i| i.is_tab()));
+        if !prefs.windows.iter().any(|w| w.id == window.id) {
+            prefs.windows.insert(0, window.clone());
+        }
+        let frame = window.frame.as_deref().and_then(FrameRect::parse);
+        let sidebar_width = prefs.sidebar_width.clamp(SIDEBAR_WIDTHS.0, SIDEBAR_WIDTHS.1);
         *self.ivars().sidebar_path.borrow_mut() = path;
         *self.ivars().doc.borrow_mut() = Some(doc);
         *self.ivars().archive.borrow_mut() = archive;
+        *self.ivars().prefs.borrow_mut() = prefs;
         self.ivars().window_id.set(Some(window.id));
         self.ivars().space.set(space);
-        let frame = window.frame.as_deref().and_then(FrameRect::parse);
-        let sidebar_width = prefs.sidebar_width.clamp(SIDEBAR_WIDTHS.0, SIDEBAR_WIDTHS.1);
-        if !prefs.windows.iter().any(|w| w.id == window.id) {
-            let mut prefs = prefs.clone();
-            prefs.windows.insert(0, window.clone());
-            *self.ivars().prefs.borrow_mut() = prefs;
-        } else {
-            *self.ivars().prefs.borrow_mut() = prefs;
-        }
-        // The remembered tab counts as selected, so the pass at launch keeps it.
+        // The tabs windows show count as selected, so the pass at launch keeps them.
         let archived = self.auto_archive();
         if archived > 0 {
-            eprintln!("ebrowser: {}", ebrowser_core::archive::AutoArchiveNotice::text(archived));
+            eprintln!("ebrowser: {}", AutoArchiveNotice::text(archived));
         }
 
         self.build_menu();
         self.build_window(frame, sidebar_width);
-        let first = remembered.filter(|t| self.with_doc(|d| d.item(*t).is_some())).or_else(|| self.today_tabs().first().copied());
-        match first {
+        match remembered.filter(|t| self.with_doc(|d| d.item(*t).is_some())) {
             Some(id) => self.select(id),
-            None => {
-                self.reload_sidebar();
-                self.focus_address();
-            }
+            None => self.show_no_tab(),
         }
-        let app = NSApplication::sharedApplication(self.mtm());
-        app.activate();
+        NSApplication::sharedApplication(self.mtm()).activate();
     }
 
     fn save(&self) {
@@ -293,8 +493,7 @@ impl AppDelegate {
         let mut prefs = self.ivars().prefs.borrow_mut();
         if let (Some(frame), Some(window)) = (frame, id.and_then(|id| prefs.window_mut(id))) {
             window.frame = Some(
-                FrameRect { x: frame.origin.x, y: frame.origin.y, width: frame.size.width, height: frame.size.height }
-                    .to_ns_string(),
+                FrameRect { x: frame.origin.x, y: frame.origin.y, width: frame.size.width, height: frame.size.height }.to_ns_string(),
             );
         }
         save_file(&data_folder().join("windows.json"), &prefs.without_incognito());
@@ -313,18 +512,19 @@ impl AppDelegate {
             .chain(self.ivars().selected.get())
             .collect();
         let settings = self.ivars().settings.borrow().clone();
-        let count = {
+        let (count, gone) = {
             let mut archive = self.ivars().archive.borrow_mut();
-            let before = archive.len();
             let mut doc = self.ivars().doc.borrow_mut();
             let Some(doc) = doc.as_mut() else { return 0 };
-            let items_before = doc.items.len();
+            let before: BTreeSet<Id> = doc.items.iter().map(|i| i.id).collect();
             let count = doc.run_auto_archive(&mut archive, &settings, &selected, Timestamp::now());
-            if doc.items.len() == items_before && archive.len() == before {
-                return 0;
-            }
-            count
+            let after: BTreeSet<Id> = doc.items.iter().map(|i| i.id).collect();
+            (count, before.difference(&after).copied().collect::<Vec<_>>())
         };
+        if gone.is_empty() {
+            return 0;
+        }
+        self.forget_pages(&gone);
         self.save();
         self.save_archive();
         count
@@ -341,12 +541,8 @@ impl AppDelegate {
         if let Some(id) = restored {
             self.save();
             self.save_archive();
-            // Back in another space than this one: the sidebar shows only this space for now.
-            if self.today_tabs().contains(&id) {
-                self.select(id);
-            } else {
-                self.reload_sidebar();
-            }
+            // Back in its own space, which comes forward with it.
+            self.select(id);
         }
     }
 
@@ -360,9 +556,34 @@ impl AppDelegate {
         self.with_doc(|d| d.space(space).map(|s| s.today_container_id))
     }
 
-    fn today_tabs(&self) -> Vec<Id> {
-        let Some(today) = self.today_container() else { return Vec::new() };
-        self.with_doc(|d| d.children(today).iter().filter(|i| i.is_tab()).map(|i| i.id).collect())
+    fn row_target(&self, tag: isize) -> Option<RowTarget> {
+        usize::try_from(tag).ok().and_then(|i| self.ivars().row_targets.borrow().get(i).copied())
+    }
+
+    fn row_item(&self, tag: isize) -> Option<Id> {
+        match self.row_target(tag)? {
+            RowTarget::Item(id) => Some(id),
+            RowTarget::NewTab => None,
+        }
+    }
+
+    /// A click on a row: a folder opens or closes, a tab or split is shown.
+    fn open_row(&self, id: Id) {
+        let folder = self.with_doc(|d| d.item(id).filter(|i| i.is_folder()).cloned());
+        if let Some(folder) = folder {
+            let mut prefs = self.ivars().prefs.borrow_mut();
+            let open = prefs.is_expanded(&folder);
+            prefs.set_expanded(&folder, !open);
+            drop(prefs);
+            self.reload_sidebar();
+        } else if let Some(tab) = self.with_doc(|d| d.tab_for_row(id)) {
+            self.select(tab);
+        }
+    }
+
+    fn new_tab_and_focus(&self) {
+        self.open_tab(NEW_TAB_URL);
+        self.focus_address();
     }
 
     fn open_tab(&self, url: &str) {
@@ -387,31 +608,70 @@ impl AppDelegate {
         self.reload_sidebar();
     }
 
-    fn close(&self, id: Id) {
-        let Some(today) = self.today_container() else { return };
-        let next = self.with_doc(|d| d.close_successor(today, id));
-        // ⌘W on a Today tab sends it to the Archive, where ⇧⌘T finds it.
-        {
-            let mut archive = self.ivars().archive.borrow_mut();
-            self.with_doc(|d| d.archive_tab(&mut archive, id, ArchiveReason::Manual, Timestamp::now()));
+    fn toggle_pinned(&self, id: Id) {
+        if self.with_doc(|d| d.toggle_pinned(id)) {
+            self.save();
+            self.reload_sidebar();
         }
-        self.save_archive();
-        if let Some(page) = self.ivars().pages.borrow_mut().remove(&id) {
-            page.removeFromSuperview();
+    }
+
+    fn add_to_favorites(&self, id: Id) {
+        if self.with_doc(|d| d.add_to_favorites(id)) {
+            self.save();
+            self.reload_sidebar();
         }
-        self.ivars().selected.set(None);
-        self.save();
-        match next {
-            Some(next) => self.select(next),
-            None => {
+    }
+
+    fn rename_folder(&self, id: Id) {
+        let current = self.with_doc(|d| d.item(id).map(|i| i.display_title())).unwrap_or_default();
+        let message = format!("Rename “{current}”");
+        if let Some(answer) = ui::ask(self.mtm(), &message, "", "Rename", &[("Name", &current)]) {
+            if !answer[0].is_empty() && answer[0] != current {
+                self.with_doc(|d| d.rename_item(id, &answer[0]));
+                self.save();
                 self.reload_sidebar();
-                self.show_address("");
-                self.focus_address();
             }
         }
     }
 
+    /// Pages that left the sidebar stop.
+    fn forget_pages(&self, ids: &[Id]) {
+        let mut pages = self.ivars().pages.borrow_mut();
+        for id in ids {
+            if let Some(page) = pages.remove(id) {
+                page.removeFromSuperview();
+            }
+        }
+    }
+
+    /// ⌘W. A Today tab goes to the Archive and the tab below it (else above) is shown. A pinned
+    /// tab or favorite stays in the sidebar: its page is unloaded, as in Arc.
+    fn close(&self, id: Id) {
+        let (parent, pinned) = self.with_doc(|d| (d.item(id).and_then(|i| i.parent_id), d.is_pinned(id)));
+        let next = if pinned {
+            self.today_container().and_then(|t| self.with_doc(|d| d.children(t).iter().find_map(|i| d.tab_for_row(i.id))))
+        } else {
+            let next = parent.and_then(|p| self.with_doc(|d| d.close_successor(p, id).and_then(|n| d.tab_for_row(n))));
+            let mut archive = self.ivars().archive.borrow_mut();
+            self.with_doc(|d| d.archive_tab(&mut archive, id, ArchiveReason::Manual, Timestamp::now()));
+            drop(archive);
+            self.save_archive();
+            next
+        };
+        self.forget_pages(&[id]);
+        self.ivars().selected.set(None);
+        self.save();
+        match next {
+            Some(next) => self.select(next),
+            None => self.show_no_tab(),
+        }
+    }
+
+    /// Shows tab `id`, bringing its space forward.
     fn select(&self, id: Id) {
+        if let Some(space) = self.with_doc(|d| d.space_of_item(id)) {
+            self.ivars().space.set(Some(space));
+        }
         self.ivars().selected.set(Some(id));
         if let (Some(space), Some(window)) = (self.ivars().space.get(), self.ivars().window_id.get()) {
             if let Some(w) = self.ivars().prefs.borrow_mut().window_mut(window) {
@@ -432,9 +692,122 @@ impl AppDelegate {
             page.setFrame(area.bounds());
             area.addSubview(&page);
         }
-        let url = self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone()));
-        let url = url.unwrap_or_default();
+        let url = self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone())).unwrap_or_default();
         self.show_address(if url == NEW_TAB_URL { "" } else { &url });
+        self.reload_sidebar();
+    }
+
+    /// No tab shown in this space: an empty page and the address field ready.
+    fn show_no_tab(&self) {
+        self.ivars().selected.set(None);
+        if let Some(area) = self.ivars().page_area.borrow().as_ref() {
+            for sub in area.subviews().iter() {
+                sub.removeFromSuperview();
+            }
+        }
+        self.show_address("");
+        self.reload_sidebar();
+        self.focus_address();
+    }
+
+    /// Switches the window to `space`, showing the tab it showed there last.
+    fn focus_space(&self, space: Id) {
+        if self.ivars().space.get() == Some(space) {
+            return;
+        }
+        self.ivars().space.set(Some(space));
+        let remembered = {
+            let mut prefs = self.ivars().prefs.borrow_mut();
+            let window = self.ivars().window_id.get().and_then(|w| prefs.window_mut(w));
+            window.and_then(|w| {
+                w.focused_space_id = Some(space);
+                w.selected_tab_per_space.get(&space).copied()
+            })
+        };
+        match remembered.filter(|t| self.with_doc(|d| d.item(*t).is_some_and(|i| i.is_tab()))) {
+            Some(tab) => self.select(tab),
+            None => self.show_no_tab(),
+        }
+        self.save_windows();
+    }
+
+    fn focus_space_offset(&self, offset: isize) {
+        let Some(current) = self.ivars().space.get() else { return };
+        if let Some(next) = self.with_doc(|d| d.space_at_offset(current, offset)) {
+            self.focus_space(next);
+        }
+    }
+
+    fn rename_space_dialog(&self, space: Id) {
+        let Some(current) = self.with_doc(|d| d.space(space).map(|s| s.title.clone())) else { return };
+        let message = format!("Rename “{current}”");
+        let Some(answer) = ui::ask(self.mtm(), &message, "", "Rename", &[("Name", &current)]) else { return };
+        if let Some(name) = renamed_title(&answer[0], &current) {
+            self.with_doc(|d| {
+                if let Some(s) = d.space_mut(space) {
+                    s.title = name;
+                }
+            });
+            self.save();
+            self.reload_sidebar();
+        }
+    }
+
+    fn delete_space_dialog(&self, space: Id) {
+        let Some(title) = self.with_doc(|d| (d.space_order.len() > 1).then(|| d.space(space).map(|s| s.title.clone())).flatten()) else {
+            return;
+        };
+        let message = format!("Delete “{title}”?");
+        if ui::ask(self.mtm(), &message, "Its tabs go to the Archive.", "Delete", &[]).is_none() {
+            return;
+        }
+        let gone: Vec<Id> = self.with_doc(|d| {
+            let s = d.space(space).cloned();
+            s.map(|s| {
+                [s.favorites_container_id, s.pinned_container_id, s.today_container_id]
+                    .iter()
+                    .flat_map(|c| d.tabs_under(*c))
+                    .map(|t| t.id)
+                    .collect()
+            })
+            .unwrap_or_default()
+        });
+        let deleted = {
+            let mut archive = self.ivars().archive.borrow_mut();
+            self.with_doc(|d| d.delete_space(space, &mut archive, Timestamp::now()))
+        };
+        if !deleted {
+            return;
+        }
+        self.forget_pages(&gone);
+        let fallback = self.with_doc(|d| d.ordered_spaces().first().map(|s| s.id));
+        self.ivars().prefs.borrow_mut().forget_space(space, fallback);
+        self.save();
+        self.save_archive();
+        if self.ivars().space.get() == Some(space) {
+            self.ivars().space.set(None);
+            if let Some(f) = fallback {
+                self.focus_space(f);
+            }
+        } else {
+            self.reload_sidebar();
+        }
+    }
+
+    /// Preset `index` of Cra's list, or 999 for the first space's Auto pair.
+    fn apply_theme(&self, space: Id, index: usize) {
+        let theme = if index == 999 {
+            Some(SpaceTheme::first_space())
+        } else {
+            SpaceTheme::presets().get(index).map(|(_, t)| t.clone())
+        };
+        let Some(theme) = theme else { return };
+        self.with_doc(|d| {
+            if let Some(s) = d.space_mut(space) {
+                s.theme = theme;
+            }
+        });
+        self.save();
         self.reload_sidebar();
     }
 
@@ -472,14 +845,13 @@ impl AppDelegate {
         let url = unsafe { web_view.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string());
         let title = unsafe { web_view.title() }.map(|s| s.to_string());
         self.with_doc(|d| {
+            let pinned = d.is_pinned(id);
             if let Some(item) = d.item_mut(id) {
-                if let Some(url) = &url {
-                    if let Some(tab) = item.tab_mut() {
-                        tab.url = url.clone();
-                    }
+                if let (Some(url), Some(tab)) = (&url, item.tab_mut()) {
+                    tab.url = url.clone();
                 }
                 if let Some(title) = title.as_ref().filter(|t| !t.is_empty()) {
-                    item.note_page_title(title, false, false);
+                    item.note_page_title(title, false, pinned);
                 }
             }
         });
@@ -501,11 +873,10 @@ impl AppDelegate {
             | NSWindowStyleMask::Miniaturizable
             | NSWindowStyleMask::Resizable
             | NSWindowStyleMask::FullSizeContentView;
-        let frame = NSRect::new(NSPoint::new(120.0, 120.0), NSSize::new(1280.0, 820.0));
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
-                frame,
+                rect(120.0, 120.0, 1280.0, 820.0),
                 style,
                 NSBackingStoreType::Buffered,
                 false,
@@ -515,98 +886,93 @@ impl AppDelegate {
         window.setTitle(&NSString::from_str("ebrowser"));
         window.setTitlebarAppearsTransparent(true);
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-        window.setMinSize(NSSize::new(640.0, 400.0));
+        window.setMinSize(objc2_foundation::NSSize::new(640.0, 400.0));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         if let Some(f) = saved_frame {
-            window.setFrame_display(NSRect::new(NSPoint::new(f.x, f.y), NSSize::new(f.width, f.height)), false);
+            window.setFrame_display(rect(f.x, f.y, f.width, f.height), false);
         }
 
         let content = window.contentView().expect("a window has a content view");
         let bounds = content.bounds();
-        let height = bounds.size.height;
+        let (w, h) = (bounds.size.width, bounds.size.height);
+        let fill = NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
 
-        // The sidebar: the window's own material, as Arc's sits on the space's colour.
-        let sidebar = NSVisualEffectView::initWithFrame(
-            NSVisualEffectView::alloc(mtm),
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(sw, height)),
-        );
-        sidebar.setMaterial(NSVisualEffectMaterial::Sidebar);
-        sidebar.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        sidebar.setState(NSVisualEffectState::FollowsWindowActiveState);
+        // Under everything: the window's material, which see-through themes let show.
+        let material = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), bounds);
+        material.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
+        material.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        material.setState(NSVisualEffectState::FollowsWindowActiveState);
+        material.setAutoresizingMask(fill);
+        content.addSubview(&material);
+
+        // The space's colour over the whole window, as in Arc.
+        let gradient = GradientView::new(mtm, bounds);
+        gradient.setAutoresizingMask(fill);
+        content.addSubview(&gradient);
+
+        // The sidebar, laid out from the top.
+        let sidebar = FlippedView::new(mtm, rect(0.0, 0.0, sw, h));
         sidebar.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
         content.addSubview(&sidebar);
 
+        let address_box = ui::fill_box(mtm, rect(8.0, TITLEBAR_INSET, sw - 16.0, 34.0), None, 10.0);
+        sidebar.addSubview(&address_box);
         let address = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
-        address.setFrame(NSRect::new(
-            NSPoint::new(10.0, height - TITLEBAR_INSET - 28.0),
-            NSSize::new(sw - 20.0, 26.0),
-        ));
-        address.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        address.setFrame(rect(18.0, TITLEBAR_INSET + 8.0, sw - 36.0, 18.0));
+        address.setBezeled(false);
+        address.setDrawsBackground(false);
+        address.setFocusRingType(NSFocusRingType::None);
+        address.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
         address.setPlaceholderString(Some(&NSString::from_str("Search or Enter URL…")));
-        address.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         unsafe {
             address.setTarget(Some(self));
             address.setAction(Some(sel!(addressEntered:)));
         }
         sidebar.addSubview(&address);
 
-        let new_tab = row_button(mtm, "+  New Tab", self, sel!(newTab:));
-        new_tab.setFrame(NSRect::new(
-            NSPoint::new(8.0, height - TITLEBAR_INSET - 64.0),
-            NSSize::new(sw - 16.0, 28.0),
-        ));
-        new_tab.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
-        sidebar.addSubview(&new_tab);
+        let list_top = TITLEBAR_INSET + 44.0;
+        let scroll = NSScrollView::initWithFrame(
+            NSScrollView::alloc(mtm),
+            rect(8.0, list_top, sw - 16.0, h - list_top - DOCK_HEIGHT - 12.0),
+        );
+        scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        scroll.setDrawsBackground(false);
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        let list = FlippedView::new(mtm, rect(0.0, 0.0, sw - 16.0, 10.0));
+        scroll.setDocumentView(Some(&list));
+        sidebar.addSubview(&scroll);
 
-        let list = NSStackView::new(mtm);
-        list.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-        list.setAlignment(NSLayoutAttribute::Leading);
-        list.setSpacing(2.0);
-        list.setFrame(NSRect::new(
-            NSPoint::new(8.0, 8.0),
-            NSSize::new(sw - 16.0, height - TITLEBAR_INSET - 72.0),
-        ));
-        list.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
-        sidebar.addSubview(&list);
+        let dock = FlippedView::new(mtm, rect(8.0, h - DOCK_HEIGHT - 6.0, sw - 16.0, DOCK_HEIGHT));
+        // Flipped: a flexible top margin keeps it at the bottom.
+        dock.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        sidebar.addSubview(&dock);
 
+        // The page, inset so the space's colour frames it, with Arc's rounded corners.
         let page_area = NSView::initWithFrame(
             NSView::alloc(mtm),
-            NSRect::new(NSPoint::new(sw, 0.0), NSSize::new(bounds.size.width - sw, height)),
+            rect(sw, PAGE_INSET, (w - sw - PAGE_INSET).max(0.0), (h - 2.0 * PAGE_INSET).max(0.0)),
         );
-        page_area.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        page_area.setAutoresizingMask(fill);
+        page_area.setWantsLayer(true);
+        if let Some(layer) = page_area.layer() {
+            layer.setCornerRadius(10.0);
+            layer.setMasksToBounds(true);
+        }
         content.addSubview(&page_area);
 
         window.makeKeyAndOrderFront(None);
 
         *self.ivars().window.borrow_mut() = Some(window);
+        *self.ivars().material.borrow_mut() = Some(material);
+        *self.ivars().gradient.borrow_mut() = Some(gradient);
+        *self.ivars().sidebar.borrow_mut() = Some(sidebar);
+        *self.ivars().sidebar_scroll.borrow_mut() = Some(scroll);
+        *self.ivars().sidebar_list.borrow_mut() = Some(list);
+        *self.ivars().dock.borrow_mut() = Some(dock);
         *self.ivars().page_area.borrow_mut() = Some(page_area);
+        *self.ivars().address_box.borrow_mut() = Some(address_box);
         *self.ivars().address.borrow_mut() = Some(address);
-        *self.ivars().tab_list.borrow_mut() = Some(list);
-    }
-
-    /// Rebuilds the sidebar's rows from the model: the space's Today tabs, the selected one marked.
-    fn reload_sidebar(&self) {
-        let mtm = self.mtm();
-        let Some(list) = self.ivars().tab_list.borrow().clone() else { return };
-        for view in list.arrangedSubviews().iter() {
-            list.removeView(&view);
-        }
-        let selected = self.ivars().selected.get();
-        let rows: Vec<(Id, String)> = {
-            let Some(today) = self.today_container() else { return };
-            self.with_doc(|d| d.children(today).iter().filter(|i| i.is_tab()).map(|i| (i.id, i.display_title())).collect())
-        };
-        let mut ids = Vec::with_capacity(rows.len());
-        for (tag, (id, title)) in rows.into_iter().enumerate() {
-            let button = row_button(mtm, &title, self, sel!(rowClicked:));
-            button.setTag(tag as isize);
-            if Some(id) == selected {
-                button.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
-            }
-            list.addView_inGravity(&button, NSStackViewGravity::Top);
-            ids.push(id);
-        }
-        *self.ivars().row_ids.borrow_mut() = ids;
     }
 
     fn show_address(&self, text: &str) {
@@ -626,39 +992,58 @@ impl AppDelegate {
     fn build_menu(&self) {
         let mtm = self.mtm();
         let bar = NSMenu::new(mtm);
+        let cmd = NSEventModifierFlags::Command;
+        let shift_cmd = cmd | NSEventModifierFlags::Shift;
 
         let app_menu = submenu(mtm, &bar, "ebrowser");
-        add_item(mtm, &app_menu, "Quit ebrowser", Some(sel!(terminate:)), "q", NSEventModifierFlags::Command);
+        add_item(mtm, &app_menu, "Quit ebrowser", Some(sel!(terminate:)), "q", cmd);
 
         let file = submenu(mtm, &bar, "File");
-        add_item(mtm, &file, "New Tab", Some(sel!(newTab:)), "t", NSEventModifierFlags::Command);
-        add_item(mtm, &file, "Open Location", Some(sel!(focusAddress:)), "l", NSEventModifierFlags::Command);
-        add_item(mtm, &file, "Close Tab", Some(sel!(closeTab:)), "w", NSEventModifierFlags::Command);
-        add_item(
-            mtm,
-            &file,
-            "Reopen Closed Tab",
-            Some(sel!(reopenClosedTab:)),
-            "t",
-            NSEventModifierFlags::Command | NSEventModifierFlags::Shift,
-        );
+        add_item(mtm, &file, "New Tab", Some(sel!(newTab:)), "t", cmd);
+        add_item(mtm, &file, "New Space…", Some(sel!(newSpace:)), "", NSEventModifierFlags::empty());
+        add_item(mtm, &file, "New Folder", Some(sel!(newFolder:)), "", NSEventModifierFlags::empty());
+        add_item(mtm, &file, "Open Location", Some(sel!(focusAddress:)), "l", cmd);
+        add_item(mtm, &file, "Close Tab", Some(sel!(closeTab:)), "w", cmd);
+        add_item(mtm, &file, "Reopen Closed Tab", Some(sel!(reopenClosedTab:)), "t", shift_cmd);
 
         // Without an Edit menu, ⌘C, ⌘V and the rest don't reach text fields.
         let edit = submenu(mtm, &bar, "Edit");
-        add_item(mtm, &edit, "Undo", Some(sel!(undo:)), "z", NSEventModifierFlags::Command);
-        add_item(mtm, &edit, "Redo", Some(sel!(redo:)), "z", NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
-        add_item(mtm, &edit, "Cut", Some(sel!(cut:)), "x", NSEventModifierFlags::Command);
-        add_item(mtm, &edit, "Copy", Some(sel!(copy:)), "c", NSEventModifierFlags::Command);
-        add_item(mtm, &edit, "Paste", Some(sel!(paste:)), "v", NSEventModifierFlags::Command);
-        add_item(mtm, &edit, "Select All", Some(sel!(selectAll:)), "a", NSEventModifierFlags::Command);
+        add_item(mtm, &edit, "Undo", Some(sel!(undo:)), "z", cmd);
+        add_item(mtm, &edit, "Redo", Some(sel!(redo:)), "z", shift_cmd);
+        add_item(mtm, &edit, "Cut", Some(sel!(cut:)), "x", cmd);
+        add_item(mtm, &edit, "Copy", Some(sel!(copy:)), "c", cmd);
+        add_item(mtm, &edit, "Paste", Some(sel!(paste:)), "v", cmd);
+        add_item(mtm, &edit, "Select All", Some(sel!(selectAll:)), "a", cmd);
 
         let view = submenu(mtm, &bar, "View");
-        add_item(mtm, &view, "Reload Page", Some(sel!(reloadPage:)), "r", NSEventModifierFlags::Command);
-        add_item(mtm, &view, "Back", Some(sel!(goBack:)), "[", NSEventModifierFlags::Command);
-        add_item(mtm, &view, "Forward", Some(sel!(goForward:)), "]", NSEventModifierFlags::Command);
+        add_item(mtm, &view, "Reload Page", Some(sel!(reloadPage:)), "r", cmd);
+        add_item(mtm, &view, "Back", Some(sel!(goBack:)), "[", cmd);
+        add_item(mtm, &view, "Forward", Some(sel!(goForward:)), "]", cmd);
 
-        let app = NSApplication::sharedApplication(mtm);
-        app.setMainMenu(Some(&bar));
+        let tabs = submenu(mtm, &bar, "Tabs");
+        add_item(mtm, &tabs, "Pin/Unpin Tab", Some(sel!(togglePin:)), "d", cmd);
+        add_item(mtm, &tabs, "Add to Favorites", Some(sel!(addFavorite:)), "", NSEventModifierFlags::empty());
+
+        // Cra's keys: ⌘⌥→ and ⌘⌥← step through spaces, ⌃1–⌃9 go to one.
+        let spaces = submenu(mtm, &bar, "Spaces");
+        let cmd_opt = cmd | NSEventModifierFlags::Option;
+        add_item(mtm, &spaces, "Next Space", Some(sel!(nextSpace:)), &ui::arrow(true), cmd_opt);
+        add_item(mtm, &spaces, "Previous Space", Some(sel!(previousSpace:)), &ui::arrow(false), cmd_opt);
+        spaces.addItem(&NSMenuItem::separatorItem(mtm));
+        for n in 1..=9 {
+            let item = add_item(mtm, &spaces, &format!("Go to Space {n}"), Some(sel!(goToSpace:)), &n.to_string(), NSEventModifierFlags::Control);
+            item.setTag(n);
+        }
+        spaces.addItem(&NSMenuItem::separatorItem(mtm));
+        add_item(mtm, &spaces, "Rename Space…", Some(sel!(renameSpace:)), "", NSEventModifierFlags::empty());
+        let themes = submenu(mtm, &spaces, "Theme");
+        for (i, (name, _)) in SpaceTheme::presets().iter().enumerate() {
+            add_item(mtm, &themes, name, Some(sel!(setTheme:)), "", NSEventModifierFlags::empty()).setTag(i as isize);
+        }
+        add_item(mtm, &themes, "Auto (follows macOS)", Some(sel!(setTheme:)), "", NSEventModifierFlags::empty()).setTag(999);
+        add_item(mtm, &spaces, "Delete Space…", Some(sel!(deleteSpace:)), "", NSEventModifierFlags::empty());
+
+        NSApplication::sharedApplication(mtm).setMainMenu(Some(&bar));
     }
 }
 
@@ -693,38 +1078,6 @@ fn load(page: &WKWebView, url: &str) {
     };
     let request = NSURLRequest::requestWithURL(&nsurl);
     unsafe { page.loadRequest(&request) };
-}
-
-fn row_button(mtm: MainThreadMarker, title: &str, target: &AppDelegate, action: Sel) -> Retained<NSButton> {
-    let button = unsafe {
-        NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(target), Some(action), mtm)
-    };
-    button.setBordered(false);
-    button.setAlignment(objc2_app_kit::NSTextAlignment::Left);
-    button.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-    button
-}
-
-fn submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &str) -> Retained<NSMenu> {
-    let title = NSString::from_str(title);
-    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &title);
-    let item = NSMenuItem::new(mtm);
-    item.setSubmenu(Some(&menu));
-    bar.addItem(&item);
-    menu
-}
-
-fn add_item(mtm: MainThreadMarker, menu: &NSMenu, title: &str, action: Option<Sel>, key: &str, mods: NSEventModifierFlags) {
-    let item = unsafe {
-        NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mtm),
-            &NSString::from_str(title),
-            action,
-            &NSString::from_str(key),
-        )
-    };
-    item.setKeyEquivalentModifierMask(mods);
-    menu.addItem(&item);
 }
 
 fn main() {

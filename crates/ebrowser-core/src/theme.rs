@@ -87,9 +87,18 @@ impl SpaceTheme {
         }
     }
 
-    /// The theme a fresh install's first space gets.
+    /// The theme a fresh install's first space gets: Auto, Sky (pale blue to near-white) while
+    /// macOS is light, Graphite (cool near-black greys) while it is dark.
     pub fn first_space() -> SpaceTheme {
-        SpaceTheme::new(&["#1C242B", "#3A3660"], 0.8, 0.15, "auto")
+        SpaceTheme::auto(
+            &SpaceTheme::new(&["#DCEBFF", "#F2F7FF"], 0.55, 0.1, "light"),
+            &SpaceTheme::new(&["#1E1F24", "#2C2E36"], 0.9, 0.14, "dark"),
+        )
+    }
+
+    /// Incognito windows: near-black with a cool violet cast, so they never pass for a space.
+    pub fn incognito() -> SpaceTheme {
+        SpaceTheme::new(&["#141318", "#2B2638"], 0.9, 0.14, "dark")
     }
 
     pub fn texture(&self) -> ThemeOverlay {

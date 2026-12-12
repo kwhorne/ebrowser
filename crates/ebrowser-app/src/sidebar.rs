@@ -1,0 +1,296 @@
+//! The sidebar's contents, rebuilt from the model: Favorites as tiles, the space's name, Pinned
+//! with its folders, New Tab, Today, and the space dock at the bottom. The window's colours come
+//! from the focused space's palette.
+
+use ebrowser_core::Id;
+use ebrowser_core::palette::SidebarPalette;
+use ebrowser_core::spaces::{RowKind, SidebarRow};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{DefinedClass, sel};
+use objc2_app_kit::{NSAppearanceCustomization, NSFont, NSFontWeightSemibold, NSMenu, NSMenuItem};
+use objc2_foundation::NSString;
+
+use crate::AppDelegate;
+use crate::ui::{self, FlippedView, fill_box, rect, row_button};
+
+pub const ROW_HEIGHT: f64 = 32.0;
+const TILE_HEIGHT: f64 = 44.0;
+const TILE_GAP: f64 = 8.0;
+const MAX_TILE_COLUMNS: usize = 4;
+const INDENT: f64 = 16.0;
+pub const DOCK_HEIGHT: f64 = 36.0;
+
+/// What a sidebar row or tile stands for, by its tag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RowTarget {
+    Item(Id),
+    NewTab,
+}
+
+impl AppDelegate {
+    /// The focused space's palette, as macOS shows now.
+    pub(crate) fn palette(&self) -> SidebarPalette {
+        let dark = ui::system_dark(self.mtm());
+        let space = self.ivars().space.get();
+        let theme = space.and_then(|s| self.with_doc(|d| d.space(s).map(|s| s.theme.clone())));
+        theme.unwrap_or_else(ebrowser_core::SpaceTheme::first_space).palette(dark)
+    }
+
+    /// Recolours the window and rebuilds the sidebar's rows and dock from the model.
+    pub(crate) fn reload_sidebar(&self) {
+        let p = self.palette();
+        self.apply_palette(&p);
+        let Some(list) = self.ivars().sidebar_list.borrow().clone() else { return };
+        for view in list.subviews().iter() {
+            view.removeFromSuperview();
+        }
+        let mtm = self.mtm();
+        let width = list.frame().size.width;
+        let mut targets: Vec<RowTarget> = Vec::new();
+        let selected = self.ivars().selected.get();
+        let Some(space_id) = self.ivars().space.get() else { return };
+        let Some(space) = self.with_doc(|d| d.space(space_id).cloned()) else { return };
+        let prefs = self.ivars().prefs.borrow().clone();
+        let mut y = 0.0;
+
+        // Favorites: tiles, up to four a row.
+        let favorites: Vec<(Id, String, Option<String>)> = self.with_doc(|d| {
+            d.children(space.favorites_container_id)
+                .iter()
+                .filter(|i| i.is_tab() || i.is_split())
+                .map(|i| (i.id, i.display_title(), d.tab_for_row(i.id).and_then(|t| d.item(t)).and_then(|t| t.tab()).map(|t| t.url.clone())))
+                .collect()
+        });
+        if !favorites.is_empty() {
+            let columns = favorites.len().min(MAX_TILE_COLUMNS);
+            let tile_w = (width - TILE_GAP * (columns - 1) as f64) / columns as f64;
+            for (i, (id, title, url)) in favorites.iter().enumerate() {
+                let (col, row) = (i % columns, i / columns);
+                let frame = rect(col as f64 * (tile_w + TILE_GAP), y + row as f64 * (TILE_HEIGHT + TILE_GAP), tile_w, TILE_HEIGHT);
+                let is_selected = self.with_doc(|d| d.tab_for_row(*id)) == selected && selected.is_some();
+                let fill = if is_selected { p.selected_fill } else { p.pill_fill };
+                let tile = fill_box(mtm, frame, Some(fill), 10.0);
+                list.addSubview(&tile);
+                let font = NSFont::systemFontOfSize_weight(15.0, unsafe { NSFontWeightSemibold });
+                let mark = tile_mark(title, url.as_deref());
+                let button = row_button(mtm, &mark, None, p.text_primary, &font, self.as_any(), sel!(rowClicked:));
+                button.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+                button.setFrame(frame);
+                button.setToolTip(Some(&NSString::from_str(title)));
+                button.setTag(targets.len() as isize);
+                unsafe { button.setMenu(Some(&self.row_menu(targets.len(), *id))) };
+                list.addSubview(&button);
+                targets.push(RowTarget::Item(*id));
+            }
+            let rows = favorites.len().div_ceil(columns);
+            y += rows as f64 * (TILE_HEIGHT + TILE_GAP) + 4.0;
+        }
+
+        // The space's name; a click folds Pinned away.
+        let header = space_label(&space);
+        let font = NSFont::systemFontOfSize_weight(12.0, unsafe { NSFontWeightSemibold });
+        let button = row_button(mtm, &header, None, p.section_title, &font, self.as_any(), sel!(togglePinnedSection:));
+        button.setFrame(rect(4.0, y, width - 8.0, 24.0));
+        unsafe { button.setMenu(Some(&self.space_menu(space_id))) };
+        list.addSubview(&button);
+        y += 26.0;
+
+        if !prefs.is_pinned_collapsed(space_id) {
+            let rows = self.with_doc(|d| d.rows(space.pinned_container_id, &prefs));
+            for row in rows {
+                y = self.add_row(&list, &p, &row, y, width, selected, &mut targets);
+            }
+        }
+
+        // The line between Pinned and Today, then New Tab.
+        list.addSubview(&fill_box(mtm, rect(8.0, y + 6.0, width - 16.0, 1.0), Some(p.separator), 0.0));
+        y += 13.0;
+        let font = NSFont::systemFontOfSize(13.0);
+        let new_tab = row_button(mtm, "New Tab", Some("plus"), p.text_secondary, &font, self.as_any(), sel!(rowClicked:));
+        new_tab.setFrame(rect(8.0, y, width - 16.0, ROW_HEIGHT));
+        new_tab.setTag(targets.len() as isize);
+        targets.push(RowTarget::NewTab);
+        list.addSubview(&new_tab);
+        y += ROW_HEIGHT;
+
+        let rows = self.with_doc(|d| d.rows(space.today_container_id, &prefs));
+        for row in rows {
+            y = self.add_row(&list, &p, &row, y, width, selected, &mut targets);
+        }
+
+        let visible = self.ivars().sidebar_scroll.borrow().as_ref().map_or(0.0, |s| s.contentSize().height);
+        let mut frame = list.frame();
+        frame.size.height = (y + 8.0).max(visible);
+        list.setFrame(frame);
+        *self.ivars().row_targets.borrow_mut() = targets;
+        self.reload_dock(&p);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_row(
+        &self,
+        list: &FlippedView,
+        p: &SidebarPalette,
+        row: &SidebarRow,
+        y: f64,
+        width: f64,
+        selected: Option<Id>,
+        targets: &mut Vec<RowTarget>,
+    ) -> f64 {
+        let mtm = self.mtm();
+        let x = row.depth as f64 * INDENT;
+        let frame = rect(x, y, width - x, ROW_HEIGHT);
+        let (title, opened) = self.with_doc(|d| (d.item(row.id).map(|i| i.display_title()).unwrap_or_default(), d.tab_for_row(row.id)));
+        let is_selected = selected.is_some() && opened == selected;
+        if is_selected {
+            list.addSubview(&fill_box(mtm, frame, Some(p.selected_fill), 8.0));
+        }
+        let icon = match row.kind {
+            RowKind::Tab => "globe",
+            RowKind::Split => "rectangle.split.2x1",
+            RowKind::Folder { expanded: true } => "chevron.down",
+            RowKind::Folder { expanded: false } => "chevron.right",
+        };
+        let font = if is_selected { NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold }) } else { NSFont::systemFontOfSize(13.0) };
+        let button = row_button(mtm, &format!(" {title}"), Some(icon), p.text_primary, &font, self.as_any(), sel!(rowClicked:));
+        button.setFrame(rect(frame.origin.x + 8.0, y, frame.size.width - 16.0, ROW_HEIGHT));
+        button.setTag(targets.len() as isize);
+        unsafe { button.setMenu(Some(&self.row_menu(targets.len(), row.id))) };
+        list.addSubview(&button);
+        targets.push(RowTarget::Item(row.id));
+        y + ROW_HEIGHT
+    }
+
+    /// Right-click on a row or tile.
+    fn row_menu(&self, tag: usize, id: Id) -> Retained<NSMenu> {
+        let mtm = self.mtm();
+        let menu = NSMenu::new(mtm);
+        let (is_tab, is_folder, pinned, favorite) = self.with_doc(|d| {
+            let item = d.item(id);
+            let favorite = matches!(d.root_container(id), Some(ebrowser_core::ContainerKind::Favorites { .. }));
+            (
+                item.is_some_and(|i| i.is_tab() || i.is_split()),
+                item.is_some_and(|i| i.is_folder()),
+                d.is_pinned(id),
+                favorite,
+            )
+        });
+        let tag = tag as isize;
+        let target = self.as_any();
+        if is_tab {
+            if favorite {
+                ui::context_item(mtm, &menu, "Remove from Favorites", sel!(togglePinRow:), target, tag);
+            } else {
+                ui::context_item(mtm, &menu, if pinned { "Unpin Tab" } else { "Pin Tab" }, sel!(togglePinRow:), target, tag);
+                ui::context_item(mtm, &menu, "Add to Favorites", sel!(favoriteRow:), target, tag);
+            }
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            ui::context_item(mtm, &menu, if pinned { "Close Tab" } else { "Archive Tab" }, sel!(closeRow:), target, tag);
+        }
+        if is_folder {
+            ui::context_item(mtm, &menu, "Rename Folder…", sel!(renameRow:), target, tag);
+            ui::context_item(mtm, &menu, "Delete Folder", sel!(deleteRow:), target, tag);
+        }
+        menu
+    }
+
+    /// Right-click on the space's name or its dock button.
+    pub(crate) fn space_menu(&self, space: Id) -> Retained<NSMenu> {
+        let mtm = self.mtm();
+        let menu = NSMenu::new(mtm);
+        let index = self.with_doc(|d| d.ordered_spaces().iter().position(|s| s.id == space)).unwrap_or(0) as isize;
+        let target = self.as_any();
+        ui::context_item(mtm, &menu, "Rename Space…", sel!(renameSpaceAt:), target, index);
+        let themes = ui::submenu(mtm, &menu, "Theme");
+        for (i, (name, _)) in ebrowser_core::SpaceTheme::presets().iter().enumerate() {
+            ui::context_item(mtm, &themes, name, sel!(setSpaceTheme:), target, index * 1000 + i as isize);
+        }
+        ui::context_item(mtm, &themes, "Auto (follows macOS)", sel!(setSpaceTheme:), target, index * 1000 + 999);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        ui::context_item(mtm, &menu, "Delete Space…", sel!(deleteSpaceAt:), target, index);
+        menu
+    }
+
+    /// The dock: one button per space, the focused one marked, and + for a new space.
+    fn reload_dock(&self, p: &SidebarPalette) {
+        let mtm = self.mtm();
+        let Some(dock) = self.ivars().dock.borrow().clone() else { return };
+        for view in dock.subviews().iter() {
+            view.removeFromSuperview();
+        }
+        let spaces: Vec<(Id, String)> = self.with_doc(|d| d.ordered_spaces().iter().map(|s| (s.id, dock_mark(s))).collect());
+        let focused = self.ivars().space.get();
+        let size = 28.0;
+        let width = dock.frame().size.width;
+        let total = (spaces.len() + 1) as f64 * (size + 4.0);
+        let mut x = ((width - total) / 2.0).max(0.0);
+        for (i, (id, mark)) in spaces.iter().enumerate() {
+            let frame = rect(x, 4.0, size, size);
+            if Some(*id) == focused {
+                dock.addSubview(&fill_box(mtm, frame, Some(p.selected_fill), 8.0));
+            }
+            let font = NSFont::systemFontOfSize(if mark == "•" { 18.0 } else { 15.0 });
+            let colour = if Some(*id) == focused { p.text_primary } else { p.text_secondary };
+            let b = row_button(mtm, mark, None, colour, &font, self.as_any(), sel!(spaceClicked:));
+            b.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+            b.setFrame(frame);
+            b.setTag(i as isize);
+            let title = self.with_doc(|d| d.space(*id).map(|s| s.title.clone())).unwrap_or_default();
+            b.setToolTip(Some(&NSString::from_str(&title)));
+            unsafe { b.setMenu(Some(&self.space_menu(*id))) };
+            dock.addSubview(&b);
+            x += size + 4.0;
+        }
+        let font = NSFont::systemFontOfSize(13.0);
+        let add = row_button(mtm, "", Some("plus"), p.text_secondary, &font, self.as_any(), sel!(newSpace:));
+        add.setFrame(rect(x, 4.0, size, size));
+        add.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
+        add.setToolTip(Some(&NSString::from_str("New Space")));
+        dock.addSubview(&add);
+        *self.ivars().dock_spaces.borrow_mut() = spaces.into_iter().map(|(id, _)| id).collect();
+    }
+
+    /// The window takes the palette: gradient, material and the sidebar's light or dark controls.
+    fn apply_palette(&self, p: &SidebarPalette) {
+        if let Some(g) = self.ivars().gradient.borrow().as_ref() {
+            g.set_colors(p.samples());
+        }
+        // A see-through theme shows the material: light or dark as the theme says.
+        let material_dark = if p.see_through { !p.light_material } else { p.is_dark };
+        if let Some(m) = self.ivars().material.borrow().as_ref() {
+            m.setAppearance(ui::appearance(material_dark).as_deref());
+        }
+        if let Some(s) = self.ivars().sidebar.borrow().as_ref() {
+            s.setAppearance(ui::appearance(p.is_dark).as_deref());
+        }
+        if let Some(b) = self.ivars().address_box.borrow().as_ref() {
+            b.setFillColor(&ui::ns_color(p.pill_fill));
+        }
+        if let Some(f) = self.ivars().address.borrow().as_ref() {
+            f.setTextColor(Some(&ui::ns_color(p.text_primary)));
+        }
+    }
+
+    pub(crate) fn as_any(&self) -> &AnyObject {
+        let obj: &objc2::runtime::NSObject = self;
+        obj
+    }
+}
+
+/// What a favorite's tile shows until favicons are fetched: its title's or host's first letter.
+fn tile_mark(title: &str, url: Option<&str>) -> String {
+    let host = url.and_then(ebrowser_core::url::host).map(|h| h.trim_start_matches("www.").to_string());
+    let source = host.filter(|h| !h.is_empty()).unwrap_or_else(|| title.to_string());
+    source.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "•".into())
+}
+
+/// The space's name as the sidebar heads it, its emoji first.
+fn space_label(space: &ebrowser_core::sidebar::Space) -> String {
+    if space.emoji.is_empty() { space.title.clone() } else { format!("{}  {}", space.emoji, space.title) }
+}
+
+/// A space in the dock: its emoji, else a dot (Arc's dock marks spaces without an icon so).
+fn dock_mark(space: &ebrowser_core::sidebar::Space) -> String {
+    if space.emoji.is_empty() { "•".into() } else { space.emoji.clone() }
+}

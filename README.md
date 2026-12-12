@@ -49,6 +49,12 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
 - [ ] Choosing the tab shown after a close as Cra does (opener, tabs shown before), closed groups
 - [ ] Sidebar width from windows.json is used, but cannot be dragged yet
 - [ ] Arc's own toolbar preference for the toolbar migration (needs Arc import)
-- [ ] Spaces (switching, themes), pinned tabs, favorites, folders in the sidebar
+- [x] Spaces in the sidebar: dock at the bottom, ⌃1–⌃9 and ⌘⌥←/→, New/Rename/Delete Space, each
+      space remembers its tab; Cra's ten theme presets and Auto, drawn with Cra's palette and Oklab
+      gradient over the whole window
+- [x] Favorites (tiles), Pinned (⌘D, folded by clicking the space's name), folders (open/close,
+      New Folder, rename, delete), right-click menus on rows and spaces
+- [ ] Theme editor, space emoji/icon picker, favicons, drag and drop, sidebar resizing, hover fills,
+      grain texture, Peek of closed folders
 - [ ] Command bar, Library (archive and history view), auto-archive toast, split view, Peek, Little Windows, ...
 - [ ] App bundle (`.app`), signing

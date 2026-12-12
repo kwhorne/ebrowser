@@ -1,0 +1,473 @@
+//! Spaces and the sidebar's sections: making, renaming, deleting and switching spaces, moving
+//! items between Favorites, Pinned and Today, folders and whether they are open. Cra's
+//! `SidebarStore` (createSpace, deleteSpace, focusSpace, moveItem, pinTab, addToFavorites,
+//! createFolder) and `SpaceRenameDialog`, without what needs parts not ported yet: shared
+//! favorites, profiles' own favorites lists, splits as drop targets, live folders and ⌘-click groups.
+
+use crate::archive::{ArchiveReason, ArchivedItem};
+use crate::codec::{Id, Timestamp};
+use crate::sidebar::{ContainerKind, SidebarDocument, SidebarItem, Space};
+use crate::theme::SpaceTheme;
+use crate::windows::WindowPrefs;
+
+/// What Rename Space keeps of a typed name: trimmed and cut to the limit; None when it is empty
+/// or unchanged.
+pub fn renamed_title(input: &str, current: &str) -> Option<String> {
+    let name = Space::limited_title(input.trim());
+    (!name.is_empty() && name != current).then_some(name)
+}
+
+impl SidebarDocument {
+    /// The spaces in the sidebar's order; any missing from `space_order` follow.
+    pub fn ordered_spaces(&self) -> Vec<&Space> {
+        let mut out: Vec<&Space> = self.space_order.iter().filter_map(|id| self.space(*id)).collect();
+        for s in &self.spaces {
+            if !self.space_order.contains(&s.id) {
+                out.push(s);
+            }
+        }
+        out
+    }
+
+    pub fn space_mut(&mut self, id: Id) -> Option<&mut Space> {
+        self.spaces.iter_mut().find(|s| s.id == id)
+    }
+
+    /// A new space at the end, with its three containers. With no theme it takes the next preset.
+    pub fn create_space(&mut self, title: &str, emoji: &str, theme: Option<SpaceTheme>, now: Timestamp) -> Id {
+        let id = Id::new();
+        let containers = [
+            SidebarItem::new_container(ContainerKind::Favorites { space_id: id }, Id::new()),
+            SidebarItem::new_container(ContainerKind::Pinned { space_id: id }, Id::new()),
+            SidebarItem::new_container(ContainerKind::Today { space_id: id }, Id::new()),
+        ];
+        let theme = theme.unwrap_or_else(|| SpaceTheme::preset_for_new_space(self.space_order.len()));
+        self.spaces.push(Space {
+            id,
+            title: Space::limited_title(title.trim()),
+            emoji: emoji.to_string(),
+            theme,
+            favorites_container_id: containers[0].id,
+            pinned_container_id: containers[1].id,
+            today_container_id: containers[2].id,
+            created_at: now,
+            profile_id: None,
+            symbol: None,
+            icon_image: None,
+            standalone_window_id: None,
+            search_engine: None,
+        });
+        self.items.extend(containers);
+        self.space_order.push(id);
+        id
+    }
+
+    /// Whether `container` is a profile's favorites list, which outlives any one space.
+    pub fn is_profile_list(&self, container: Id) -> bool {
+        self.profile_favorites.as_ref().is_some_and(|l| l.iter().any(|p| p.container_id == container))
+    }
+
+    /// Deletes a space, the last one never. Its tabs go to the Archive as "space deleted"; its
+    /// folders and containers go. Returns whether it went; the windows that showed it are the
+    /// caller's (`WindowPrefs::forget_space`).
+    pub fn delete_space(&mut self, id: Id, archive: &mut Vec<ArchivedItem>, now: Timestamp) -> bool {
+        if self.space_order.len() <= 1 || !self.space_order.contains(&id) {
+            return false;
+        }
+        let Some(space) = self.space(id).cloned() else { return false };
+        let favorites: Vec<Id> =
+            if self.is_profile_list(space.favorites_container_id) { vec![] } else { vec![space.favorites_container_id] };
+        let containers: Vec<Id> = favorites.iter().copied().chain([space.pinned_container_id, space.today_container_id]).collect();
+        let tabs: Vec<Id> = containers.iter().flat_map(|c| self.tabs_under(*c)).map(|t| t.id).collect();
+        for tab in tabs {
+            self.archive_tab(archive, tab, ArchiveReason::SpaceDeleted, now);
+        }
+        for c in containers {
+            self.remove_item(c);
+        }
+        self.spaces.retain(|s| s.id != id);
+        self.space_order.retain(|s| *s != id);
+        true
+    }
+
+    /// The space `offset` steps from `current` in the sidebar's order, wrapping around.
+    pub fn space_at_offset(&self, current: Id, offset: isize) -> Option<Id> {
+        let order: Vec<Id> = self.ordered_spaces().iter().map(|s| s.id).collect();
+        let i = order.iter().position(|s| *s == current)? as isize;
+        let n = order.len() as isize;
+        (n > 1).then(|| order[((i + offset) % n + n) as usize % n as usize])
+    }
+
+    /// The `n`th space, counted from 1 (⌃1–⌃9).
+    pub fn space_number(&self, n: usize) -> Option<Id> {
+        n.checked_sub(1).and_then(|i| self.ordered_spaces().get(i).map(|s| s.id))
+    }
+
+    pub fn move_space(&mut self, id: Id, index: usize) {
+        if let Some(from) = self.space_order.iter().position(|s| *s == id) {
+            self.space_order.remove(from);
+            let at = index.min(self.space_order.len());
+            self.space_order.insert(at, id);
+        }
+    }
+
+    /// The container kind at the top of `id`'s tree, without its space.
+    fn root_kind(&self, id: Id) -> Option<ContainerKind> {
+        self.root_container(id)
+    }
+
+    fn is_under(&self, id: Id, ancestor: Id) -> bool {
+        let mut current = self.item(id).and_then(|i| i.parent_id);
+        for _ in 0..self.items.len() {
+            match current {
+                Some(p) if p == ancestor => return true,
+                Some(p) => current = self.item(p).and_then(|i| i.parent_id),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Moves `id` into `new_parent` at `index` (the end when None). In Pinned or Favorites a tab's
+    /// current page becomes its home. A plain folder moved into Today unpacks into its tabs unless
+    /// `folder_cards`; a tab group stays in Today. Returns whether anything moved.
+    pub fn move_item(&mut self, id: Id, new_parent: Id, index: Option<usize>, folder_cards: bool) -> bool {
+        let Some(item) = self.item(id).cloned() else { return false };
+        let Some(target) = self.item(new_parent) else { return false };
+        if id == new_parent || self.is_under(new_parent, id) || target.is_split() {
+            return false;
+        }
+        let into_today = matches!(self.root_kind(new_parent), Some(ContainerKind::Today { .. }));
+        if item.is_tab_group() && !matches!(target.container(), Some(ContainerKind::Today { .. })) {
+            return false;
+        }
+        if !folder_cards && into_today && item.is_folder() && !item.is_tab_group() && !item.is_link_group() {
+            let at = index.unwrap_or(0);
+            self.detach(id);
+            self.items.retain(|i| i.id != id);
+            for (i, child) in item.children.into_iter().enumerate() {
+                self.move_item(child, new_parent, Some(at + i), folder_cards);
+            }
+            return true;
+        }
+        let from = item.parent_id;
+        let old_index = from.and_then(|p| self.item(p)).and_then(|p| p.children.iter().position(|c| *c == id));
+        self.detach(id);
+        let parent = self.item_mut(new_parent).expect("checked above");
+        let mut at = index.unwrap_or(parent.children.len());
+        if from == Some(new_parent) && old_index.is_some_and(|old| old < at) {
+            at -= 1;
+        }
+        at = at.min(parent.children.len());
+        parent.children.insert(at, id);
+        let pinned = matches!(self.root_kind(new_parent), Some(ContainerKind::Pinned { .. } | ContainerKind::Favorites { .. }));
+        let it = self.item_mut(id).expect("checked above");
+        it.parent_id = Some(new_parent);
+        if pinned {
+            if let Some(tab) = it.tab_mut() {
+                tab.make_current_page_home();
+            }
+        }
+        true
+    }
+
+    fn detach(&mut self, id: Id) {
+        if let Some(p) = self.item(id).and_then(|i| i.parent_id) {
+            if let Some(parent) = self.item_mut(p) {
+                parent.children.retain(|c| *c != id);
+            }
+        }
+    }
+
+    /// A tab in a split moves as its split.
+    fn movable(&self, id: Id) -> Id {
+        self.item(id)
+            .and_then(|i| i.parent_id)
+            .filter(|p| self.item(*p).is_some_and(SidebarItem::is_split))
+            .unwrap_or(id)
+    }
+
+    /// ⌘D: a Today tab goes to the end of Pinned; a pinned tab or favorite to the top of Today.
+    pub fn toggle_pinned(&mut self, id: Id) -> bool {
+        let id = self.movable(id);
+        let Some(space) = self.space_of_item(id).and_then(|s| self.space(s)).cloned() else { return false };
+        if self.is_pinned(id) {
+            self.move_item(id, space.today_container_id, Some(0), true)
+        } else {
+            self.move_item(id, space.pinned_container_id, None, true)
+        }
+    }
+
+    /// Adds a tab to its space's Favorites. A new favorite takes the tile colour when every
+    /// existing one shares it.
+    pub fn add_to_favorites(&mut self, id: Id) -> bool {
+        let id = self.movable(id);
+        let Some(item) = self.item(id) else { return false };
+        if !(item.is_tab() || item.is_split()) {
+            return false;
+        }
+        let Some(space) = self.space_of_item(id).and_then(|s| self.space(s)).cloned() else { return false };
+        let colours: std::collections::BTreeSet<Option<String>> = self
+            .children(space.favorites_container_id)
+            .iter()
+            .filter(|i| i.is_tab())
+            .map(|i| i.tab().and_then(|t| t.tile_color.clone()))
+            .collect();
+        if !self.move_item(id, space.favorites_container_id, None, true) {
+            return false;
+        }
+        if let (1, Some(Some(colour))) = (colours.len(), colours.into_iter().next()) {
+            if let Some(tab) = self.tab_mut(id).filter(|t| t.tile_color.is_none()) {
+                tab.tile_color = Some(colour);
+            }
+        }
+        true
+    }
+
+    /// A new folder in `parent` at `index` (the end when None).
+    pub fn create_folder(&mut self, name: &str, parent: Id, index: Option<usize>) -> Option<Id> {
+        let folder = SidebarItem::new_folder(name, Some(parent));
+        let id = folder.id;
+        let p = self.item_mut(parent)?;
+        let at = index.unwrap_or(p.children.len()).min(p.children.len());
+        p.children.insert(at, id);
+        self.items.push(folder);
+        Some(id)
+    }
+
+    /// Deletes a folder: its tabs go to the Archive, folders inside it go too.
+    pub fn delete_folder(&mut self, id: Id, archive: &mut Vec<ArchivedItem>, now: Timestamp) -> bool {
+        if !self.item(id).is_some_and(SidebarItem::is_folder) {
+            return false;
+        }
+        let tabs: Vec<Id> = self.tabs_under(id).iter().map(|t| t.id).collect();
+        for tab in tabs {
+            self.archive_tab(archive, tab, ArchiveReason::Manual, now);
+        }
+        self.remove_item(id);
+        true
+    }
+
+    pub fn rename_item(&mut self, id: Id, title: &str) {
+        if let Some(item) = self.item_mut(id) {
+            let t = title.trim();
+            item.title = (!t.is_empty()).then(|| t.to_string());
+        }
+    }
+}
+
+impl WindowPrefs {
+    /// Whether a folder shows its items: a folder when opened, a tab group unless closed.
+    pub fn is_expanded(&self, item: &SidebarItem) -> bool {
+        if item.is_tab_group() {
+            !self.collapsed_tab_groups.contains(&item.id)
+        } else {
+            self.expanded_folders.contains(&item.id)
+        }
+    }
+
+    pub fn set_expanded(&mut self, item: &SidebarItem, expanded: bool) {
+        let (set, inserting) = if item.is_tab_group() {
+            (&mut self.collapsed_tab_groups, !expanded)
+        } else {
+            (&mut self.expanded_folders, expanded)
+        };
+        if inserting {
+            set.insert(item.id);
+        } else {
+            set.remove(&item.id);
+        }
+    }
+
+    pub fn is_pinned_collapsed(&self, space: Id) -> bool {
+        self.collapsed_pinned_spaces.contains(&space)
+    }
+
+    pub fn toggle_pinned_collapsed(&mut self, space: Id) {
+        if !self.collapsed_pinned_spaces.remove(&space) {
+            self.collapsed_pinned_spaces.insert(space);
+        }
+    }
+
+    /// A deleted space leaves every window: those that showed it show `fallback`.
+    pub fn forget_space(&mut self, space: Id, fallback: Option<Id>) {
+        for w in &mut self.windows {
+            w.selected_tab_per_space.remove(&space);
+            if w.focused_space_id == Some(space) {
+                w.focused_space_id = fallback;
+            }
+        }
+        self.collapsed_pinned_spaces.remove(&space);
+        self.favorites_empty_state_dismissed.remove(&space);
+    }
+}
+
+/// One row of the sidebar's Pinned or Today list, folders opened as `prefs` says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SidebarRow {
+    pub id: Id,
+    /// 0 at the section's top level.
+    pub depth: usize,
+    pub kind: RowKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    Tab,
+    Folder { expanded: bool },
+    /// A split's panes, listed together.
+    Split,
+}
+
+impl SidebarDocument {
+    /// The rows of `container` as the sidebar lists them: folders with their items while open,
+    /// a split as one row.
+    pub fn rows(&self, container: Id, prefs: &WindowPrefs) -> Vec<SidebarRow> {
+        let mut out = Vec::new();
+        self.push_rows(container, 0, prefs, &mut out);
+        out
+    }
+
+    fn push_rows(&self, parent: Id, depth: usize, prefs: &WindowPrefs, out: &mut Vec<SidebarRow>) {
+        if depth > 32 {
+            return;
+        }
+        for item in self.children(parent) {
+            if item.is_tab() {
+                out.push(SidebarRow { id: item.id, depth, kind: RowKind::Tab });
+            } else if item.is_split() {
+                out.push(SidebarRow { id: item.id, depth, kind: RowKind::Split });
+            } else if item.is_folder() {
+                let expanded = prefs.is_expanded(item);
+                out.push(SidebarRow { id: item.id, depth, kind: RowKind::Folder { expanded } });
+                if expanded {
+                    self.push_rows(item.id, depth + 1, prefs, out);
+                }
+            }
+        }
+    }
+
+    /// The tab a click on a row opens: the tab, or a split's first pane.
+    pub fn tab_for_row(&self, id: Id) -> Option<Id> {
+        let item = self.item(id)?;
+        if item.is_tab() {
+            return Some(id);
+        }
+        if item.is_split() {
+            return item.children.iter().copied().find(|c| self.item(*c).is_some_and(SidebarItem::is_tab));
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now() -> Timestamp {
+        "2026-12-12T10:00:00Z".parse().unwrap()
+    }
+
+    #[test]
+    fn spaces_are_made_switched_and_deleted() {
+        let mut doc = SidebarDocument::fresh();
+        let first = doc.spaces[0].id;
+        let work = doc.create_space("  Work  ", "💼", None, now());
+        let play = doc.create_space("Play", "", None, now());
+        assert_eq!(doc.space(work).unwrap().title, "Work");
+        assert_eq!(doc.space(work).unwrap().theme, SpaceTheme::presets()[1].1, "the next preset");
+        assert_eq!(doc.space_at_offset(first, 1), Some(work));
+        assert_eq!(doc.space_at_offset(first, -1), Some(play));
+        assert_eq!(doc.space_number(3), Some(play));
+        assert_eq!(doc.space_number(0), None);
+
+        let today = doc.space(work).unwrap().today_container_id;
+        let tab = doc.add_tab(today, "https://work.example/", true).unwrap();
+        let mut archive = Vec::new();
+        let mut prefs = WindowPrefs::default();
+        prefs.windows[0].focused_space_id = Some(work);
+        prefs.windows[0].selected_tab_per_space.insert(work, tab);
+        assert!(doc.delete_space(work, &mut archive, now()));
+        prefs.forget_space(work, doc.space_order.first().copied());
+        assert_eq!(archive[0].reason, ArchiveReason::SpaceDeleted);
+        assert!(doc.item(today).is_none() && doc.space(work).is_none());
+        assert_eq!(prefs.windows[0].focused_space_id, Some(first));
+        assert!(prefs.windows[0].selected_tab_per_space.is_empty());
+
+        assert!(doc.delete_space(play, &mut archive, now()));
+        assert!(!doc.delete_space(first, &mut archive, now()), "the last space stays");
+    }
+
+    #[test]
+    fn rename_trims_and_skips_no_change() {
+        assert_eq!(renamed_title("  Home ", "Personal"), Some("Home".into()));
+        assert_eq!(renamed_title("Personal", "Personal"), None);
+        assert_eq!(renamed_title("   ", "Personal"), None);
+        assert_eq!(renamed_title(&"x".repeat(80), "a").unwrap().len(), 60);
+    }
+
+    #[test]
+    fn pinning_and_favorites() {
+        let mut doc = SidebarDocument::fresh();
+        let space = doc.spaces[0].clone();
+        let a = doc.add_tab(space.today_container_id, "https://a.example/", true).unwrap();
+        let b = doc.add_tab(space.today_container_id, "https://b.example/", true).unwrap();
+        assert!(doc.toggle_pinned(a));
+        assert_eq!(doc.item(space.pinned_container_id).unwrap().children, vec![a]);
+        assert_eq!(doc.item(a).unwrap().tab().unwrap().saved_url, "https://a.example/", "home is the page");
+        assert!(doc.toggle_pinned(a));
+        assert_eq!(doc.item(space.today_container_id).unwrap().children, vec![a, b], "back at the top of Today");
+
+        doc.tab_mut(b).unwrap().tile_color = Some("#FF0000".into());
+        assert!(doc.add_to_favorites(b));
+        assert!(doc.add_to_favorites(a));
+        assert_eq!(doc.item(space.favorites_container_id).unwrap().children, vec![b, a]);
+        assert_eq!(doc.item(a).unwrap().tab().unwrap().tile_color.as_deref(), Some("#FF0000"));
+        assert!(doc.is_pinned(a));
+    }
+
+    #[test]
+    fn folders_open_close_and_unpack_into_today() {
+        let mut doc = SidebarDocument::fresh();
+        let space = doc.spaces[0].clone();
+        let f = doc.create_folder("Reading", space.pinned_container_id, None).unwrap();
+        let x = doc.add_tab(f, "https://x.example/", false).unwrap();
+        let y = doc.add_tab(f, "https://y.example/", false).unwrap();
+        let mut prefs = WindowPrefs::default();
+        let rows = doc.rows(space.pinned_container_id, &prefs);
+        assert_eq!(rows, vec![SidebarRow { id: f, depth: 0, kind: RowKind::Folder { expanded: false } }]);
+        prefs.set_expanded(doc.item(f).unwrap(), true);
+        let rows = doc.rows(space.pinned_container_id, &prefs);
+        assert_eq!(rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(f, 0), (x, 1), (y, 1)]);
+
+        assert!(!doc.move_item(f, x, None, false), "never into itself");
+        assert!(doc.move_item(f, space.today_container_id, Some(0), false));
+        assert_eq!(doc.item(space.today_container_id).unwrap().children, vec![x, y], "unpacked");
+        assert!(doc.item(f).is_none());
+        assert_eq!(doc.item(x).unwrap().parent_id, Some(space.today_container_id));
+    }
+
+    #[test]
+    fn moving_within_a_list_counts_the_gap() {
+        let mut doc = SidebarDocument::fresh();
+        let today = doc.spaces[0].today_container_id;
+        let c = doc.add_tab(today, "https://c.example/", true).unwrap();
+        let b = doc.add_tab(today, "https://b.example/", true).unwrap();
+        let a = doc.add_tab(today, "https://a.example/", true).unwrap();
+        assert!(doc.move_item(a, today, Some(2), true));
+        assert_eq!(doc.item(today).unwrap().children, vec![b, a, c]);
+    }
+
+    #[test]
+    fn deleting_a_folder_archives_its_tabs() {
+        let mut doc = SidebarDocument::fresh();
+        let pinned = doc.spaces[0].pinned_container_id;
+        let f = doc.create_folder("F", pinned, None).unwrap();
+        let inner = doc.create_folder("G", f, None).unwrap();
+        doc.add_tab(inner, "https://deep.example/", false).unwrap();
+        let mut archive = Vec::new();
+        assert!(doc.delete_folder(f, &mut archive, now()));
+        assert_eq!(archive.len(), 1);
+        assert!(doc.item(inner).is_none() && doc.item(pinned).unwrap().children.is_empty());
+    }
+}

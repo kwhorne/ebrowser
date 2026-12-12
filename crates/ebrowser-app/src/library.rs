@@ -88,6 +88,8 @@ impl AppDelegate {
             self.close_command_bar();
         }
         let opening = self.library_page().is_none();
+        // A hidden sidebar comes out for it: the Library lives in the sidebar.
+        self.bring_sidebar_out();
         {
             let mut state = self.ivars().library.borrow_mut();
             if state.page != Some(page) {

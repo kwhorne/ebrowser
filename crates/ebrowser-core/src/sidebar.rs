@@ -183,7 +183,7 @@ impl TabData {
     pub fn sidebar_subtitle(&self, developer_mode: bool) -> Option<String> {
         if developer_mode {
             if let Some(host) = url::host(&self.url) {
-                let host = host.replace("www.", "");
+                let host = host.strip_prefix("www.").unwrap_or(host).to_string();
                 return Some(match url::port(&self.url) {
                     Some(p) => format!("{host}:{p}"),
                     None => host,
@@ -1033,11 +1033,13 @@ impl SidebarDocument {
         taken
     }
 
-    /// The tab that takes a closed tab's place: the one below it, else the one above (Arc).
+    /// The row that takes a closed tab's place: the nearest below it that opens a tab (a tab or
+    /// a split, never a folder), else the nearest above (Arc).
     pub fn close_successor(&self, parent: Id, closing: Id) -> Option<Id> {
         let siblings = &self.item(parent)?.children;
         let i = siblings.iter().position(|c| *c == closing)?;
-        siblings.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| siblings.get(j))).copied()
+        let opens = |id: &&Id| self.tab_for_row(**id).is_some();
+        siblings[i + 1..].iter().find(opens).or_else(|| siblings[..i].iter().rev().find(opens)).copied()
     }
 }
 
@@ -1066,6 +1068,14 @@ mod tests {
         assert!(doc.item(inner).is_none());
         assert_eq!(doc.item(today).unwrap().children, vec![b, a, c]);
         assert!(doc.add_tab(Id::new(), "x", true).is_none());
+        // A folder next to the closed tab is passed over for the tab beyond it.
+        let folder = SidebarItem::new_folder("G", Some(today));
+        let g = folder.id;
+        doc.items.push(folder);
+        doc.item_mut(today).unwrap().children.insert(1, g);
+        assert_eq!(doc.item(today).unwrap().children, vec![b, g, a, c]);
+        assert_eq!(doc.close_successor(today, b), Some(a));
+        assert_eq!(doc.close_successor(today, c), Some(a));
     }
 
     #[test]

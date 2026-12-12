@@ -119,18 +119,20 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       pinned tabs and folders (Arc's bookmarks), Today, split views and archived tabs, as new
       spaces ("Home 2" when "Home" is taken); Cra's Arc fixture is in fixtures/cra/arc
 - [x] Passwords from Arc: every profile's Login Data, decrypted with the "Arc Safe Storage"
-      Keychain secret (macOS asks first), kept in logins.json (owner-only) with each password
-      encrypted as Chromium does under ebrowser's own "ebrowser Safe Storage" secret; filled in
-      when a sign-in field of the page's own origin gets the focus, over https or on localhost,
-      by a script in WebKit's client world that pages can't reach. Debug builds take
+      Keychain secret (macOS asks first), kept in logins.json (owner-only from the first byte)
+      with each password as `v20`: AES-256-GCM under a key from ebrowser's own "ebrowser Safe
+      Storage" secret, a random nonce each and the site and user bound in (older `v10` entries
+      move over on first use). When the user focuses a visible sign-in field of the page's own
+      origin, over https or on localhost, a sheet asks "Fill in … for …?" and fills only on Fill,
+      through a script in WebKit's client world that pages can't reach. Debug builds take
       `EBROWSER_TEST_ARC_SECRET` and `EBROWSER_TEST_SECRET` instead of the Keychain, so tests
       never read it; fixtures/make-arc-logins.py writes the made-up Login Data
-- [x] Saving passwords: after a sign-in (a form sent, a button clicked or Enter with a password
-      typed), once the page loads another or its password field goes, a card over the page offers
+- [x] Saving passwords: after a sign-in by the user's own hand (a form sent, a sending button
+      clicked or Enter with a password typed; not Show, Cancel or Forgot), once the page loads another or its password field goes, a card over the page offers
       Save, Never (kept as neverSave in logins.json, listed in Settings to undo) or Not Now, or
       Update when the user is saved with another password; nothing when it is saved already. A
       form with three password fields saves the new one. The password waits in memory only, for
-      at most 60 seconds
+      at most 60 seconds, and goes with its page when that closes
 - [ ] Passwords: a picker for several logins per site, showing or
       copying a password behind Touch ID, passkeys; import from Chrome, Safari, Firefox, Dia;
       Arc's cookies (staying signed in), history, Air Traffic Control routes and profiles

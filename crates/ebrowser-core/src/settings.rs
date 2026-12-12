@@ -114,6 +114,17 @@ impl AutoArchiveThreshold {
 
 /// Cra 0.1.36 and older know Arc's four and set settings.json aside on any other value, so a
 /// longer one is saved as 30 days with `autoArchiveDays` beside it.
+/// `autoArchive`, and `autoArchiveDays` when the threshold is longer than Arc's.
+fn archive_keys<S: Serializer>(t: &AutoArchiveThreshold, s: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = s.serialize_map(None)?;
+    map.serialize_entry("autoArchive", t)?;
+    if t.longer_than_arc() {
+        map.serialize_entry("autoArchiveDays", &t.days())?;
+    }
+    map.end()
+}
+
 impl Serialize for AutoArchiveThreshold {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let raw = if self.longer_than_arc() { AutoArchiveThreshold::ThirtyDays } else { *self };
@@ -459,10 +470,10 @@ impl<'de> Deserialize<'de> for HomePageChoices {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    /// Written as `autoArchive`, with `autoArchiveDays` (90 or 180) beside it when longer than
+    /// Arc's 30 days: both from this one value, so they can't disagree.
+    #[serde(flatten, serialize_with = "archive_keys")]
     pub auto_archive: AutoArchiveThreshold,
-    /// 90 or 180 when `auto_archive` is longer than Arc's 30 days. Kept in step by `set_auto_archive`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    auto_archive_days: Option<i64>,
     pub search_engine: SearchEngine,
     pub new_tabs_at_top: bool,
     pub new_tab_button_at_top: bool,
@@ -639,7 +650,6 @@ impl Default for AppSettings {
     fn default() -> Self {
         AppSettings {
             auto_archive: AutoArchiveThreshold::TwelveHours,
-            auto_archive_days: None,
             search_engine: SearchEngine::Google,
             new_tabs_at_top: true,
             new_tab_button_at_top: true,
@@ -833,7 +843,6 @@ impl AppSettings {
             Some(days) => AutoArchiveThreshold::from_days(days),
             None => lenient!("autoArchive", AutoArchiveThreshold::TwelveHours),
         };
-        s.auto_archive_days = s.auto_archive.longer_than_arc().then(|| s.auto_archive.days());
         s.search_engine = lenient!("searchEngine", SearchEngine::Google);
         s.new_tabs_at_top = strict!("newTabsAtTop", true);
         // Cra 0.1.15–0.1.23 saved the New Tab row below Today for everyone; without the mark it goes back above.
@@ -1039,12 +1048,11 @@ impl AppSettings {
     }
 
     pub fn auto_archive_days(&self) -> Option<i64> {
-        self.auto_archive_days
+        self.auto_archive.longer_than_arc().then(|| self.auto_archive.days())
     }
 
     pub fn set_auto_archive(&mut self, threshold: AutoArchiveThreshold) {
         self.auto_archive = threshold;
-        self.auto_archive_days = threshold.longer_than_arc().then(|| threshold.days());
     }
 
     /// Arc's "Links from other apps open in Little Arc".
@@ -1084,7 +1092,11 @@ impl AppSettings {
 
     /// The host a per-site setting is kept under: lower case, without "www.".
     pub fn site_key(url: &str) -> Option<String> {
-        url::host(url).map(|h| h.to_lowercase().replace("www.", ""))
+        // Only a leading "www.": sub.www.localhost stays itself.
+        url::host(url).map(|h| {
+            let h = h.to_lowercase();
+            h.strip_prefix("www.").map(str::to_string).unwrap_or(h)
+        })
     }
 
     pub fn is_default_developer_host(host: &str) -> bool {

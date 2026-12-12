@@ -138,9 +138,20 @@ pub mod key {
     }
 
     /// The file a key's icon is kept in.
+    /// Cra's name, unless it would pass macOS's 255-byte limit: then its first 200 bytes and
+    /// a hash of the whole key, so long keys stay apart.
     pub fn file_name(key: &str) -> String {
         let safe: String = key.chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
-        format!("{safe}.png")
+        if safe.len() + 4 <= 255 {
+            return format!("{safe}.png");
+        }
+        let mut cut = 200;
+        while !safe.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        // FNV-1a: the same name on every run.
+        let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+        format!("{}-{hash:016x}.png", &safe[..cut])
     }
 }
 
@@ -672,5 +683,16 @@ mod tests {
         }
         // A local page may fetch from its own network.
         assert!(may_fetch("http://192.168.1.10/favicon.ico", "http://192.168.1.1/"));
+    }
+
+    #[test]
+    fn icon_file_names_fit_macos() {
+        assert_eq!(key::file_name("github.com"), "github.com.png");
+        let long = format!("example.com/{}", "a".repeat(400));
+        let other = format!("example.com/{}b", "a".repeat(399));
+        let (a, b) = (key::file_name(&long), key::file_name(&other));
+        assert!(a.len() <= 255 && b.len() <= 255);
+        assert_ne!(a, b);
+        assert_eq!(a, key::file_name(&long));
     }
 }

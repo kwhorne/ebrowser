@@ -113,7 +113,8 @@ impl AppDelegate {
             content.addSubview_positioned_relativeTo(&sidebar, NSWindowOrderingMode::Below, Some(&page_area));
         } else {
             page_area.setFrame(rect(inset, inset, (w - 2.0 * inset).max(0.0), (h - 2.0 * inset).max(0.0)));
-            content.addSubview_positioned_relativeTo(&sidebar, NSWindowOrderingMode::Above, None);
+            // Just over the page: the command bar, a Peek and cards stay over the sidebar.
+            content.addSubview_positioned_relativeTo(&sidebar, NSWindowOrderingMode::Above, Some(&page_area));
         }
         self.style_floating(&sidebar, !docked);
         let m = geometry::MARGIN;
@@ -249,7 +250,17 @@ impl AppDelegate {
                 editor.is_some_and(|e| std::ptr::eq(Retained::as_ptr(&e).cast::<AnyObject>(), (&*r as *const objc2_app_kit::NSResponder).cast::<AnyObject>()))
             })
         });
-        editing || self.is_dragging_row()
+        // The Library lives in the sidebar: it stays out while the Library is open.
+        editing || self.is_dragging_row() || self.library_page().is_some()
+    }
+
+    /// The sidebar out over the page while it is hidden, for what lives in it (the Library).
+    pub(crate) fn bring_sidebar_out(&self) {
+        if self.sidebar_visible() || self.ivars().float.out.get() {
+            return;
+        }
+        self.ivars().float.out.set(true);
+        self.apply_sidebar_layout(true);
     }
 
     /// The floating ground follows the space's colours.

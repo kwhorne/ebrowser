@@ -150,6 +150,9 @@ pub fn recent_switches(switches: Option<&Vec<Timestamp>>, now: Timestamp) -> usi
 
 /// The typed words start the name's words ("lo s" names LONG SPACE NAME), or the name starts so.
 pub fn names_space(q: &str, name: &str) -> bool {
+    if q.trim().is_empty() {
+        return false;
+    }
     let (q, name) = (q.to_lowercase(), name.to_lowercase());
     if name.starts_with(&q) {
         return true;
@@ -288,7 +291,7 @@ pub fn comparable_url(url: &str) -> String {
     let path = p.path.strip_suffix('/').unwrap_or(p.path);
     let user = p.user.map(|u| format!("{u}@")).unwrap_or_default();
     let port = p.port.map(|p| format!(":{p}")).unwrap_or_default();
-    format!("{}://{user}{host}{port}{path}{}", p.scheme, p.rest)
+    format!("{}://{user}{host}{port}{path}{}", p.scheme.to_ascii_lowercase(), p.rest)
 }
 
 /// What an inline completion writes for a page: its comparable address without the scheme.
@@ -567,9 +570,11 @@ impl RankingData {
         if q.is_empty() {
             return;
         }
-        self.queries_to_selected.insert(q, url.to_string());
+        self.queries_to_selected.insert(q.clone(), url.to_string());
+        // Over the cap another query goes (the file keeps no order to pick the oldest by, as in
+        // Cra), never the one just learned.
         if self.queries_to_selected.len() > 500 {
-            if let Some(k) = self.queries_to_selected.keys().next().cloned() {
+            if let Some(k) = self.queries_to_selected.keys().find(|k| **k != q).cloned() {
                 self.queries_to_selected.remove(&k);
             }
         }
@@ -708,6 +713,9 @@ impl Context<'_> {
                     .flat_map(|c| self.doc.tabs_under(c))
                     .collect::<Vec<_>>()
             })
+            // Spaces on one profile share its favorites: each tab once.
+            .scan(std::collections::HashSet::new(), |seen, t| Some(seen.insert(t.id).then_some(t)))
+            .flatten()
             .collect()
     }
 
@@ -1038,7 +1046,8 @@ impl Context<'_> {
             return Some((text, row.id.clone()));
         }
         let entry = pages.iter().find(|(p, _)| p.url == url)?.1;
-        items.retain(|s| !(matches!(s.kind, SuggestionKind::Archived(_)) && on(s)));
+        // The history row stands for the page: an archived or popular-site row for it goes.
+        items.retain(|s| !(matches!(s.kind, SuggestionKind::Archived(_) | SuggestionKind::TopDomain) && on(s)));
         let title = if entry.title.is_empty() { human_url(&entry.url) } else { entry.title.clone() };
         let mut row = Suggestion::new(format!("hist:{}", entry.url), SuggestionKind::History, title, Some(entry.url.clone()), 100.0);
         row.subtitle = human_url(&entry.url);

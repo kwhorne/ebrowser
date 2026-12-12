@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 
 static SCHEME_SLASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://").unwrap());
 static BARE_SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:").unwrap());
-static LOCALHOST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^localhost\.?(:\d*)?([/?#].*)?$").unwrap());
+static LOCALHOST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^localhost\.?(:\d*)?([/?#].*)?$").unwrap());
 static IPV4: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,3}\.){3}\d{1,3}(:\d+)?(/.*)?$").unwrap());
-static IPV4_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,3}\.){3}\d{1,3}").unwrap());
+/// An IPv4 address as the whole host: "1.2.3.4.nip.io" is a name, and opens over HTTPS.
+static IPV4_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,3}\.){3}\d{1,3}([:/?#]|$)").unwrap());
 static HOST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w\-]+(\.[\w\-]+)+(:\d+([/?#]\S*)?|/\S*)?$").unwrap());
 static HOST_PORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w\-]+(\.[\w\-]+)+:\d+([/?#].*)?$").unwrap());
 
@@ -168,5 +169,15 @@ mod tests {
     fn searches_keep_ampersands_and_pluses() {
         assert_eq!(SearchEngine::Google.search_url("c++ & rust"), "https://www.google.com/search?q=c%2B%2B%20%26%20rust");
         assert_eq!(destination("rust lang", SearchEngine::Duckduckgo, "/"), "https://duckduckgo.com/?q=rust%20lang");
+    }
+
+    #[test]
+    fn only_a_bare_address_or_localhost_opens_over_http() {
+        assert_eq!(from_input("1.2.3.4.nip.io", "/h"), "https://1.2.3.4.nip.io");
+        assert_eq!(from_input("10.0.0.1.sslip.io/x", "/h"), "https://10.0.0.1.sslip.io/x");
+        assert_eq!(from_input("10.0.0.1:8080/x", "/h"), "http://10.0.0.1:8080/x");
+        assert_eq!(from_input("192.168.1.1", "/h"), "http://192.168.1.1");
+        assert_eq!(from_input("Localhost:3000", "/h"), "http://Localhost:3000");
+        assert!(looks_like_url("LOCALHOST:3000", false));
     }
 }

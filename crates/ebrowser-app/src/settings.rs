@@ -235,13 +235,13 @@ impl AppDelegate {
     }
 
     pub(crate) fn settings_search_engine(&self, index: isize) {
-        let Some(engine) = ENGINES.get(index.max(0) as usize) else { return };
+        let Some(engine) = usize::try_from(index).ok().and_then(|i| ENGINES.get(i)) else { return };
         self.ivars().settings.borrow_mut().search_engine = *engine;
         self.save_settings();
     }
 
     pub(crate) fn settings_archive_after(&self, index: isize) {
-        let Some(t) = AutoArchiveThreshold::ALL.get(index.max(0) as usize) else { return };
+        let Some(t) = usize::try_from(index).ok().and_then(|i| AutoArchiveThreshold::ALL.get(i)) else { return };
         self.ivars().settings.borrow_mut().set_auto_archive(*t);
         self.save_settings();
     }
@@ -279,7 +279,8 @@ impl AppDelegate {
             v.import_button.setEnabled(false);
             "Arc was not found on this Mac.".to_string()
         } else {
-            v.import_button.setEnabled(c.iter().any(|x| *x));
+            // Today's tabs come only with the spaces: alone, they are nothing to import.
+            v.import_button.setEnabled(c[0] || c[2] || c[3]);
             match import::arc_plan_from(&dir) {
                 Ok(plan) => {
                     let n = plan.counts();
@@ -453,7 +454,7 @@ impl AppDelegate {
             self.refresh_logins();
             return;
         }
-        let id = self.ivars().settings_ui.rows.borrow().get(tag.max(0) as usize).copied();
+        let id = usize::try_from(tag).ok().and_then(|i| self.ivars().settings_ui.rows.borrow().get(i).copied());
         let Some(id) = id else { return };
         let site = self.ivars().logins.store.borrow().logins.iter().find(|l| l.id == id).map(|l| l.site()).unwrap_or_default();
         let ok = crate::ui::ask(self.mtm(), &format!("Remove the saved password for {site}?"), "It is removed from ebrowser only.", "Remove", &[]);

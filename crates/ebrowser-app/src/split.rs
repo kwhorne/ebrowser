@@ -279,14 +279,12 @@ impl AppDelegate {
         if event.window(self.mtm()).as_deref() != area.window().as_deref() {
             return;
         }
-        let p = area.convertPoint_fromView(event.locationInWindow(), None);
+        // The view the click lands on: a card, the Peek, the command bar or the floating sidebar
+        // over a pane takes its own click, and the pane is not focused under it.
+        let Some(content) = area.window().and_then(|w| w.contentView()) else { return };
+        let Some(target) = content.hitTest(event.locationInWindow()) else { return };
         let pages = self.ivars().pages.borrow().clone();
-        let hit = shown.into_iter().find(|id| {
-            pages.get(id).is_some_and(|page| {
-                let f = page.frame();
-                p.x >= f.origin.x && p.x <= f.origin.x + f.size.width && p.y >= f.origin.y && p.y <= f.origin.y + f.size.height
-            })
-        });
+        let hit = shown.into_iter().find(|id| pages.get(id).is_some_and(|page| target.isDescendantOf(page)));
         if let Some(tab) = hit.filter(|t| Some(*t) != self.ivars().selected.get()) {
             self.select(tab);
         }

@@ -192,7 +192,8 @@ impl AppDelegate {
         let text = field.stringValue().to_string();
         let shortened = {
             let state = self.ivars().bar_state.borrow();
-            text.len() < state.typed.len() && state.typed.starts_with(&text)
+            // Equal: the completed rest was deleted (Backspace), which must not complete again.
+            text.len() <= state.typed.len() && state.typed.starts_with(&text)
         };
         self.ivars().bar_state.borrow_mut().showing_address = false;
         self.refresh_command_bar(&text);

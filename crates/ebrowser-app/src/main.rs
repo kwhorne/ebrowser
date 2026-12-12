@@ -156,11 +156,6 @@ define_class!(
             self.update_edge_watch();
         }
 
-        #[unsafe(method(showMainWindow:))]
-        fn show_main_window_action(&self, _sender: Option<&AnyObject>) {
-            self.show_main_window();
-        }
-
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _notification: &NSNotification) {
             self.update_edge_watch();
@@ -231,6 +226,9 @@ define_class!(
             } else if command == sel!(insertTab:) {
                 let end = text_view.string().length();
                 text_view.setSelectedRange(objc2_foundation::NSRange::new(end, 0));
+                // The completion taken is what is typed now: list for it.
+                let text = text_view.string().to_string();
+                self.refresh_command_bar(&text);
                 true
             } else {
                 false
@@ -461,8 +459,10 @@ define_class!(
 
         #[unsafe(method(closeLibrary:))]
         fn close_library_action(&self, _sender: Option<&AnyObject>) {
-            // Esc closes the Peek first.
-            if self.peek_is_open() {
+            // Esc closes what is in front: the command bar, then the Peek, then the Library.
+            if self.bar_is_open() {
+                self.close_command_bar();
+            } else if self.peek_is_open() {
                 self.close_peek(true);
             } else {
                 self.close_library();
@@ -619,7 +619,8 @@ define_class!(
         /// The "Open in" menu: the space picked by its place.
         #[unsafe(method(promoteLittleWindowTo:))]
         fn promote_little_to(&self, sender: &NSMenuItem) {
-            let space = self.with_doc(|d| d.spaces.get(sender.tag().max(0) as usize).map(|s| s.id));
+            let named = sender.representedObject().and_then(|o| o.downcast::<NSString>().ok()).and_then(|s| s.to_string().parse::<Id>().ok());
+            let space = named.filter(|id| self.with_doc(|d| d.space(*id).is_some()));
             if let Some(i) = self.key_little() {
                 self.promote_little(i, space);
             }
@@ -731,7 +732,7 @@ define_class!(
         /// A pane of a split row: its "Separate from Split View"; the menu item's object is the tab.
         #[unsafe(method(separatePaneRow:))]
         fn separate_pane_row(&self, sender: &NSMenuItem) {
-            if let Some(id) = self.ivars().pane_menu_tabs.borrow().get(sender.tag().max(0) as usize).copied() {
+            if let Some(id) = usize::try_from(sender.tag()).ok().and_then(|i| self.ivars().pane_menu_tabs.borrow().get(i).copied()) {
                 self.separate_from_split(id);
             }
         }
@@ -748,7 +749,9 @@ define_class!(
 
         #[unsafe(method(commandRowClicked:))]
         fn command_row_clicked(&self, sender: &NSButton) {
-            self.run_bar_row(sender.tag().max(0) as usize);
+            if let Ok(i) = usize::try_from(sender.tag()) {
+                self.run_bar_row(i);
+            }
         }
 
         #[unsafe(method(closeCommandBar:))]
@@ -757,10 +760,22 @@ define_class!(
         }
 
         /// ⇧⌘C: the page's address on the clipboard.
+        #[unsafe(method(showMainWindow:))]
+        fn show_main_window_action(&self, _sender: Option<&AnyObject>) {
+            self.show_main_window();
+        }
+
         #[unsafe(method(copyURL:))]
         fn copy_url(&self, _sender: Option<&AnyObject>) {
-            let url = self.ivars().selected.get().and_then(|id| self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone())));
-            if let Some(url) = url {
+            // The page in front: a Little Window's, the Peek's, else the tab's.
+            let page_url = |p: &WKWebView| unsafe { p.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string());
+            let little = self.key_little().and_then(|i| self.ivars().little.windows.borrow().get(i).and_then(|l| l.page.clone()));
+            let url = match (little, self.peek_page()) {
+                (Some(page), _) => page_url(&page),
+                (None, Some(page)) => page_url(&page),
+                _ => self.ivars().selected.get().and_then(|id| self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone()))),
+            };
+            if let Some(url) = url.filter(|u| !u.is_empty()) {
                 let board = NSPasteboard::generalPasteboard();
                 board.clearContents();
                 unsafe { board.setString_forType(&NSString::from_str(&url), NSPasteboardTypeString) };
@@ -1074,7 +1089,17 @@ impl AppDelegate {
         let url = unsafe { web_view.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string());
         let Some(url) = url else { return };
         let title = unsafe { web_view.title() }.map(|s| s.to_string()).unwrap_or_default();
-        let profile = self.current_profile();
+        // The profile of the tab's own space (a background tab's may not be the focused one's).
+        let own = self.tab_of_page(web_view).and_then(|id| {
+            self.with_doc(|d| {
+                let favorite = matches!(d.root_container(id), Some(ebrowser_core::sidebar::ContainerKind::Favorites { .. }));
+                (!favorite).then(|| d.space_of_item(id).and_then(|s| d.space(s)).map(|s| s.profile_id)).flatten()
+            })
+        });
+        let profile = match own {
+            Some(p) => p,
+            None => self.current_profile(),
+        };
         self.ivars().history.borrow_mut().record_visit(&url, &title, profile, Timestamp::now());
         self.save_history();
     }
@@ -1110,12 +1135,22 @@ impl AppDelegate {
             .iter()
             .flat_map(|w| w.selected_tab_per_space.values().copied())
             .chain(self.ivars().selected.get())
+            .chain(self.ivars().split.shown.borrow().iter().copied())
             .collect();
+        // A tab shown in a split shows its whole split: every pane stays.
         let settings = self.ivars().settings.borrow().clone();
         let (count, gone) = {
             let mut archive = self.ivars().archive.borrow_mut();
             let mut doc = self.ivars().doc.borrow_mut();
             let Some(doc) = doc.as_mut() else { return 0 };
+            // A tab shown in a split shows its whole split: every pane stays.
+            let selected: BTreeSet<Id> = selected
+                .iter()
+                .flat_map(|id| {
+                    let split = doc.item(*id).and_then(|i| i.parent_id).filter(|p| doc.item(*p).is_some_and(|p| p.is_split()));
+                    std::iter::once(*id).chain(split.and_then(|p| doc.item(p)).map(|p| p.children.clone()).unwrap_or_default())
+                })
+                .collect();
             let before: BTreeSet<Id> = doc.items.iter().map(|i| i.id).collect();
             let count = doc.run_auto_archive(&mut archive, &settings, &selected, Timestamp::now());
             let after: BTreeSet<Id> = doc.items.iter().map(|i| i.id).collect();
@@ -1160,7 +1195,7 @@ impl AppDelegate {
     fn menu_item_enabled(&self, item: &NSMenuItem) -> bool {
         let action = item.action();
         if action == Some(sel!(closeLibrary:)) {
-            return self.library_page().is_some() || self.peek_is_open();
+            return self.library_page().is_some() || self.peek_is_open() || self.bar_is_open();
         }
         if action == Some(sel!(expandPeek:)) {
             let little = self.key_little();
@@ -1300,8 +1335,32 @@ impl AppDelegate {
     /// tab or favorite stays in the sidebar: its page is unloaded, as in Arc.
     fn close(&self, id: Id) {
         let (parent, pinned) = self.with_doc(|d| (d.item(id).and_then(|i| i.parent_id), d.is_pinned(id)));
-        let next = if pinned {
+        let selected = self.ivars().selected.get();
+        let shown = self.ivars().split.shown.borrow().clone();
+        // A tab not on screen (closed from its row's menu) goes without the window moving.
+        if selected != Some(id) && !shown.contains(&id) {
+            if !pinned {
+                let mut archive = self.ivars().archive.borrow_mut();
+                self.with_doc(|d| d.archive_tab(&mut archive, id, ArchiveReason::Manual, Timestamp::now()));
+                drop(archive);
+                self.save_archive();
+            }
+            self.forget_pages(&[id]);
+            self.save();
+            self.reload_sidebar();
+            return;
+        }
+        // A pane of the split on screen: the split shows on with another of its panes.
+        let other_pane = self.with_doc(|d| d.pane_tabs(id).into_iter().find(|t| *t != id));
+        // A pinned split's pane leaves it too (Cra): closing it in place would unload the split.
+        let next = if other_pane.is_none() && pinned {
             self.today_container().and_then(|t| self.with_doc(|d| d.children(t).iter().find_map(|i| d.tab_for_row(i.id))))
+        } else if other_pane.is_some() {
+            let mut archive = self.ivars().archive.borrow_mut();
+            self.with_doc(|d| d.archive_tab(&mut archive, id, ArchiveReason::Manual, Timestamp::now()));
+            drop(archive);
+            self.save_archive();
+            other_pane.filter(|t| self.with_doc(|d| d.item(*t).is_some()))
         } else {
             let next = parent.and_then(|p| self.with_doc(|d| d.close_successor(p, id).and_then(|n| d.tab_for_row(n))));
             let mut archive = self.ivars().archive.borrow_mut();
@@ -1361,6 +1420,9 @@ impl AppDelegate {
 
     /// No tab shown in this space: an empty page and the address field ready.
     fn show_no_tab(&self) {
+        // Nothing left for a Peek or a card to sit over.
+        self.close_peek(false);
+        self.dismiss_save_prompt();
         self.ivars().selected.set(None);
         self.clear_panes();
         // A hidden sidebar comes out: with no tab, there is nothing else to show.
@@ -1386,7 +1448,15 @@ impl AppDelegate {
                 w.selected_tab_per_space.get(&space).copied()
             })
         };
-        match remembered.filter(|t| self.with_doc(|d| d.item(*t).is_some_and(|i| i.is_tab()))) {
+        // The remembered tab must still be in this space (it may have moved to another since);
+        // a favorite belongs to every space.
+        let in_space = |t: &Id| {
+            self.with_doc(|d| {
+                d.item(*t).is_some_and(|i| i.is_tab())
+                    && matches!(d.root_container(*t), Some(k) if k.space_id() == space || matches!(k, ebrowser_core::sidebar::ContainerKind::Favorites { .. }))
+            })
+        };
+        match remembered.filter(in_space) {
             Some(tab) => self.select(tab),
             None => self.show_no_tab(),
         }
@@ -1518,7 +1588,9 @@ impl AppDelegate {
             }
         });
         if self.ivars().selected.get() == Some(id) {
-            if let Some(url) = &url {
+            // Not over what the user is typing, and not a blank page's placeholder.
+            let editing = self.ivars().address.borrow().as_ref().is_some_and(|f| f.currentEditor().is_some());
+            if let Some(url) = url.as_ref().filter(|u| !editing && u.as_str() != "about:blank") {
                 self.show_address(url);
             }
         }

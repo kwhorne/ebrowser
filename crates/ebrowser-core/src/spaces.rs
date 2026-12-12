@@ -142,11 +142,35 @@ impl SidebarDocument {
             return false;
         }
         if !folder_cards && into_today && item.is_folder() && !item.is_tab_group() && !item.is_link_group() {
-            let at = index.unwrap_or(0);
+            // Out of its place first, so the slots counted below are only the new parent's.
+            let from = item.parent_id;
+            let old_index = from.and_then(|p| self.item(p)).and_then(|p| p.children.iter().position(|c| *c == id));
             self.detach(id);
-            self.items.retain(|i| i.id != id);
-            for (i, child) in item.children.into_iter().enumerate() {
-                self.move_item(child, new_parent, Some(at + i), folder_cards);
+            let mut at = index;
+            if let (Some(a), Some(old)) = (at.as_mut(), old_index) {
+                if from == Some(new_parent) && old < *a {
+                    *a -= 1;
+                }
+            }
+            // Its rows in order, a folder inside unpacked in place: each lands after the last.
+            for child in item.children {
+                let before = self.item(new_parent).map_or(0, |p| p.children.len());
+                if self.move_item(child, new_parent, at, folder_cards) {
+                    let added = self.item(new_parent).map_or(0, |p| p.children.len()) - before;
+                    if let Some(a) = at.as_mut() {
+                        *a += added;
+                    }
+                }
+            }
+            // Anything that couldn't come out stays in the folder, which takes the slot.
+            if self.item(id).is_some_and(|f| f.children.is_empty()) {
+                self.items.retain(|i| i.id != id);
+            } else if let Some(parent) = self.item_mut(new_parent) {
+                let slot = at.unwrap_or(parent.children.len()).min(parent.children.len());
+                parent.children.insert(slot, id);
+                if let Some(f) = self.item_mut(id) {
+                    f.parent_id = Some(new_parent);
+                }
             }
             return true;
         }
@@ -358,14 +382,17 @@ impl SidebarDocument {
         }
     }
 
-    /// The tab a click on a row opens: the tab, or a split's first pane.
+    /// The tab a click on a row opens: the tab, or a split's focused pane (its first when the
+    /// focus names none of its tabs).
     pub fn tab_for_row(&self, id: Id) -> Option<Id> {
         let item = self.item(id)?;
         if item.is_tab() {
             return Some(id);
         }
         if item.is_split() {
-            return item.children.iter().copied().find(|c| self.item(*c).is_some_and(SidebarItem::is_tab));
+            let is_pane = |c: &Id| item.children.contains(c) && self.item(*c).is_some_and(SidebarItem::is_tab);
+            let focus = item.split().and_then(|s| s.focus_tab_id).filter(is_pane);
+            return focus.or_else(|| item.children.iter().copied().find(is_pane));
         }
         None
     }
@@ -456,6 +483,24 @@ mod tests {
         assert_eq!(doc.item(space.today_container_id).unwrap().children, vec![x, y], "unpacked");
         assert!(doc.item(f).is_none());
         assert_eq!(doc.item(x).unwrap().parent_id, Some(space.today_container_id));
+
+        // A folder holding a folder keeps its order, and with no index lands at the end.
+        let today = space.today_container_id;
+        let outer = doc.create_folder("Outer", space.pinned_container_id, None).unwrap();
+        let inner = doc.create_folder("Inner", outer, None).unwrap();
+        let t1 = doc.add_tab(inner, "https://t1.example/", false).unwrap();
+        let t2 = doc.add_tab(inner, "https://t2.example/", false).unwrap();
+        let t3 = doc.add_tab(inner, "https://t3.example/", false).unwrap();
+        let t4 = doc.add_tab(outer, "https://t4.example/", false).unwrap();
+        assert!(doc.move_item(outer, today, None, false));
+        assert_eq!(doc.item(today).unwrap().children, vec![x, y, t1, t2, t3, t4]);
+        assert!(doc.item(outer).is_none() && doc.item(inner).is_none());
+        // Placed between two tabs.
+        let g = doc.create_folder("G", space.pinned_container_id, None).unwrap();
+        let u = doc.add_tab(g, "https://u.example/", false).unwrap();
+        let v = doc.add_tab(g, "https://v.example/", false).unwrap();
+        assert!(doc.move_item(g, today, Some(1), false));
+        assert_eq!(doc.item(today).unwrap().children, vec![x, u, v, y, t1, t2, t3, t4]);
     }
 
     #[test]

@@ -78,23 +78,34 @@ impl PaneLayout {
         if ids.is_empty() {
             return out;
         }
-        let known: Vec<Id> = ids.iter().copied().filter(|i| stored.contains_key(i)).collect();
-        let known_sum: f64 = known.iter().map(|i| stored[i]).sum();
+        // A share read from a file that is negative, infinite or not a number counts as none.
+        let share = |i: &Id| stored.get(i).copied().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f.min(1.0));
+        let known: Vec<(Id, f64)> = ids.iter().filter_map(|i| share(i).map(|f| (*i, f))).collect();
+        let known_sum: f64 = known.iter().map(|(_, f)| f).sum();
         if known.len() == ids.len() && known_sum > 0.0 {
-            for i in ids {
-                out.insert(*i, stored[i] / known_sum);
+            for (i, f) in known {
+                out.insert(i, f / known_sum);
             }
             return out;
         }
-        let unknown = (ids.len() - known.len()) as f64;
+        let unknown = ids.len() - known.len();
         let remaining = (1.0 - known_sum.min(1.0)).max(0.0);
         for i in ids {
-            out.insert(*i, stored.get(i).map_or(remaining / unknown, |f| f.min(1.0)));
+            let f = match share(i) {
+                Some(f) => f,
+                None => remaining / unknown as f64,
+            };
+            out.insert(*i, f);
         }
         let sum: f64 = out.values().sum();
         if sum > 0.0 {
             for v in out.values_mut() {
                 *v /= sum;
+            }
+        } else {
+            // Nothing to go by: equal shares.
+            for v in out.values_mut() {
+                *v = 1.0 / ids.len() as f64;
             }
         }
         out
@@ -186,7 +197,7 @@ impl PaneLayout {
         let shown = self.compute().factors;
         let mut lengths: Vec<f64> = self.panes.iter().map(|(id, f)| shown.get(id).copied().unwrap_or(*f) * room).collect();
         let mins = self.minimum_lengths(room);
-        let mut d = delta;
+        let mut d = if delta.is_finite() { delta } else { 0.0 };
         if lengths[index] + d < mins[index] {
             d = mins[index] - lengths[index];
         }
@@ -196,15 +207,16 @@ impl PaneLayout {
         lengths[index] += d;
         lengths[index + 1] -= d;
         let mut snapped = false;
+        // A snap never takes a pane under its minimum.
         if n == 2 {
             let mid = room / 2.0;
-            if (lengths[0] - mid).abs() < Self::SNAP {
+            if (lengths[0] - mid).abs() < Self::SNAP && mid >= mins[0] && mid >= mins[1] {
                 lengths = vec![mid, mid];
                 snapped = true;
             }
         } else {
             let pair = lengths[index] + lengths[index + 1];
-            if (lengths[index] - pair / 2.0).abs() < Self::SNAP {
+            if (lengths[index] - pair / 2.0).abs() < Self::SNAP && pair / 2.0 >= mins[index] && pair / 2.0 >= mins[index + 1] {
                 lengths[index] = pair / 2.0;
                 lengths[index + 1] = pair / 2.0;
                 snapped = true;
@@ -279,7 +291,9 @@ impl SidebarDocument {
     /// gets a copy of its page, unless `in_place`. A tab already in a split adds the others to it.
     /// Returns the split.
     pub fn create_split(&mut self, tabs: &[Id], anchor: Option<Id>, in_place: bool, limit: usize, now: Timestamp) -> Option<Id> {
-        let tabs: Vec<Id> = tabs.iter().copied().filter(|t| self.item(*t).is_some_and(SidebarItem::is_tab)).collect();
+        // Each tab once: a tab named twice would leave a one-pane split.
+        let mut seen = std::collections::HashSet::new();
+        let tabs: Vec<Id> = tabs.iter().copied().filter(|t| seen.insert(*t) && self.item(*t).is_some_and(SidebarItem::is_tab)).collect();
         let first = anchor.filter(|a| tabs.contains(a)).or_else(|| tabs.first().copied())?;
         if let Some(existing) = self.split_containing(first).map(|s| s.id) {
             for t in tabs.iter().filter(|t| **t != first) {
@@ -304,10 +318,13 @@ impl SidebarDocument {
         let at = at.min(p.children.len());
         p.children.insert(at, split_id);
         let mut anchor_pane = None;
+        let mut left = Vec::new();
         for t in tabs.iter().take(limit) {
             let pane = if self.is_pinned(*t) && !in_place {
                 self.pane_copy(*t, split_id)?
             } else {
+                // A tab taken out of another split may leave that one with a single pane.
+                left.extend(self.item(*t).and_then(|i| i.parent_id).filter(|p| *p != split_id && self.item(*p).is_some_and(SidebarItem::is_split)));
                 self.detach_from_parent(*t);
                 self.item_mut(*t)?.parent_id = Some(split_id);
                 *t
@@ -320,6 +337,9 @@ impl SidebarDocument {
         let first_pane = self.item(split_id)?.children.first().copied();
         if let Some(s) = self.split_data_mut(split_id) {
             s.focus_tab_id = anchor_pane.or(first_pane);
+        }
+        for old in left {
+            self.collapse_split_if_needed(old);
         }
         Some(split_id)
     }
@@ -340,7 +360,24 @@ impl SidebarDocument {
         let target = self.item(onto)?.clone();
         let favorite = matches!(self.root_container(onto), Some(ContainerKind::Favorites { .. }));
         let in_split = target.parent_id.and_then(|p| self.item(p)).is_some_and(SidebarItem::is_split);
-        if dragged == onto || !self.item(dragged).is_some_and(SidebarItem::is_tab) || !target.is_tab() || in_split || favorite {
+        // A tab on itself, or something that isn't a tab, makes no split.
+        if dragged == onto || !self.item(dragged).is_some_and(SidebarItem::is_tab) || !target.is_tab() {
+            return None;
+        }
+        if in_split {
+            // Onto a pane: the dropped tab joins that split on the side it came in from, focused.
+            let split = target.parent_id?;
+            let at = self.item(split)?.children.iter().position(|c| *c == onto)? + usize::from(!leading);
+            if !self.add_to_split(split, dragged, Some(at), limit) {
+                return None;
+            }
+            let pane = self.item(split)?.children.iter().copied().find(|c| *c == dragged || self.item(*c).and_then(|i| i.tab()).and_then(|t| t.active_tab_before_creation_id) == Some(dragged));
+            if let Some(s) = self.split_data_mut(split) {
+                s.focus_tab_id = pane;
+            }
+            return Some(split);
+        }
+        if favorite {
             return self.create_split(&panes, Some(onto), false, limit, now);
         }
         let parent = target.parent_id?;
@@ -407,6 +444,8 @@ impl SidebarDocument {
         }
         let split = match self.split_containing(next_to).map(|s| s.id) {
             Some(s) => s,
+            // No room for a second pane: no split (a pinned tab's would leave its copy behind).
+            None if limit < 2 => return None,
             None => self.create_split(&[next_to], None, false, limit, now)?,
         };
         let children = self.item(split)?.children.clone();
@@ -542,6 +581,13 @@ mod tests {
         assert_eq!(lengths(&[a, b], &PaneLayout::expanding(b, &[a, b]), 1064.0, Vertical), vec![210.0, 844.0]);
         let stored: BTreeMap<Id, f64> = [(a, 0.0), (b, 1.0), (c, 0.0)].into();
         assert_eq!(PaneLayout::normalized_factors(&[a, b, c], &stored), stored);
+        // Shares a file can't mean: all zero, negative, or not numbers.
+        let third = 1.0 / 3.0;
+        for bad in [[0.0, 0.0, 0.0], [-1.0, f64::NAN, f64::INFINITY], [-0.5, -0.5, -0.5]] {
+            let stored: BTreeMap<Id, f64> = [(a, bad[0]), (b, bad[1]), (c, bad[2])].into();
+            let f = PaneLayout::normalized_factors(&[a, b, c], &stored);
+            assert!(f.values().all(|v| (v - third).abs() < 1e-9), "{bad:?}: {f:?}");
+        }
         let d = Id::new();
         let four = lengths(&[a, b, c, d], &PaneLayout::expanding(a, &[a, b, c, d]), 700.0, Horizontal);
         assert!(four.iter().all(|l| (l - 167.5).abs() <= 0.5), "{four:?}");
@@ -585,6 +631,30 @@ mod tests {
 
     fn now() -> Timestamp {
         "2026-12-12T10:00:00Z".parse().unwrap()
+    }
+
+    #[test]
+    fn drops_that_make_no_split_and_drops_onto_a_pane() {
+        let (mut doc, pinned, today, t) = doc_with_tabs();
+        // On itself: nothing.
+        assert_eq!(doc.combine_into_split(t[0], t[0], true, 4, now()), None);
+        assert_eq!(doc.item(today).unwrap().children, t);
+        let split = doc.combine_into_split(t[1], t[0], false, 4, now()).unwrap();
+        assert_eq!(doc.item(split).unwrap().children, vec![t[0], t[1]]);
+        // Onto a pane's leading side: in before it, focused.
+        assert_eq!(doc.combine_into_split(t[2], t[1], true, 4, now()), Some(split));
+        assert_eq!(doc.item(split).unwrap().children, vec![t[0], t[2], t[1]]);
+        assert_eq!(doc.item(split).unwrap().split().unwrap().focus_tab_id, Some(t[2]));
+        // A split's row opens its focused pane.
+        assert_eq!(doc.tab_for_row(split), Some(t[2]));
+        // Taking two of its panes into a new split leaves the old one a single tab, not a split.
+        let other = doc.create_split(&[t[0], t[2]], Some(t[0]), true, 4, now());
+        assert_eq!(other, Some(split), "a tab already in a split keeps it");
+        // A pinned tab with no room for a second pane makes no split and no copy.
+        let p = doc.add_tab(pinned, "https://p.example/", false).unwrap();
+        let before = doc.items.len();
+        assert_eq!(doc.add_pane(p, "https://q.example/", 1, now()), None);
+        assert_eq!(doc.items.len(), before);
     }
 
     #[test]

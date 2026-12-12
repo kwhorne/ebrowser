@@ -168,8 +168,14 @@ impl<'de> Deserialize<'de> for WindowPrefs {
         let map = Map::<String, Value>::deserialize(d)?;
         let k = Keys(&map);
         let e = D::Error::custom;
-        let windows = match k.lenient::<Vec<WindowSession>>("windows") {
-            Some(saved) if !saved.is_empty() => saved,
+        // Window by window: one that can't be read costs only itself.
+        let saved: Vec<WindowSession> = map
+            .get("windows")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect())
+            .unwrap_or_default();
+        let windows = match saved {
+            saved if !saved.is_empty() => saved,
             // Single-window builds kept the window's state at the top level.
             _ => vec![WindowSession {
                 focused_space_id: k.strict("focusedSpaceID").map_err(e)?,
@@ -224,13 +230,15 @@ impl FrameRect {
     /// and the size is positive.
     pub fn parse(s: &str) -> Option<FrameRect> {
         let numbers: Vec<f64> = s
-            .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == 'e' || c == 'E'))
+            .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E'))
             .filter(|p| !p.is_empty())
             .map(|p| p.parse::<f64>())
             .collect::<Result<_, _>>()
             .ok()?;
         let [x, y, width, height] = numbers[..] else { return None };
-        (width > 0.0 && height > 0.0).then_some(FrameRect { x, y, width, height })
+        // 1e999 reads as infinity: no window is that big or that far.
+        let finite = numbers.iter().all(|n| n.is_finite());
+        (finite && width > 0.0 && height > 0.0).then_some(FrameRect { x, y, width, height })
     }
 }
 
@@ -246,5 +254,10 @@ mod tests {
         assert_eq!(FrameRect { x: -12.5, y: 0.0, width: 800.0, height: 600.0 }.to_ns_string(), "{{-12.5, 0}, {800, 600}}");
         assert_eq!(FrameRect::parse("{{0, 0}, {0, 0}}"), None);
         assert_eq!(FrameRect::parse("{480, 640}"), None);
+        assert_eq!(FrameRect::parse("{{0, 0}, {1e999, 800}}"), None);
+        assert_eq!(FrameRect::parse("{{0, 0}, {1e+03, 8e+02}}"), Some(FrameRect { x: 0.0, y: 0.0, width: 1000.0, height: 800.0 }));
+        // One window that can't be read costs only itself.
+        let prefs: WindowPrefs = serde_json::from_str(r#"{"windows": [{"id": 5}, {"id": "11111111-1111-1111-1111-111111111111"}]}"#).unwrap();
+        assert_eq!(prefs.windows.len(), 1);
     }
 }

@@ -122,8 +122,7 @@ fn marked_settings_never_ask_arc() {
 /// Cra's aCustomGroupColorAndTheRecentOnesSaveAsTheirDisplayP3Hex, the settings half.
 #[test]
 fn recent_group_colors() {
-    let mut s = AppSettings::default();
-    s.recent_group_colors = vec![GroupColor::Custom(0x12A5A8), GroupColor::Custom(0xA0B020)];
+    let s = AppSettings { recent_group_colors: vec![GroupColor::Custom(0x12A5A8), GroupColor::Custom(0xA0B020)], ..Default::default() };
     let file = to_cra_json(&s).unwrap();
     let v: Value = serde_json::from_str(&file).unwrap();
     assert_eq!(v["recentGroupColors"], serde_json::json!(["#12A5A8", "#A0B020"]));

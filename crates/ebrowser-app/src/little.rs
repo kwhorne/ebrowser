@@ -32,7 +32,7 @@ const OPEN_BUTTON_WIDTH: f64 = 170.0;
 
 pub struct Little {
     pub window: Retained<NSWindow>,
-    page: Option<Retained<WKWebView>>,
+    pub(crate) page: Option<Retained<WKWebView>>,
     /// The address pill: the host, or the whole address while it is edited.
     field: Retained<NSTextField>,
     open_in: Retained<NSButton>,
@@ -214,15 +214,25 @@ impl AppDelegate {
         }
     }
 
-    /// The "Open in" button's menu: the spaces to move the page to.
+    /// The "Open in" button's menu: the spaces to move the page to, in the sidebar's order. Each
+    /// item names its space by id, so a menu made before a space moved still opens the right one.
     fn little_space_menu(&self) -> Retained<NSMenu> {
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
-        let spaces = self.with_doc(|d| d.spaces.iter().map(|s| (s.id, s.title.clone())).collect::<Vec<_>>());
-        for (i, (_, title)) in spaces.iter().enumerate() {
-            ui::context_item(mtm, &menu, &format!("Open in {title}"), sel!(promoteLittleWindowTo:), self.as_any(), i as isize);
+        let spaces = self.with_doc(|d| d.ordered_spaces().iter().map(|s| (s.id, s.title.clone())).collect::<Vec<_>>());
+        for (id, title) in spaces {
+            let item = ui::context_item(mtm, &menu, &format!("Open in {title}"), sel!(promoteLittleWindowTo:), self.as_any(), 0);
+            unsafe { item.setRepresentedObject(Some(&NSString::from_str(&id.to_string()))) };
         }
         menu
+    }
+
+    /// The spaces changed: every Little Window's "Open in" menu lists them again.
+    pub(crate) fn refresh_little_menus(&self) {
+        let buttons: Vec<_> = self.ivars().little.windows.borrow().iter().map(|l| l.open_in.clone()).collect();
+        for b in buttons {
+            unsafe { b.setMenu(Some(&self.little_space_menu())) };
+        }
     }
 
     /// Return in the pill: the address or search typed.

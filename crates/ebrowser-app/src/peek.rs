@@ -318,7 +318,9 @@ impl AppDelegate {
 
     /// Add To Split: the page and the tab it came from, side by side.
     pub(crate) fn peek_add_to_split(&self) {
+        // The tab it came from may have closed since the Peek opened: then it opens as a tab.
         let source = self.ivars().peek.state.borrow().as_ref().and_then(|s| s.source_tab);
+        let source = source.filter(|t| self.with_doc(|d| d.item(*t).is_some_and(|i| i.is_tab())));
         let Some(id) = self.expand_peek() else { return };
         if let Some(source) = source {
             self.select(source);
@@ -368,7 +370,7 @@ impl AppDelegate {
 
 impl AppDelegate {
     /// The tab a page shows, if it is a tab's.
-    fn tab_of_page(&self, page: &WKWebView) -> Option<Id> {
+    pub(crate) fn tab_of_page(&self, page: &WKWebView) -> Option<Id> {
         self.ivars().pages.borrow().iter().find(|(_, p)| &***p == page).map(|(id, _)| *id)
     }
 

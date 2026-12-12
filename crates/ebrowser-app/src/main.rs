@@ -3,6 +3,7 @@
 
 mod command_bar;
 mod favicons;
+mod floating;
 mod drag;
 mod library;
 mod sidebar;
@@ -43,7 +44,7 @@ use ui::{FlippedView, GradientView, ScrimView, add_item, rect, submenu};
 /// Room for the traffic lights above the sidebar's contents.
 const TITLEBAR_INSET: f64 = 38.0;
 /// The gap around the page, where the space's colour shows.
-const PAGE_INSET: f64 = 8.0;
+pub(crate) const PAGE_INSET: f64 = 8.0;
 const NEW_TAB_URL: &str = "about:blank";
 
 fn data_folder() -> PathBuf {
@@ -101,6 +102,7 @@ struct Ivars {
     /// Rows dragged in the sidebar and its edge dragged to resize it.
     drag: drag::DragIvars,
     split: split::SplitIvars,
+    float: floating::FloatIvars,
     /// The panes a split row's menu names, by item tag.
     pane_menu_tabs: RefCell<Vec<Id>>,
 }
@@ -482,6 +484,12 @@ define_class!(
             self.menu_item_enabled(item)
         }
 
+        /// ⌘S.
+        #[unsafe(method(hideOrShowSidebar:))]
+        fn toggle_sidebar_action(&self, _sender: Option<&AnyObject>) {
+            self.toggle_sidebar();
+        }
+
         #[unsafe(method(addSplitView:))]
         fn add_split_view_action(&self, _sender: Option<&AnyObject>) {
             self.add_split_view();
@@ -837,7 +845,9 @@ impl AppDelegate {
         let mut f = sidebar.frame();
         f.size.width = width;
         sidebar.setFrame(f);
-        page_area.setFrame(rect(width, PAGE_INSET, (w - width - PAGE_INSET).max(0.0), (h - 2.0 * PAGE_INSET).max(0.0)));
+        if self.sidebar_visible() {
+            page_area.setFrame(rect(width, PAGE_INSET, (w - width - PAGE_INSET).max(0.0), (h - 2.0 * PAGE_INSET).max(0.0)));
+        }
         // The sidebar's own parts span it.
         let inner = width - 16.0;
         let resize = |view: &NSView, x: f64, w: f64| {
@@ -975,6 +985,10 @@ impl AppDelegate {
         let action = item.action();
         if action == Some(sel!(closeLibrary:)) {
             return self.library_page().is_some();
+        }
+        if action == Some(sel!(hideOrShowSidebar:)) {
+            item.setTitle(&NSString::from_str(self.sidebar_menu_title()));
+            return true;
         }
         let panes = self.ivars().split.shown.borrow().len();
         if action == Some(sel!(splitPane:)) {
@@ -1141,6 +1155,10 @@ impl AppDelegate {
     fn show_no_tab(&self) {
         self.ivars().selected.set(None);
         self.clear_panes();
+        // A hidden sidebar comes out: with no tab, there is nothing else to show.
+        if !self.sidebar_visible() {
+            self.apply_sidebar_layout(true);
+        }
         self.show_address("");
         self.reload_sidebar();
         self.focus_address();
@@ -1405,6 +1423,8 @@ impl AppDelegate {
         // Over the page's edge, so the sidebar's edge can be dragged.
         self.add_resize_handle(sw);
         self.watch_pane_clicks();
+        // As windows.json left it: hidden, the page fills the window.
+        self.apply_sidebar_layout(false);
     }
 
     fn show_address(&self, text: &str) {
@@ -1448,6 +1468,8 @@ impl AppDelegate {
         add_item(mtm, &edit, "Select All", Some(sel!(selectAll:)), "a", cmd);
 
         let view = submenu(mtm, &bar, "View");
+        add_item(mtm, &view, "Hide Sidebar", Some(sel!(hideOrShowSidebar:)), "s", cmd);
+        view.addItem(&NSMenuItem::separatorItem(mtm));
         add_item(mtm, &view, "Reload Page", Some(sel!(reloadPage:)), "r", cmd);
         add_item(mtm, &view, "Back", Some(sel!(goBack:)), "[", cmd);
         add_item(mtm, &view, "Forward", Some(sel!(goForward:)), "]", cmd);

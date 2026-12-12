@@ -44,6 +44,7 @@ impl AppDelegate {
     pub(crate) fn reload_sidebar(&self) {
         let p = self.palette();
         self.apply_palette(&p);
+        self.refresh_floating_ground();
         let Some(list) = self.ivars().sidebar_list.borrow().clone() else { return };
         for view in list.subviews().iter() {
             view.removeFromSuperview();

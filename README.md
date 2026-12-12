@@ -66,8 +66,14 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
 - [x] Sidebar resizing as Arc: 164–500 pt, a slow drag snaps to 228, double click gives 228;
       saved to windows.json
 - [ ] Drag: rows out to other apps or in from them (links), Option-drag to copy, picked
-      (multi-selected) rows, the gap opening under the line;
-      hiding the sidebar when its edge is dragged under 82 pt (it stops at 164)
+      (multi-selected) rows, the gap opening under the line
+- [x] Hide Sidebar (⌘S, or its edge dragged under 82 pt) as Cra: the page fills the window, the
+      window's buttons go, saved per window in windows.json and taken by new windows; Arc's
+      floating sidebar slides out over the page when the pointer rests 0.1 s at the left edge (or
+      beside the window), stays while the pointer is on it or 76 pt past it, a held button or
+      typing in its address field, and goes back after; a window with no tab holds it out
+- [ ] Floating sidebar: Arc's spring and glass material, its own resize handle, ⌃Space reveal,
+      sidebar on the right, slide over a full-screen page
 - [ ] Theme editor, space emoji/icon picker, hover fills, grain texture, Peek of closed folders
 - [x] Command bar (⌘T new tab, ⌘L current tab, "New Tab" row): Cra's scoring, ranking, dedupe,
       inline and typed-site completion, learned picks; open tabs, archive, history, popular sites,

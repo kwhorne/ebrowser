@@ -72,6 +72,8 @@ struct Resizing {
     last_x: f64,
     last_time: Instant,
     width: f64,
+    /// The width when the drag began, kept when the sidebar is dragged away.
+    start_width: f64,
 }
 
 #[derive(Default)]
@@ -290,7 +292,7 @@ impl AppDelegate {
         }
         let width = self.tab_sidebar_width();
         *self.ivars().drag.resizing.borrow_mut() =
-            Some(Resizing { resize: SidebarResize::new(width), start_x: x, last_x: x, last_time: Instant::now(), width });
+            Some(Resizing { resize: SidebarResize::new(width), start_x: x, last_x: x, last_time: Instant::now(), width, start_width: width });
         true
     }
 
@@ -304,13 +306,23 @@ impl AppDelegate {
             r.last_x = x;
             r.last_time = now;
             // ebrowser cannot hide its sidebar yet: under Arc's hiding width it stays at the narrowest.
-            r.width = match r.resize.update(x - r.start_x, speed) {
-                ResizeOutcome::Width(w) => w,
-                ResizeOutcome::Hidden => width::MINIMUM,
-            };
-            r.width
+            match r.resize.update(x - r.start_x, speed) {
+                ResizeOutcome::Width(w) => {
+                    r.width = w;
+                    Some(w)
+                }
+                ResizeOutcome::Hidden => None,
+            }
         };
-        self.sidebar_resize_to(width, false);
+        match width {
+            Some(width) => self.sidebar_resize_to(width, false),
+            // Under Arc's hiding width the sidebar goes, at the width it had.
+            None => {
+                let Some(r) = self.ivars().drag.resizing.borrow_mut().take() else { return };
+                self.sidebar_resize_to(r.start_width, true);
+                self.hide_sidebar_by_drag();
+            }
+        }
     }
 
     fn sidebar_resize_ended(&self) {
@@ -334,6 +346,10 @@ impl AppDelegate {
     }
 
     // MARK: Dragging rows
+
+    pub(crate) fn is_dragging_row(&self) -> bool {
+        self.ivars().drag.dragging.borrow().is_some()
+    }
 
     /// A press on the row or tile with `tag` moved: picks it up. False for what cannot move.
     fn sidebar_drag_began(&self, tag: isize) -> bool {

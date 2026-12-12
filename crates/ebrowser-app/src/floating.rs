@@ -1,0 +1,260 @@
+//! Hiding the sidebar, after Cra: View ▸ Hide Sidebar (⌘S), or its edge dragged under 82 pt. The
+//! page then fills the window, the window's buttons go, and the sidebar slides out over the page
+//! (Arc's floating sidebar) when the pointer rests at the window's left edge, going back when the
+//! pointer leaves it. A window with no tab keeps it out.
+
+use std::cell::{Cell, RefCell};
+use std::ptr::NonNull;
+use std::time::Instant;
+
+use block2::RcBlock;
+use ebrowser_core::drag::Frame;
+use ebrowser_core::floating::{OffEdge, OffEdgeStep, RevealDwell, SidebarMode, SidebarPresentation, geometry, window_buttons_hidden};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, Message};
+use objc2_app_kit::{
+    NSAnimatablePropertyContainer, NSAnimationContext, NSApplication, NSBox, NSEvent, NSView, NSWindow, NSWindowButton, NSWindowOrderingMode,
+};
+use objc2_foundation::NSTimer;
+
+use crate::AppDelegate;
+use crate::ui::{self, rect};
+
+/// Arc's slide out.
+const REVEAL_DURATION: f64 = 0.22;
+
+pub struct FloatIvars {
+    /// The sidebar is out over the page.
+    out: Cell<bool>,
+    dwell: RefCell<RevealDwell>,
+    off_edge: RefCell<OffEdge>,
+    timer: RefCell<Option<Retained<NSTimer>>>,
+    /// Under the sidebar while it floats: its own ground, as it no longer sits on the window's.
+    backdrop: RefCell<Option<Retained<NSBox>>>,
+    clock: Instant,
+}
+
+impl Default for FloatIvars {
+    fn default() -> Self {
+        FloatIvars {
+            out: Cell::new(false),
+            dwell: RefCell::default(),
+            off_edge: RefCell::default(),
+            timer: RefCell::default(),
+            backdrop: RefCell::default(),
+            clock: Instant::now(),
+        }
+    }
+}
+
+fn app_delegate(mtm: MainThreadMarker) -> Option<Retained<AppDelegate>> {
+    let delegate = NSApplication::sharedApplication(mtm).delegate()?;
+    let any: &AnyObject = ProtocolObject::as_ref(&*delegate);
+    Some(any.downcast_ref::<AppDelegate>()?.retain())
+}
+
+fn window_buttons(window: &NSWindow, hidden: bool) {
+    for b in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+        if let Some(button) = window.standardWindowButton(b) {
+            button.setHidden(hidden);
+        }
+    }
+}
+
+impl AppDelegate {
+    /// Whether this window docks its sidebar (windows.json's `sidebarVisible`).
+    pub(crate) fn sidebar_visible(&self) -> bool {
+        let Some(id) = self.ivars().window_id.get() else { return true };
+        self.ivars().prefs.borrow().window(id).is_none_or(|w| w.sidebar_visible)
+    }
+
+    fn presentation(&self) -> SidebarPresentation {
+        SidebarPresentation::new(self.sidebar_visible(), self.ivars().selected.get().is_some(), false, false)
+    }
+
+    /// ⌘S: hides the sidebar or docks it again; new windows open as it is now.
+    pub(crate) fn toggle_sidebar(&self) {
+        let Some(id) = self.ivars().window_id.get() else { return };
+        let visible = !self.sidebar_visible();
+        self.ivars().prefs.borrow_mut().choose_sidebar(visible, id);
+        self.save_windows();
+        self.ivars().float.out.set(false);
+        self.apply_sidebar_layout(false);
+    }
+
+    /// The sidebar's edge dragged under Arc's hiding width.
+    pub(crate) fn hide_sidebar_by_drag(&self) {
+        if self.sidebar_visible() {
+            self.toggle_sidebar();
+        }
+    }
+
+    /// Lays the window out for the sidebar docked, hidden or out over the page.
+    pub(crate) fn apply_sidebar_layout(&self, animated: bool) {
+        let (Some(window), Some(sidebar), Some(page_area)) =
+            (self.ivars().window.borrow().clone(), self.ivars().sidebar.borrow().clone(), self.ivars().page_area.borrow().clone())
+        else {
+            return;
+        };
+        let Some(content) = window.contentView() else { return };
+        let (w, h) = (content.bounds().size.width, content.bounds().size.height);
+        let width = sidebar.frame().size.width;
+        let docked = self.sidebar_visible();
+        let held = self.presentation().mode == SidebarMode::HeldOpen;
+        if held && !docked {
+            self.ivars().float.out.set(true);
+        }
+        let out = !docked && self.ivars().float.out.get();
+        let inset = crate::PAGE_INSET;
+        if docked {
+            page_area.setFrame(rect(width, inset, (w - width - inset).max(0.0), (h - 2.0 * inset).max(0.0)));
+            sidebar.setFrame(rect(0.0, 0.0, width, h));
+            content.addSubview_positioned_relativeTo(&sidebar, NSWindowOrderingMode::Below, Some(&page_area));
+        } else {
+            page_area.setFrame(rect(inset, inset, (w - 2.0 * inset).max(0.0), (h - 2.0 * inset).max(0.0)));
+            content.addSubview_positioned_relativeTo(&sidebar, NSWindowOrderingMode::Above, None);
+        }
+        self.style_floating(&sidebar, !docked);
+        let m = geometry::MARGIN;
+        let target = if docked {
+            rect(0.0, 0.0, width, h)
+        } else if out {
+            rect(m, m, width, h - 2.0 * m)
+        } else {
+            rect(-width - 2.0 * m, m, width, h - 2.0 * m)
+        };
+        if animated && !docked {
+            let duration = if out { REVEAL_DURATION } else { geometry::HIDE_DURATION };
+            let block = RcBlock::new(move |ctx: NonNull<NSAnimationContext>| {
+                let ctx = unsafe { ctx.as_ref() };
+                ctx.setDuration(duration);
+                sidebar.animator().setFrame(target);
+            });
+            NSAnimationContext::runAnimationGroup(&block);
+        } else {
+            sidebar.setFrame(target);
+        }
+        window_buttons(&window, window_buttons_hidden(!docked && !out, false, false));
+        if let Some(handle) = self.ivars().drag.handle.borrow().as_ref() {
+            handle.setHidden(!docked || self.library_page().is_some());
+        }
+        self.layout_panes();
+        self.watch_edge(!docked);
+    }
+
+    /// While it floats, the sidebar has its own rounded ground and a soft shadow.
+    fn style_floating(&self, sidebar: &NSView, floating: bool) {
+        let p = self.palette();
+        let mtm = self.mtm();
+        if self.ivars().float.backdrop.borrow().is_none() {
+            let b = ui::fill_box(mtm, sidebar.bounds(), None, geometry::CORNER_RADIUS);
+            b.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable);
+            sidebar.addSubview_positioned_relativeTo(&b, NSWindowOrderingMode::Below, None);
+            *self.ivars().float.backdrop.borrow_mut() = Some(b);
+        }
+        // The top colour as it shows over the window's material, made solid: over a page there is
+        // no material under it.
+        let ground = ebrowser_core::palette::Rgba { a: 1.0, ..p.ground };
+        if let Some(b) = self.ivars().float.backdrop.borrow().as_ref() {
+            b.setFillColor(&ui::ns_color(ground));
+            b.setBorderWidth(if floating { 0.5 } else { 0.0 });
+            b.setBorderColor(&ui::ns_color(ebrowser_core::palette::Rgba { a: 0.12, ..p.text_primary }));
+            b.setFrame(sidebar.bounds());
+            b.setHidden(!floating);
+        }
+        sidebar.setWantsLayer(true);
+        if let Some(layer) = sidebar.layer() {
+            layer.setShadowOpacity(if floating { if p.is_dark { 0.45 } else { 0.18 } } else { 0.0 });
+            layer.setShadowRadius(12.0);
+        }
+    }
+
+    /// Samples the pointer 60 times a second while the sidebar is hidden.
+    fn watch_edge(&self, on: bool) {
+        let running = self.ivars().float.timer.borrow().is_some();
+        if on == running {
+            return;
+        }
+        if !on {
+            if let Some(t) = self.ivars().float.timer.borrow_mut().take() {
+                t.invalidate();
+            }
+            return;
+        }
+        let block = RcBlock::new(|_: NonNull<NSTimer>| {
+            if let Some(app) = MainThreadMarker::new().and_then(app_delegate) {
+                app.edge_tick();
+            }
+        });
+        let timer = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0 / 60.0, true, &block) };
+        *self.ivars().float.timer.borrow_mut() = Some(timer);
+    }
+
+    fn edge_tick(&self) {
+        let Some(window) = self.ivars().window.borrow().clone() else { return };
+        if self.sidebar_visible() || !window.isVisible() {
+            return;
+        }
+        let f = window.frame();
+        let bounds = Frame { x: f.origin.x, y: f.origin.y, width: f.size.width, height: f.size.height };
+        let p = NSEvent::mouseLocation();
+        let now = self.ivars().float.clock.elapsed().as_secs_f64();
+        let width = self.ivars().sidebar.borrow().as_ref().map_or(0.0, |s| s.frame().size.width);
+        let out = self.ivars().float.out.get();
+        let margin = geometry::ARC_MARGIN.min(crate::PAGE_INSET);
+        if !out {
+            // Only while ebrowser is in front, and the pointer is on this window, not another over it.
+            let active = NSApplication::sharedApplication(self.mtm()).isActive();
+            let on_window = || {
+                let inside = p.x >= f.origin.x && p.x <= f.origin.x + f.size.width;
+                !inside || NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(p, 0, self.mtm()) == window.windowNumber()
+            };
+            let in_strip = active && geometry::should_reveal(p.x, p.y, &bounds, false, margin) && on_window();
+            let dwell = self.ivars().float.dwell.borrow_mut().sample(in_strip, now);
+            let beside = active && self.ivars().float.off_edge.borrow_mut().sample(p.x, p.y, &bounds, width, now) == OffEdgeStep::Reveal;
+            if dwell || beside {
+                self.ivars().float.dwell.borrow_mut().reset();
+                self.ivars().float.off_edge.borrow_mut().reset();
+                self.ivars().float.out.set(true);
+                self.apply_sidebar_layout(true);
+            }
+            return;
+        }
+        if !self.presentation().may_retract || self.sidebar_keeps_out() {
+            return;
+        }
+        let buttons = NSEvent::pressedMouseButtons();
+        if geometry::should_hide(p.x, p.y, &bounds, width, buttons, false, margin) {
+            self.ivars().float.out.set(false);
+            self.apply_sidebar_layout(true);
+        }
+    }
+
+    /// Something of the sidebar's own is open: typing in its address field, or a row picked up.
+    fn sidebar_keeps_out(&self) -> bool {
+        let editing = self.ivars().window.borrow().as_ref().and_then(|w| w.firstResponder()).is_some_and(|r| {
+            let field = self.ivars().address.borrow().clone();
+            field.is_some_and(|f| {
+                let editor = f.currentEditor();
+                editor.is_some_and(|e| std::ptr::eq(Retained::as_ptr(&e).cast::<AnyObject>(), (&*r as *const objc2_app_kit::NSResponder).cast::<AnyObject>()))
+            })
+        });
+        editing || self.is_dragging_row()
+    }
+
+    /// The floating ground follows the space's colours.
+    pub(crate) fn refresh_floating_ground(&self) {
+        if self.sidebar_visible() {
+            return;
+        }
+        if let Some(sidebar) = self.ivars().sidebar.borrow().clone() {
+            self.style_floating(&sidebar, true);
+        }
+    }
+
+    /// For the menu: "Hide Sidebar" or "Show Sidebar".
+    pub(crate) fn sidebar_menu_title(&self) -> &'static str {
+        if self.sidebar_visible() { "Hide Sidebar" } else { "Show Sidebar" }
+    }
+}

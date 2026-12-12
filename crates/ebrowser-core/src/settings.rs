@@ -108,7 +108,7 @@ impl AutoArchiveThreshold {
 
     /// The shortest threshold that archives no sooner than `days`.
     pub fn from_days(days: i64) -> AutoArchiveThreshold {
-        Self::ALL.into_iter().find(|t| t.seconds() >= days * 86400).unwrap_or(AutoArchiveThreshold::OneHundredEightyDays)
+        Self::ALL.into_iter().find(|t| t.seconds() >= days.saturating_mul(86400)).unwrap_or(AutoArchiveThreshold::OneHundredEightyDays)
     }
 }
 

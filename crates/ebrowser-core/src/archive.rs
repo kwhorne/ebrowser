@@ -204,8 +204,13 @@ impl SidebarDocument {
     /// Every tab under `container`, folders and splits opened up, in sidebar order.
     pub fn tabs_under(&self, container: Id) -> Vec<&SidebarItem> {
         let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::from([container]);
         let mut stack: Vec<Id> = self.item(container).map(|c| c.children.iter().rev().copied().collect()).unwrap_or_default();
         while let Some(id) = stack.pop() {
+            // Each item once: children that loop end here.
+            if !seen.insert(id) {
+                continue;
+            }
             let Some(item) = self.item(id) else { continue };
             if item.is_tab() {
                 out.push(item);

@@ -357,16 +357,19 @@ impl AppDelegate {
             Err(e) => return e,
         };
         let Some(own) = self.own_key() else { return "Passwords: ebrowser could not use its Keychain item.".into() };
-        let arc = passwords::chromium_key(&secret);
+        let Some(arc) = passwords::chromium_key(&secret) else { return "Arc's Keychain secret is unusable.".into() };
         match passwords::read_chromium_logins(&dir.join("User Data"), &arc) {
             Ok(found) => {
                 let r = self.ivars().logins.store.borrow_mut().import(&found, &own, "Arc");
                 self.save_logins();
+                let mut text = format!("{} {}", r.added, plural(r.added, "password", "passwords"));
                 if r.kept > 0 {
-                    format!("{} {} ({} already saved).", r.added, plural(r.added, "password", "passwords"), r.kept)
-                } else {
-                    format!("{} {}.", r.added, plural(r.added, "password", "passwords"))
+                    text += &format!(" ({} already saved)", r.kept);
                 }
+                if r.failed > 0 {
+                    text += &format!("; {} could not be encrypted", r.failed);
+                }
+                text + "."
             }
             Err(passwords::ReadError::NotFound) => "No saved passwords in Arc.".into(),
             Err(passwords::ReadError::Unreadable(e)) => format!("Could not read Arc's passwords ({e})."),

@@ -16,3 +16,4 @@ regex.workspace = true
 url = "2"
 percent-encoding = "2"
 rusqlite = "0.40.2"
+aes-gcm = "0.11.1"

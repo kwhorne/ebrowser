@@ -142,8 +142,28 @@ define_class!(
         }
 
         /// Coming back to the app is when Arc's archive pass catches up with idle Today tabs.
+        /// A click on the Dock icon with no window open brings the browser window back.
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn should_handle_reopen(&self, _app: &NSApplication, visible: bool) -> bool {
+            if !visible {
+                self.show_main_window();
+            }
+            true
+        }
+
+        #[unsafe(method(applicationDidResignActive:))]
+        fn did_resign_active(&self, _notification: &NSNotification) {
+            self.update_edge_watch();
+        }
+
+        #[unsafe(method(showMainWindow:))]
+        fn show_main_window_action(&self, _sender: Option<&AnyObject>) {
+            self.show_main_window();
+        }
+
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _notification: &NSNotification) {
+            self.update_edge_watch();
             if self.ivars().doc.borrow().is_some() {
                 let archived = self.auto_archive();
                 if archived > 0 {
@@ -158,8 +178,16 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, notification: &NSNotification) {
             let window = notification.object().and_then(|o| o.downcast::<NSWindow>().ok());
-            if window.is_some_and(|w| self.little_window_closed(&w)) {
+            if window.as_ref().is_some_and(|w| self.little_window_closed(w)) {
                 return;
+            }
+            let main = window.as_ref().is_some_and(|w| self.ivars().window.borrow().as_ref().is_some_and(|m| m == w));
+            if main {
+                // Nothing to show it over while it is closed.
+                self.close_peek(false);
+                self.dismiss_save_prompt();
+                self.close_command_bar();
+                self.watch_edge(false);
             }
             self.save_windows();
         }
@@ -282,6 +310,11 @@ define_class!(
             _features: &WKWindowFeatures,
         ) -> Option<Retained<WKWebView>> {
             self.new_window_page(web_view, configuration, action)
+        }
+
+        #[unsafe(method(webViewDidClose:))]
+        fn web_view_did_close(&self, web_view: &WKWebView) {
+            self.page_closed_itself(web_view);
         }
     }
 
@@ -1238,14 +1271,29 @@ impl AppDelegate {
 
     /// Pages that left the sidebar stop.
     fn forget_pages(&self, ids: &[Id]) {
-        // The panes on screen are laid out again next time.
-        self.ivars().split.shown.borrow_mut().clear();
-        let mut pages = self.ivars().pages.borrow_mut();
-        for id in ids {
-            if let Some(page) = pages.remove(id) {
-                page.removeFromSuperview();
-            }
+        let gone: Vec<Retained<WKWebView>> = {
+            let mut pages = self.ivars().pages.borrow_mut();
+            ids.iter().filter_map(|id| pages.remove(id)).collect()
+        };
+        // Panes on screen stay laid out unless one of them went.
+        if ids.iter().any(|id| self.ivars().split.shown.borrow().contains(id)) {
+            self.ivars().split.shown.borrow_mut().clear();
         }
+        for page in gone {
+            self.retire_page(&page);
+        }
+    }
+
+    /// A page leaving for good: stopped, cut off from ebrowser's delegates, taken off screen, and
+    /// anything it had pending about a password dropped.
+    pub(crate) fn retire_page(&self, page: &WKWebView) {
+        unsafe {
+            page.stopLoading();
+            page.setNavigationDelegate(None);
+            page.setUIDelegate(None);
+        }
+        page.removeFromSuperview();
+        self.forget_logins_for_page(page);
     }
 
     /// ⌘W. A Today tab goes to the Archive and the tab below it (else above) is shown. A pinned
@@ -1611,6 +1659,10 @@ impl AppDelegate {
         let app_menu = submenu(mtm, &bar, "ebrowser");
         add_item(mtm, &app_menu, "Settings…", Some(sel!(showSettings:)), ",", cmd);
         app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+        add_item(mtm, &app_menu, "Hide ebrowser", Some(sel!(hide:)), "h", cmd);
+        add_item(mtm, &app_menu, "Hide Others", Some(sel!(hideOtherApplications:)), "h", cmd | NSEventModifierFlags::Option);
+        add_item(mtm, &app_menu, "Show All", Some(sel!(unhideAllApplications:)), "", NSEventModifierFlags::empty());
+        app_menu.addItem(&NSMenuItem::separatorItem(mtm));
         add_item(mtm, &app_menu, "Quit ebrowser", Some(sel!(terminate:)), "q", cmd);
 
         let file = submenu(mtm, &bar, "File");
@@ -1683,7 +1735,22 @@ impl AppDelegate {
         add_item(mtm, &themes, "Auto (follows macOS)", Some(sel!(setTheme:)), "", NSEventModifierFlags::empty()).setTag(999);
         add_item(mtm, &spaces, "Delete Space…", Some(sel!(deleteSpace:)), "", NSEventModifierFlags::empty());
 
-        NSApplication::sharedApplication(mtm).setMainMenu(Some(&bar));
+        let window_menu = submenu(mtm, &bar, "Window");
+        add_item(mtm, &window_menu, "Minimize", Some(sel!(performMiniaturize:)), "m", cmd);
+        add_item(mtm, &window_menu, "Zoom", Some(sel!(performZoom:)), "", NSEventModifierFlags::empty());
+        window_menu.addItem(&NSMenuItem::separatorItem(mtm));
+        add_item(mtm, &window_menu, "Browser Window", Some(sel!(showMainWindow:)), "", NSEventModifierFlags::empty());
+
+        let app = NSApplication::sharedApplication(mtm);
+        app.setMainMenu(Some(&bar));
+        app.setWindowsMenu(Some(&window_menu));
+    }
+
+    /// The browser window, back on screen after it was closed.
+    fn show_main_window(&self) {
+        let Some(window) = self.ivars().window.borrow().clone() else { return };
+        window.makeKeyAndOrderFront(None);
+        self.update_edge_watch();
     }
 }
 

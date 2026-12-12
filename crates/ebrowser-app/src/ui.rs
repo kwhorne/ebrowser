@@ -293,3 +293,14 @@ pub fn ask(mtm: MainThreadMarker, message: &str, info: &str, confirm: &str, fiel
     let answer = alert.runModal();
     (answer == NSAlertFirstButtonReturn).then(|| inputs.iter().map(|f| f.stringValue().to_string().trim().to_string()).collect())
 }
+
+/// Runs `f` once on the main run loop after `delay`.
+pub fn after(delay: std::time::Duration, f: impl FnOnce() + 'static) {
+    let f = std::cell::Cell::new(Some(f));
+    let block = block2::RcBlock::new(move |_: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+        if let Some(f) = f.take() {
+            f();
+        }
+    });
+    unsafe { objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(delay.as_secs_f64(), false, &block) };
+}

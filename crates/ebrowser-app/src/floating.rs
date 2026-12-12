@@ -140,7 +140,16 @@ impl AppDelegate {
             handle.setHidden(!docked || self.library_page().is_some());
         }
         self.layout_panes();
-        self.watch_edge(!docked);
+        self.update_edge_watch();
+    }
+
+    /// The edge is watched only while the sidebar is hidden and ebrowser's window is on screen in
+    /// the app in front: no 60 Hz ticks in the background or with the window closed.
+    pub(crate) fn update_edge_watch(&self) {
+        let mtm = self.mtm();
+        let active = objc2_app_kit::NSApplication::sharedApplication(mtm).isActive();
+        let shown = self.ivars().window.borrow().as_ref().is_some_and(|w| w.isVisible());
+        self.watch_edge(active && shown && !self.sidebar_visible());
     }
 
     /// While it floats, the sidebar has its own rounded ground and a soft shadow.
@@ -171,7 +180,7 @@ impl AppDelegate {
     }
 
     /// Samples the pointer 60 times a second while the sidebar is hidden.
-    fn watch_edge(&self, on: bool) {
+    pub(crate) fn watch_edge(&self, on: bool) {
         let running = self.ivars().float.timer.borrow().is_some();
         if on == running {
             return;

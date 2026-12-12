@@ -14,8 +14,8 @@ use ebrowser_core::{Id, Timestamp};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
-use objc2_app_kit::{NSApplication, NSCursor, NSEvent, NSEventMask, NSEventTrackingRunLoopMode, NSEventType, NSView};
-use objc2_foundation::{NSDate, NSPoint, NSRect, NSSize};
+use objc2_app_kit::{NSApplication, NSCursor, NSEvent, NSEventMask, NSEventType, NSView};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use crate::AppDelegate;
 use crate::ui::{self, rect};
@@ -92,15 +92,22 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let (Some(window), Some(app)) = (self.window(), app_delegate(self.mtm())) else { return };
+            // Laid out again mid-drag, the divider may leave its superview: it lives until the
+            // press ends.
+            let _alive = self.retain();
             let (index, horizontal) = self.ivars().get();
             let along = |p: NSPoint| if horizontal { p.x } else { -p.y };
             let start = along(event.locationInWindow());
             app.split_divider_began(index, start);
             let mask = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
             loop {
-                let until = NSDate::dateWithTimeIntervalSinceNow(1.0 / 60.0);
-                let event = unsafe { window.nextEventMatchingMask_untilDate_inMode_dequeue(mask, Some(&until), NSEventTrackingRunLoopMode, true) };
-                let Some(event) = event else { continue };
+                let Some(event) = crate::drag::next_event(&window, mask) else {
+                    if crate::drag::left_button_up() {
+                        app.split_divider_ended();
+                        return;
+                    }
+                    continue;
+                };
                 app.split_divider_moved(along(event.locationInWindow()));
                 if event.r#type() == NSEventType::LeftMouseUp {
                     app.split_divider_ended();

@@ -1010,16 +1010,19 @@ impl SidebarDocument {
 
     /// Takes `id` and everything under it out of the sidebar. Returns what it took, `id` first.
     pub fn remove_item(&mut self, id: Id) -> Vec<SidebarItem> {
+        // Each item once, so a file whose children loop can't make this run forever.
         let mut doomed = vec![id];
+        let mut seen: std::collections::HashSet<Id> = doomed.iter().copied().collect();
         let mut i = 0;
         while i < doomed.len() {
             if let Some(item) = self.item(doomed[i]) {
-                doomed.extend(item.children.iter().copied());
+                let fresh: Vec<Id> = item.children.iter().copied().filter(|c| seen.insert(*c)).collect();
+                doomed.extend(fresh);
             }
             i += 1;
         }
         for item in &mut self.items {
-            item.children.retain(|c| *c != id);
+            item.children.retain(|c| !seen.contains(c));
         }
         let mut taken = Vec::new();
         for d in &doomed {
@@ -1063,5 +1066,25 @@ mod tests {
         assert!(doc.item(inner).is_none());
         assert_eq!(doc.item(today).unwrap().children, vec![b, a, c]);
         assert!(doc.add_tab(Id::new(), "x", true).is_none());
+    }
+
+    #[test]
+    fn children_that_loop_end() {
+        let mut doc = SidebarDocument::fresh();
+        let today = doc.spaces[0].today_container_id;
+        let a = SidebarItem::new_folder("A", Some(today));
+        let b = SidebarItem::new_folder("B", Some(a.id));
+        let (a_id, b_id) = (a.id, b.id);
+        doc.items.push(a);
+        doc.items.push(b);
+        doc.item_mut(today).unwrap().children.push(a_id);
+        doc.item_mut(a_id).unwrap().children.push(b_id);
+        // A corrupt file: B holds A again.
+        doc.item_mut(b_id).unwrap().children.push(a_id);
+        let tab = doc.add_tab(b_id, "https://t.example", false).unwrap();
+        assert_eq!(doc.tabs_under(today).iter().map(|i| i.id).collect::<Vec<_>>(), vec![tab]);
+        let taken = doc.remove_item(a_id);
+        assert_eq!(taken.len(), 3);
+        assert!(doc.item(today).unwrap().children.is_empty());
     }
 }

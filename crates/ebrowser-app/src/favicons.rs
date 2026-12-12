@@ -331,9 +331,10 @@ fn allowed(url: &str, origin: &str) -> bool {
     if !favicon::may_fetch(url, origin) {
         return false;
     }
-    let Some(host) = ebrowser_core::url::host(url) else { return false };
+    // The host both parsers agree on; a name that doesn't resolve is refused (may_connect).
+    let Some(host) = favicon::fetch_host(url) else { return false };
     let addresses: Vec<String> =
-        (host, 0u16).to_socket_addrs().map(|a| a.map(|a| a.ip().to_string()).collect()).unwrap_or_default();
+        (host.as_str(), 0u16).to_socket_addrs().map(|a| a.map(|a| a.ip().to_string()).collect()).unwrap_or_default();
     favicon::may_connect(&addresses, origin)
 }
 
@@ -456,8 +457,14 @@ impl AppDelegate {
             let Some(href) = href else { return };
             let page = page.clone();
             if href.starts_with("data:") {
-                let icon = data_url(&href).filter(|d| favicon::is_icon(d));
-                on_main(move |app| app.page_icon_arrived(tab, &page, icon));
+                // As big as a fetched icon may be, and decoded off the main thread.
+                if href.len() > favicon::ICON_LIMIT * 4 / 3 + 256 {
+                    return;
+                }
+                std::thread::spawn(move || {
+                    let icon = data_url(&href).filter(|d| d.len() <= favicon::ICON_LIMIT && favicon::is_icon(d));
+                    on_main(move |app| app.page_icon_arrived(tab, &page, icon));
+                });
                 return;
             }
             if !matches!(href.split(':').next(), Some("http" | "https")) {

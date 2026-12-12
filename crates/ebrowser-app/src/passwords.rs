@@ -4,14 +4,15 @@
 //! with the saved login for that frame's own origin, never one the page names.
 
 use std::cell::{OnceCell, RefCell};
+use std::time::Instant;
 
 use ebrowser_core::Timestamp;
-use ebrowser_core::passwords::{self, Key, LoginStore, SaveOffer};
+use ebrowser_core::passwords::{self, LoginKey, LoginStore, SaveOffer};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_foundation::{NSDictionary, NSObject, NSObjectProtocol, NSString};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSBox, NSBoxType, NSButton, NSColor, NSFont, NSTitlePosition};
+use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSButton, NSColor, NSFont, NSTitlePosition};
 use objc2_web_kit::{
     WKContentWorld, WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKUserScript, WKUserScriptInjectionTime,
     WKWebView, WKWebViewConfiguration,
@@ -26,34 +27,45 @@ const OWN_ACCOUNT: &str = "ebrowser";
 const ARC_SERVICE: &str = "Arc Safe Storage";
 const ARC_ACCOUNT: &str = "Arc";
 
-/// Finds the form's password field and the user field before it; on focus asks for a login,
-/// and fills the pair it is given. Values are set through the input's own setter and announced,
-/// so frameworks that watch input events see them.
+/// Finds the form's password field and the user field before it; when the user (never the page:
+/// `isTrusted`) focuses one that is visible, asks for a login; the app asks the user before it
+/// fills. Values are set through the input's own setter and announced, so frameworks that watch
+/// input events see them.
 const SCRIPT: &str = r#"
 (() => {
   if (window.top !== window) return;
   const kinds = ['text', 'email', 'tel', ''];
   let pair = null;
+  // Shown and big enough to see: a page can't have a hidden field filled.
+  const seen = (el) => {
+    if (!el.isConnected || el.offsetParent === null) return false;
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    return r.width >= 4 && r.height >= 4 && s.visibility === 'visible' && Number(s.opacity) > 0.1;
+  };
   function find(from) {
     const scope = from.form || document;
-    const pw = scope.querySelector('input[type="password"]:not([autocomplete="new-password"])');
+    const pw = Array.from(scope.querySelectorAll('input[type="password"]:not([autocomplete="new-password"])')).find(seen);
     if (!pw) return null;
     const inputs = Array.from(scope.querySelectorAll('input'));
     const user = inputs.slice(0, inputs.indexOf(pw)).reverse()
-      .find(i => kinds.includes((i.getAttribute('type') || '').toLowerCase()) && i.offsetParent !== null) || null;
+      .find(i => kinds.includes((i.getAttribute('type') || '').toLowerCase()) && seen(i)) || null;
     return { pw, user };
   }
+  let asked = null;
   document.addEventListener('focusin', (e) => {
     const t = e.target;
-    if (!(t instanceof HTMLInputElement)) return;
+    if (!e.isTrusted || !(t instanceof HTMLInputElement)) return;
     const f = find(t);
-    if (!f || (t !== f.pw && t !== f.user) || f.pw.value) return;
+    if (!f || (t !== f.pw && t !== f.user) || f.pw.value || asked === f.pw) return;
+    // Asked once per field: the user said no, or it was filled.
+    asked = f.pw;
     pair = f;
     window.webkit.messageHandlers.ebrowserLogins.postMessage({ kind: 'fill', typed: f.user ? f.user.value : '' });
   }, true);
-  // A sign-in: the form sent, a button clicked or Enter in it. A button that only shows the
-  // password is harmless: nothing is offered until the page moves on or its form goes. A form with three password
-  // fields changes a password (the new one is the second); with two it makes an account.
+  // A sign-in, by the user's own hand: the form sent, a button that sends it clicked, or Enter
+  // in it. Nothing is offered until the page moves on or its form goes. A form with three
+  // password fields changes a password (the new one is the second); with two it makes an account.
   let sent = '';
   let watching = null;
   function capture(form) {
@@ -82,20 +94,27 @@ const SCRIPT: &str = r#"
       }
     }, 500);
   }
-  document.addEventListener('submit', (e) => capture(e.target), true);
+  document.addEventListener('submit', (e) => { if (e.isTrusted) capture(e.target); }, true);
+  // A button that only shows the password, cancels or goes back is not a sign-in.
+  const notSending = /\b(show|hide|reveal|vis|skjul|cancel|avbryt|back|tilbake|forgot|glemt)\b/i;
   document.addEventListener('click', (e) => {
+    if (!e.isTrusted) return;
     const b = e.target instanceof Element ? e.target.closest('button, input[type="submit"], [role="button"]') : null;
     if (!b) return;
+    const type = (b.getAttribute('type') || '').toLowerCase();
+    if (type === 'reset') return;
+    const label = [b.textContent, b.getAttribute('aria-label'), b.getAttribute('title'), b.value].filter(Boolean).join(' ');
+    if (notSending.test(label)) return;
     const form = b.form || b.closest('form');
     if ((form || document).querySelector('input[type="password"]')) capture(form);
   }, true);
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' || !(e.target instanceof HTMLInputElement)) return;
+    if (!e.isTrusted || e.key !== 'Enter' || !(e.target instanceof HTMLInputElement)) return;
     const form = e.target.form;
     if ((form || document).querySelector('input[type="password"]')) capture(form);
   }, true);
   window.__ebrowserFill = (username, password) => {
-    if (!pair) return;
+    if (!pair || !seen(pair.pw)) return;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     const put = (el, v) => {
       setter.call(el, v);
@@ -130,8 +149,10 @@ pub struct LoginIvars {
     /// The "Save password?" card while it shows, and what it offers.
     prompt: RefCell<Option<(Retained<NSBox>, PendingLogin)>>,
     controller: OnceCell<Retained<WKUserContentController>>,
-    /// ebrowser's key, read from the Keychain once.
-    key: OnceCell<Option<Key>>,
+    /// ebrowser's key, read from the Keychain once it can be: a refusal is asked again next time.
+    key: RefCell<Option<LoginKey>>,
+    /// The page a fill is being asked for, so one question shows at a time.
+    asking: RefCell<Option<Retained<WKWebView>>>,
 }
 
 define_class!(
@@ -197,13 +218,46 @@ fn own_secret() -> Option<String> {
 }
 
 impl AppDelegate {
-    pub(crate) fn own_key(&self) -> Option<Key> {
-        *self.ivars().logins.key.get_or_init(|| own_secret().map(|s| passwords::chromium_key(&s)))
+    pub(crate) fn own_key(&self) -> Option<LoginKey> {
+        if let Some(key) = self.ivars().logins.key.borrow().clone() {
+            return Some(key);
+        }
+        let key = own_secret().and_then(|s| LoginKey::from_secret(&s))?;
+        *self.ivars().logins.key.borrow_mut() = Some(key.clone());
+        // Entries from before v20 move over the first time the key is at hand.
+        let moved = self.ivars().logins.store.borrow_mut().migrate(&key);
+        if moved > 0 {
+            self.save_logins();
+        }
+        Some(key)
     }
 
     pub(crate) fn load_logins(&self) {
         let (store, _) = crate::load_file(&data_folder().join("logins.json"), LoginStore::default);
         *self.ivars().logins.store.borrow_mut() = store;
+    }
+
+    /// A page closed or gone: what it had pending, its card and its question go with it, its
+    /// password with them.
+    pub(crate) fn forget_logins_for_page(&self, page: &WKWebView) {
+        let logins = &self.ivars().logins;
+        let pending = logins.pending.borrow().as_ref().is_some_and(|p| &*p.page == page);
+        if pending {
+            logins.pending.borrow_mut().take();
+        }
+        let shown = logins.prompt.borrow().as_ref().is_some_and(|(_, p)| &*p.page == page);
+        if shown {
+            self.dismiss_save_prompt();
+        }
+    }
+
+    /// A sign-in not offered within its time is dropped, and its password with it.
+    pub(crate) fn expire_pending_login(&self) {
+        let logins = &self.ivars().logins;
+        let stale = logins.pending.borrow().as_ref().is_some_and(|p| p.at.elapsed() >= PENDING_FOR);
+        if stale {
+            logins.pending.borrow_mut().take();
+        }
     }
 
     pub(crate) fn save_logins(&self) {
@@ -269,7 +323,8 @@ impl AppDelegate {
         match field("kind").as_str() {
             "submit" => self.sign_in_seen(&page, &realm, &field("username"), &field("password")),
             "settled" => self.offer_pending(&page),
-            _ => self.fill_login(&page, &frame, &realm, &field("typed")),
+            "fill" => self.fill_login(&page, &frame, &realm, &field("typed")),
+            _ => {}
         }
     }
 
@@ -289,7 +344,14 @@ impl AppDelegate {
             username: username.to_string(),
             password: password.to_string(),
             offer,
-            at: std::time::Instant::now(),
+            at: Instant::now(),
+        });
+        // Dropped after its time even if the page never moves on.
+        let weak = objc2::rc::Weak::from(self);
+        crate::ui::after(PENDING_FOR + std::time::Duration::from_secs(1), move || {
+            if let Some(app) = weak.load() {
+                app.expire_pending_login();
+            }
         });
     }
 
@@ -307,18 +369,52 @@ impl AppDelegate {
         }
     }
 
+    /// The user focused a login field: asks before anything goes into the page, naming the site
+    /// and the user, and fills only on Fill.
     fn fill_login(&self, page: &WKWebView, frame: &objc2_web_kit::WKFrameInfo, realm: &str, typed: &str) {
+        if self.ivars().logins.asking.borrow().is_some() {
+            return;
+        }
+        let candidate = {
+            let store = self.ivars().logins.store.borrow();
+            let matches = store.matching(realm);
+            passwords::pick(&matches, typed).map(|l| l.id)
+        };
+        let Some(id) = candidate else { return };
         let Some(key) = self.own_key() else { return };
         let login = {
             let store = self.ivars().logins.store.borrow();
-            let matches = store.matching(realm);
-            passwords::pick(&matches, typed).and_then(|l| l.password(&key).map(|p| (l.username.clone(), p)))
+            store.logins.iter().find(|l| l.id == id).and_then(|l| l.password(&key).map(|p| (l.username.clone(), p)))
         };
         let Some((username, password)) = login else { return };
+        let Some(window) = page.window() else { return };
+        let mtm = self.mtm();
+        let site = ebrowser_core::url::host(realm).unwrap_or(realm).to_string();
+        let who = if username.is_empty() { "the saved password".to_string() } else { username.clone() };
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str(&format!("Fill in {who} for {site}?")));
+        alert.setInformativeText(&NSString::from_str("ebrowser fills a saved password only when you ask it to."));
+        alert.addButtonWithTitle(&NSString::from_str("Fill"));
+        alert.addButtonWithTitle(&NSString::from_str("Not Now"));
+        *self.ivars().logins.asking.borrow_mut() = Some(page.retain());
+        let weak = objc2::rc::Weak::from(self);
+        let page = page.retain();
+        let frame = frame.retain();
+        let handler = block2::RcBlock::new(move |answer: objc2_app_kit::NSModalResponse| {
+            let Some(app) = weak.load() else { return };
+            app.ivars().logins.asking.borrow_mut().take();
+            if answer == NSAlertFirstButtonReturn {
+                app.put_login(&page, &frame, &username, &password);
+            }
+        });
+        alert.beginSheetModalForWindow_completionHandler(&window, Some(&handler));
+    }
+
+    fn put_login(&self, page: &WKWebView, frame: &objc2_web_kit::WKFrameInfo, username: &str, password: &str) {
         let mtm = self.mtm();
         let world = unsafe { WKContentWorld::defaultClientWorld(mtm) };
         let keys = [NSString::from_str("username"), NSString::from_str("password")];
-        let values: [Retained<AnyObject>; 2] = [NSString::from_str(&username).into(), NSString::from_str(&password).into()];
+        let values: [Retained<AnyObject>; 2] = [NSString::from_str(username).into(), NSString::from_str(password).into()];
         let args = NSDictionary::from_retained_objects(&[&*keys[0], &*keys[1]], &values);
         unsafe {
             page.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
@@ -417,7 +513,10 @@ impl AppDelegate {
                     store.update_password(id, &pending.password, &key, Timestamp::now());
                 }
                 (ANSWER_SAVE, _) => {
-                    store.save(&pending.realm, &pending.origin_url, &pending.username, &pending.password, &key, Timestamp::now());
+                    if store.save(&pending.realm, &pending.origin_url, &pending.username, &pending.password, &key, Timestamp::now()).is_none() {
+                        eprintln!("ebrowser: the password could not be encrypted, so it was not saved");
+                        return;
+                    }
                 }
                 (ANSWER_NEVER, _) => store.never(&pending.realm),
                 _ => return,

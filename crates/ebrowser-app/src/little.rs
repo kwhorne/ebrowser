@@ -283,10 +283,11 @@ impl AppDelegate {
     pub(crate) fn little_window_closed(&self, window: &NSWindow) -> bool {
         let Some(index) = self.little_index(window) else { return false };
         let l = self.ivars().little.windows.borrow_mut().remove(index);
+        // Its size is kept however it closes, moved to a space too.
+        let size = window.frame().size;
+        self.ivars().prefs.borrow_mut().little_window_size = Some(format!("{{{}, {}}}", size.width, size.height));
+        self.save_windows();
         if let Some(page) = &l.page {
-            let size = window.frame().size;
-            self.ivars().prefs.borrow_mut().little_window_size = Some(format!("{{{}, {}}}", size.width, size.height));
-            self.save_windows();
             if !l.promoted {
                 let url = unsafe { page.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string());
                 let title = unsafe { page.title() }.map(|s| s.to_string()).unwrap_or_default();
@@ -295,8 +296,7 @@ impl AppDelegate {
                     self.save_archive();
                 }
             }
-            unsafe { page.stopLoading() };
-            page.removeFromSuperview();
+            self.retire_page(page);
         }
         true
     }

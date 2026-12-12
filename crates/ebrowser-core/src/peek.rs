@@ -90,6 +90,7 @@ pub mod trigger {
         if !new_tab || shift_click {
             return false;
         }
+        // WebKit loads the page (never ebrowser), under its own rules on what a page may open.
         Url::parse(url).ok().is_some_and(|u| matches!(u.scheme(), "http" | "https" | "file"))
     }
 }

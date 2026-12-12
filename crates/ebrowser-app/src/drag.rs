@@ -109,9 +109,14 @@ fn app_delegate(mtm: MainThreadMarker) -> Option<Retained<AppDelegate>> {
 }
 
 /// The next mouse event of a press, or None after a 60th of a second without one.
-fn next_event(window: &NSWindow, mask: NSEventMask) -> Option<Retained<NSEvent>> {
+pub(crate) fn next_event(window: &NSWindow, mask: NSEventMask) -> Option<Retained<NSEvent>> {
     let until = NSDate::dateWithTimeIntervalSinceNow(1.0 / 60.0);
     unsafe { window.nextEventMatchingMask_untilDate_inMode_dequeue(mask, Some(&until), NSEventTrackingRunLoopMode, true) }
+}
+
+/// A press whose mouse-up never came (⌘Tab, Mission Control): the left button is up anyway.
+pub(crate) fn left_button_up() -> bool {
+    NSEvent::pressedMouseButtons() & 1 == 0
 }
 
 define_class!(
@@ -129,6 +134,10 @@ define_class!(
                 unsafe { msg_send![super(self), mouseDown: event] }
                 return;
             };
+            // The sidebar may be rebuilt while the press lasts, taking this row out: it stays
+            // alive until the press ends, and the row it picks up is the one pressed.
+            let _alive = self.retain();
+            let row = self.tag();
             let start = event.locationInWindow();
             let mask = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp | NSEventMask::KeyDown;
             let mut dragging = false;
@@ -136,7 +145,16 @@ define_class!(
             loop {
                 let event = next_event(&window, mask);
                 let point = window.mouseLocationOutsideOfEventStream();
+                let released = event.is_none() && left_button_up();
                 match event.as_ref().map(|e| e.r#type()) {
+                    _ if released => {
+                        // The mouse-up was lost: put down where the pointer is, without a click.
+                        self.highlight(false);
+                        if dragging {
+                            app.sidebar_drag_ended(point, false);
+                        }
+                        return;
+                    }
                     Some(NSEventType::LeftMouseUp) => {
                         self.highlight(false);
                         if dragging {
@@ -161,7 +179,7 @@ define_class!(
                 }
                 if !dragging && (point.x - start.x).hypot(point.y - start.y) > DRAG_START {
                     self.highlight(false);
-                    dragging = app.sidebar_drag_began(self.tag());
+                    dragging = app.sidebar_drag_began(row);
                 }
                 if dragging {
                     app.sidebar_drag_moved(point);
@@ -211,11 +229,12 @@ define_class!(
             if !app.sidebar_resize_began(event.locationInWindow().x) {
                 return;
             }
+            let _alive = self.retain();
             let mask = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
             loop {
                 let event = next_event(&window, mask);
                 let point = window.mouseLocationOutsideOfEventStream();
-                if event.as_ref().is_some_and(|e| e.r#type() == NSEventType::LeftMouseUp) {
+                if event.as_ref().is_some_and(|e| e.r#type() == NSEventType::LeftMouseUp) || (event.is_none() && left_button_up()) {
                     app.sidebar_resize_ended();
                     return;
                 }

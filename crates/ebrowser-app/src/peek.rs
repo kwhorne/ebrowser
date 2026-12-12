@@ -199,10 +199,14 @@ impl AppDelegate {
             }
         });
         let timer = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0 / 60.0, true, &block) };
-        if let Some(s) = self.ivars().peek.state.borrow_mut().as_mut() {
-            if let Some(old) = s.timer.replace(timer) {
-                old.invalidate();
+        match self.ivars().peek.state.borrow_mut().as_mut() {
+            Some(s) => {
+                if let Some(old) = s.timer.replace(timer) {
+                    old.invalidate();
+                }
             }
+            // No Peek to step: the timer would run on its own forever.
+            None => timer.invalidate(),
         }
         self.peek_frame(0.0, closing);
     }
@@ -248,6 +252,7 @@ impl AppDelegate {
         if let Some(t) = s.timer {
             t.invalidate();
         }
+        self.retire_page(&s.page);
         s.card.removeFromSuperview();
         s.column.removeFromSuperview();
         s.veil.removeFromSuperview();
@@ -324,7 +329,8 @@ impl AppDelegate {
     /// A page from a Peek or a Little Window as a tab at the top of Today in `space` (the space
     /// shown when None), keeping its page as it is.
     pub(crate) fn adopt_page(&self, page: Retained<WKWebView>, space: Option<Id>) -> Option<Id> {
-        let url = unsafe { page.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+        // A page WebKit is about to load has no address yet: about:blank until it commits one.
+        let url = unsafe { page.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).filter(|u| !u.is_empty()).unwrap_or_else(|| "about:blank".into());
         let title = unsafe { page.title() }.map(|s| s.to_string()).unwrap_or_default();
         let space = space.or(self.ivars().space.get())?;
         let today = self.with_doc(|d| d.space(space).map(|s| s.today_container_id))?;
@@ -400,7 +406,9 @@ impl AppDelegate {
     }
 
     /// A page's pop-up or target=_blank link: a Peek from a pinned tab, a Little Window on a
-    /// ⌥⌘-click, a new tab out of a Peek, the same page in a Little Window, else a new tab.
+    /// ⌥⌘-click, else a new tab. WebKit makes each page with the configuration it gives and loads
+    /// it itself, so the opener keeps its handle (sign-in pop-ups answer through it) and WebKit's
+    /// own rules on what a page may open apply; ebrowser never loads the address for it.
     pub(crate) fn new_window_page(&self, web_view: &WKWebView, configuration: &WKWebViewConfiguration, action: &objc2_web_kit::WKNavigationAction) -> Option<Retained<WKWebView>> {
         let url = unsafe { action.request().URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
         let page = unsafe { web_view.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
@@ -419,21 +427,37 @@ impl AppDelegate {
                 return self.open_peek(&url, Some(tab), Some(configuration));
             }
         } else if self.peek_page().is_some_and(|p| &*p == web_view) {
-            if ebrowser_core::peek::trigger::leaves_peek(&url, shift, true) {
-                self.close_peek(false);
-                self.open_tab(&url);
+            // A new-tab link in the Peek leaves it for a tab; a Shift-click stays out.
+            if !ebrowser_core::peek::trigger::leaves_peek(&url, shift, true) {
+                return None;
             }
-            return None;
-        } else if self.is_little_page(web_view).is_some() {
-            if !url.is_empty() {
-                crate::load(web_view, &url);
+            self.close_peek(false);
+        }
+        self.open_popup_tab(configuration)
+    }
+
+    /// A tab for a page WebKit opens, at the top of the focused space's Today, shown.
+    fn open_popup_tab(&self, configuration: &WKWebViewConfiguration) -> Option<Retained<WKWebView>> {
+        let mtm = self.mtm();
+        let page = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, configuration) };
+        unsafe { page.setAllowsBackForwardNavigationGestures(true) };
+        let id = self.adopt_page(page.clone(), None)?;
+        self.select(id);
+        Some(page)
+    }
+
+    /// A page closed itself (`window.close()`, as a sign-in pop-up does when it is done).
+    pub(crate) fn page_closed_itself(&self, web_view: &WKWebView) {
+        if self.peek_page().is_some_and(|p| &*p == web_view) {
+            self.close_peek(true);
+        } else if let Some(i) = self.is_little_page(web_view) {
+            let window = self.ivars().little.windows.borrow().get(i).map(|l| l.window.clone());
+            if let Some(w) = window {
+                w.performClose(None);
             }
-            return None;
+        } else if let Some(tab) = self.tab_of_page(web_view) {
+            self.close(tab);
         }
-        if !url.is_empty() {
-            self.open_tab(&url);
-        }
-        None
     }
 
     /// The page the keys go to: a Little Window's when one has them, the Peek's, else the tab's.

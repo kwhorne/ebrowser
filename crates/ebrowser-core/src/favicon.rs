@@ -217,18 +217,48 @@ pub fn may_fetch(url: &str, origin: &str) -> bool {
     if !matches!(scheme(url).as_str(), "http" | "https") {
         return false;
     }
-    let Some(host) = url::host(url).filter(|h| !h.is_empty()) else { return false };
-    !is_local(host) || is_local(url::host(origin).unwrap_or(""))
+    let Some(host) = fetch_host(url) else { return false };
+    !is_local(&host) || origin_is_local(origin)
 }
 
-/// The same for the addresses a host resolved to: a public name may not lead to a local address.
+/// The host a request to `url` goes to, only when parsers can't disagree on it: WHATWG's (which
+/// reads `\\` as `/`) and Foundation's must name the same host, and the address holds nothing
+/// they treat differently.
+pub fn fetch_host(url: &str) -> Option<String> {
+    if url.contains('\\') || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let parsed = ::url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let whatwg = parsed.host_str()?.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    let foundation = url::host(url)?.to_ascii_lowercase();
+    (!whatwg.is_empty() && whatwg == foundation).then_some(whatwg)
+}
+
+/// A page that is on this machine or its network itself, by its own address. A page without a
+/// host (about:blank, data:, file:) is not.
+fn origin_is_local(origin: &str) -> bool {
+    ::url::Url::parse(origin).ok().filter(|u| matches!(u.scheme(), "http" | "https")).and_then(|u| u.host_str().map(str::to_string)).is_some_and(|h| is_local(&h))
+}
+
+/// The same for the addresses a host resolved to: a public name may not lead to a local address,
+/// and a name that resolved to nothing is refused.
 pub fn may_connect(addresses: &[String], origin: &str) -> bool {
-    is_local(url::host(origin).unwrap_or("")) || !addresses.iter().any(|a| is_local(a))
+    if origin_is_local(origin) {
+        return true;
+    }
+    !addresses.is_empty() && !addresses.iter().any(|a| is_local(a))
 }
 
-/// This machine, its network, or a name only it can resolve.
+/// This machine, its network, a name only it can resolve, or an address that is not a public
+/// unicast one. An address that can't be read is treated as local.
 pub fn is_local(host: &str) -> bool {
     let mut name = host.to_lowercase();
+    if name.is_empty() {
+        return true;
+    }
     if name.starts_with('[') && name.ends_with(']') {
         name = name[1..name.len() - 1].to_string();
     }
@@ -238,12 +268,8 @@ pub fn is_local(host: &str) -> bool {
     if name.contains(':') {
         // A resolved link-local address names its interface: fe80::1%en0.
         let bare = name.split('%').next().unwrap_or("");
-        let Ok(v6) = bare.parse::<Ipv6Addr>() else { return false };
-        let b = v6.octets();
-        if b[..10].iter().all(|x| *x == 0) && b[10] == 0xff && b[11] == 0xff {
-            return is_local_v4(u32::from_be_bytes([b[12], b[13], b[14], b[15]]));
-        }
-        return (b[..15].iter().all(|x| *x == 0) && b[15] <= 1) || b[0] & 0xfe == 0xfc || (b[0] == 0xfe && b[1] & 0xc0 == 0x80);
+        let Ok(v6) = bare.parse::<Ipv6Addr>() else { return true };
+        return is_local_v6(v6.octets());
     }
     if let Some(v4) = inet_aton(&name) {
         return is_local_v4(v4);
@@ -282,17 +308,43 @@ fn inet_aton(s: &str) -> Option<u32> {
     Some((v | last) as u32)
 }
 
+/// Every IPv4 range that is not public unicast: this network, private, loopback, link-local,
+/// shared (CGNAT), IETF protocol, documentation, benchmarking, multicast, reserved and broadcast.
 fn is_local_v4(a: u32) -> bool {
-    const RANGES: [(u32, u32); 7] = [
+    const RANGES: [(u32, u32); 13] = [
         (0x0000_0000, 8),
         (0x0A00_0000, 8),
+        (0x6440_0000, 10),
         (0x7F00_0000, 8),
         (0xA9FE_0000, 16),
         (0xAC10_0000, 12),
+        (0xC000_0000, 24),
+        (0xC000_0200, 24),
         (0xC0A8_0000, 16),
-        (0x6440_0000, 10),
+        (0xC612_0000, 15),
+        (0xC633_6400, 24),
+        (0xCB00_7100, 24),
+        (0xE000_0000, 3),
     ];
     RANGES.iter().any(|(net, bits)| a >> (32 - bits) == net >> (32 - bits))
+}
+
+/// IPv6: unspecified, loopback, IPv4-mapped, -compatible and -translated (NAT64) addresses by
+/// their IPv4 address, 6to4 by the one it carries, unique local, link- and site-local, multicast,
+/// and documentation.
+fn is_local_v6(b: [u8; 16]) -> bool {
+    let v4 = |at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    if b[..10].iter().all(|x| *x == 0) && ((b[10] == 0xff && b[11] == 0xff) || (b[10] == 0 && b[11] == 0)) {
+        // ::ffff:a.b.c.d, ::a.b.c.d, and :: and ::1 (which read as 0.0.0.x).
+        return is_local_v4(v4(12));
+    }
+    if b[..12] == [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0] {
+        return is_local_v4(v4(12));
+    }
+    if b[0] == 0x20 && b[1] == 0x02 {
+        return is_local_v4(v4(2));
+    }
+    b[0] & 0xfe == 0xfc || (b[0] == 0xfe && b[1] & 0x80 == 0x80) || b[0] == 0xff || (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8)
 }
 
 /// Whether the bytes are an icon: PNG, JPEG, GIF, ICO, WebP, BMP, or SVG.
@@ -597,5 +649,28 @@ mod tests {
         q.finished(&first.host);
         assert!(!q.want(&row("https://b.example/", true)), "asked once");
         assert_eq!(q.next_fetch().unwrap().origin, "https://a.example/x");
+    }
+
+    #[test]
+    fn refuses_what_parsers_read_differently_and_every_non_public_address() {
+        // WHATWG reads the backslash as a slash: the host would be 127.0.0.1.
+        assert!(!may_fetch("http://127.0.0.1\\@example.com/favicon.ico", "https://example.com/"));
+        assert!(fetch_host("http://127.0.0.1\\@example.com/").is_none());
+        // A page without a host is not local, so it can't reach this machine.
+        for origin in ["", "about:blank", "data:text/html,x", "file:///Users/me/a.html"] {
+            assert!(!may_fetch("http://127.0.0.1/x.ico", origin), "{origin}");
+            assert!(!may_connect(&["127.0.0.1".into()], origin), "{origin}");
+        }
+        // A name that resolved to nothing is refused.
+        assert!(!may_connect(&[], "https://example.com/"));
+        assert!(may_connect(&["93.184.215.14".into()], "https://example.com/"));
+        for local in ["224.0.0.1", "239.1.2.3", "255.255.255.255", "198.18.0.1", "192.0.0.8", "::127.0.0.1", "::", "64:ff9b::7f00:1", "2002:7f00:1::", "ff02::1", "fec0::1", "not:an:address", ""] {
+            assert!(is_local(local), "{local}");
+        }
+        for public in ["8.8.8.8", "2606:4700:4700::1111", "64:ff9b::808:808", "2002:808:808::"] {
+            assert!(!is_local(public), "{public}");
+        }
+        // A local page may fetch from its own network.
+        assert!(may_fetch("http://192.168.1.10/favicon.ico", "http://192.168.1.1/"));
     }
 }

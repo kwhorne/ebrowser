@@ -134,7 +134,12 @@ pub fn keeps_address(url: &str) -> bool {
 fn ref_date(v: Option<&Value>) -> Timestamp {
     const REFERENCE: i64 = 978_307_200;
     match v.and_then(Value::as_f64) {
-        Some(s) => DateTime::<Utc>::from_timestamp(REFERENCE + s as i64, 0).map(Timestamp::from).unwrap_or_else(Timestamp::now),
+        Some(s) if s.is_finite() => (s as i64)
+            .checked_add(REFERENCE)
+            .and_then(|t| DateTime::<Utc>::from_timestamp(t, 0))
+            .map(Timestamp::from)
+            .unwrap_or_else(Timestamp::now),
+        Some(_) => Timestamp::now(),
         None => Timestamp::now(),
     }
 }
@@ -169,10 +174,21 @@ fn child_ids(item: &Map<String, Value>) -> Vec<String> {
 
 struct Converter<'a> {
     items: HashMap<String, &'a Map<String, Value>>,
+    /// The items being converted on the way down: one met again is a loop in Arc's file.
+    path: std::cell::RefCell<HashSet<String>>,
 }
 
 impl Converter<'_> {
     fn convert(&self, id: &str) -> Option<ImportedItem> {
+        if !self.path.borrow_mut().insert(id.to_string()) {
+            return None;
+        }
+        let out = self.convert_item(id);
+        self.path.borrow_mut().remove(id);
+        out
+    }
+
+    fn convert_item(&self, id: &str) -> Option<ImportedItem> {
         let it = self.items.get(id)?;
         let data = obj(it.get("data"))?;
         let custom = string(it.get("title"));
@@ -264,7 +280,7 @@ pub fn arc_plan(sidebar: &[u8], archive: Option<&[u8]>) -> Result<ImportPlan, Im
     let Some(main) = main else { return Ok(plan) };
     // A damaged file can list an id twice: the later entry wins, as when Arc decodes it.
     let items: HashMap<String, &Map<String, Value>> = pairs(main.get("items")).into_iter().collect();
-    let conv = Converter { items };
+    let conv = Converter { items, path: Default::default() };
 
     // Favorites (topApps): one container per profile, shared by that profile's spaces.
     let mut favorites_by_profile: Vec<(Value, Vec<ImportedItem>)> = Vec::new();
@@ -577,8 +593,12 @@ fn free_title(doc: &SidebarDocument, title: &str) -> String {
 
 fn urls_under(doc: &SidebarDocument, container: Id) -> HashSet<String> {
     let mut out = HashSet::new();
+    let mut seen = HashSet::new();
     let mut stack = vec![container];
     while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
         if let Some(item) = doc.item(id) {
             if let Some(t) = item.tab() {
                 out.insert(t.url.clone());

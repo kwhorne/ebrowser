@@ -2,8 +2,9 @@
 //! sidebar's width range and the drag of its edge (`SidebarWidth`, `SidebarResize`), and paging to
 //! the next space while a row is held at the sidebar's edge (`SidebarEdgeDrag`).
 
-use crate::Id;
 use crate::sidebar::SidebarDocument;
+use crate::split::SplitHold;
+use crate::{Id, Timestamp};
 
 /// Arc's sidebar widths: 164–500 pt.
 pub mod width {
@@ -184,14 +185,27 @@ pub struct Sections {
     pub today_top: f64,
     /// Half the space between rows: a pointer that far past a row still counts as on it.
     pub half_spacing: f64,
+    /// How many panes a split takes.
+    pub pane_limit: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropTarget {
     /// Into `parent` at `index` among its children (before the move).
     Insert { parent: Id, index: usize },
-    /// Into a folder, at its top.
+    /// Into a folder, at its top, or into a split as its last pane.
     Into(Id),
+    /// A split with the tab `with`, the dragged tab on its leading side or its trailing one.
+    Split { with: Id, leading: bool },
+}
+
+/// The pointer over the list: its y, whether it is on the leading half of the row (for the side a
+/// split takes), and the time in seconds (for the rest before a split).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropPointer {
+    pub y: f64,
+    pub leading: bool,
+    pub now: f64,
 }
 
 /// Where a drop at the pointer goes, and the insertion line to draw for it.
@@ -204,21 +218,38 @@ pub struct DropPlace {
 }
 
 impl SidebarDocument {
-    /// Where `dragged` goes when dropped at `y` over `rows` (Cra's `resolve`, without its splits,
+    /// Where `dragged` goes when dropped at the pointer over `rows` (Cra's `resolve`, without its
     /// cards and live folders): the top and bottom quarters of a row insert before and after it;
     /// a folder's middle takes the row in at its top, and the bottom quarter of an open folder
-    /// goes in first; a tab's middle reorders by its halves. Off the rows, the gap between Pinned
-    /// and Today splits them.
-    pub fn resolve_drop(&self, dragged: Id, y: f64, rows: &[HitRow], sections: &Sections) -> DropPlace {
+    /// goes in first. A tab's middle, once a tab has rested there (`hold`), makes a split with it
+    /// on the side the pointer is; until then its halves reorder. A split's middle takes a tab as
+    /// a new pane while it has room. Off the rows, the gap between Pinned and Today splits them.
+    pub fn resolve_drop(&self, dragged: Id, at: DropPointer, rows: &[HitRow], sections: &Sections, hold: &mut SplitHold) -> DropPlace {
+        let y = at.y;
         let half = sections.half_spacing;
         let inside = |id: Id, ancestor: Id| id == ancestor || self.is_under(id, ancestor);
+        let dragged_tab = self.item(dragged).is_some_and(|i| i.is_tab());
+        let mut holding = None;
         let mut target = if let Some(r) = rows.iter().find(|r| y >= r.top - half && y < r.bottom() + half) {
             let f = (y - r.top) / r.height.max(1.0);
+            let middle = (0.25..0.75).contains(&f);
             let before = DropTarget::Insert { parent: r.parent, index: r.index };
             let after = DropTarget::Insert { parent: r.parent, index: r.index + 1 };
             let item = self.item(r.item);
             if inside(r.item, dragged) {
                 None
+            } else if middle && dragged_tab && item.is_some_and(|i| i.is_tab()) && sections.pane_limit >= 2 {
+                holding = Some(r.item);
+                Some(if hold.over(Some(r.item), at.now) {
+                    DropTarget::Split { with: r.item, leading: at.leading }
+                } else if f < 0.5 {
+                    before
+                } else {
+                    after
+                })
+            } else if middle && dragged_tab && item.is_some_and(|i| i.is_split()) {
+                // A full split takes no more.
+                (item.map_or(0, |i| i.children.len()) < sections.pane_limit).then_some(DropTarget::Into(r.item))
             } else if item.is_some_and(|i| i.is_folder()) {
                 Some(if f < 0.25 {
                     before
@@ -239,6 +270,10 @@ impl SidebarDocument {
             let index = if y < first { 0 } else { self.children(sections.today).len() };
             Some(DropTarget::Insert { parent: sections.today, index })
         };
+
+        if holding.is_none() {
+            hold.over(None, at.now);
+        }
 
         // Dropping next to itself, or a folder into itself, changes nothing.
         match target {
@@ -277,10 +312,12 @@ impl SidebarDocument {
 
     /// Moves `dragged` where `target` says: in at the place, or into the folder's top. Returns
     /// whether anything moved.
-    pub fn apply_drop(&mut self, dragged: Id, target: DropTarget, folder_cards: bool) -> bool {
+    pub fn apply_drop(&mut self, dragged: Id, target: DropTarget, folder_cards: bool, pane_limit: usize, now: Timestamp) -> bool {
         match target {
             DropTarget::Insert { parent, index } => self.move_item(dragged, parent, Some(index), folder_cards),
+            DropTarget::Into(split) if self.item(split).is_some_and(|i| i.is_split()) => self.add_to_split(split, dragged, None, pane_limit),
             DropTarget::Into(folder) => self.move_item(dragged, folder, Some(0), folder_cards),
+            DropTarget::Split { with, leading } => self.combine_into_split(dragged, with, leading, pane_limit, now).is_some(),
         }
     }
 
@@ -374,6 +411,10 @@ mod tests {
         assert_eq!(SidebarEdgeDrag::target(0, 1, Next), None);
     }
 
+    fn now() -> Timestamp {
+        "2026-12-12T10:00:00Z".parse().unwrap()
+    }
+
     struct Fixture {
         doc: SidebarDocument,
         pinned: Id,
@@ -399,6 +440,10 @@ mod tests {
         Fixture { doc, pinned, today, folder, in_folder, a, b, c }
     }
 
+    fn at(y: f64) -> DropPointer {
+        DropPointer { y, leading: true, now: 0.0 }
+    }
+
     fn layout(f: &Fixture, folder_open: bool) -> (Vec<HitRow>, Sections) {
         let row = |item, parent, index, depth, top| HitRow { item, parent, index, depth, top, height: 32.0 };
         let mut rows = vec![row(f.folder, f.pinned, 0, 0, 0.0)];
@@ -412,7 +457,7 @@ mod tests {
         for (i, t) in [f.a, f.b, f.c].into_iter().enumerate() {
             rows.push(row(t, f.today, i, 0, today_top + i as f64 * 36.0));
         }
-        (rows, Sections { pinned: f.pinned, today: f.today, pinned_top: 0.0, pinned_bottom, today_top, half_spacing: 2.0 })
+        (rows, Sections { pinned: f.pinned, today: f.today, pinned_top: 0.0, pinned_bottom, today_top, half_spacing: 2.0, pane_limit: 4 })
     }
 
     #[test]
@@ -421,48 +466,48 @@ mod tests {
         let (rows, sections) = layout(&f, false);
         let a_top = rows.iter().find(|r| r.item == f.a).unwrap().top;
         // a's own row, and the gap right after it: no change.
-        assert_eq!(f.doc.resolve_drop(f.a, a_top + 10.0, &rows, &sections).target, None);
-        assert_eq!(f.doc.resolve_drop(f.a, a_top + 30.0, &rows, &sections).target, None);
+        assert_eq!(f.doc.resolve_drop(f.a, at(a_top + 10.0), &rows, &sections, &mut SplitHold::default()).target, None);
+        assert_eq!(f.doc.resolve_drop(f.a, at(a_top + 30.0), &rows, &sections, &mut SplitHold::default()).target, None);
         // c on b's top half: before b; on b's bottom half: after b, which is where c is.
         let b_top = a_top + 36.0;
-        let place = f.doc.resolve_drop(f.c, b_top + 5.0, &rows, &sections);
+        let place = f.doc.resolve_drop(f.c, at(b_top + 5.0), &rows, &sections, &mut SplitHold::default());
         assert_eq!(place.target, Some(DropTarget::Insert { parent: f.today, index: 1 }));
         assert_eq!(place.line, Some((b_top - 2.0, 0)));
-        assert_eq!(f.doc.resolve_drop(f.c, b_top + 20.0, &rows, &sections).target, None);
+        assert_eq!(f.doc.resolve_drop(f.c, at(b_top + 20.0), &rows, &sections, &mut SplitHold::default()).target, None);
         // On the closed folder: its quarters go before and after it, its middle in.
-        assert_eq!(f.doc.resolve_drop(f.a, 4.0, &rows, &sections).target, Some(DropTarget::Insert { parent: f.pinned, index: 0 }));
-        assert_eq!(f.doc.resolve_drop(f.a, 16.0, &rows, &sections).target, Some(DropTarget::Into(f.folder)));
-        assert_eq!(f.doc.resolve_drop(f.a, 30.0, &rows, &sections).target, Some(DropTarget::Insert { parent: f.pinned, index: 1 }));
+        assert_eq!(f.doc.resolve_drop(f.a, at(4.0), &rows, &sections, &mut SplitHold::default()).target, Some(DropTarget::Insert { parent: f.pinned, index: 0 }));
+        assert_eq!(f.doc.resolve_drop(f.a, at(16.0), &rows, &sections, &mut SplitHold::default()).target, Some(DropTarget::Into(f.folder)));
+        assert_eq!(f.doc.resolve_drop(f.a, at(30.0), &rows, &sections, &mut SplitHold::default()).target, Some(DropTarget::Insert { parent: f.pinned, index: 1 }));
         // The gap between the sections: above its middle the end of Pinned, below it Today's top.
-        assert_eq!(f.doc.resolve_drop(f.b, 40.0, &rows, &sections).target, Some(DropTarget::Insert { parent: f.pinned, index: 1 }));
-        assert_eq!(f.doc.resolve_drop(f.c, 70.0, &rows, &sections).target, Some(DropTarget::Insert { parent: f.today, index: 0 }));
+        assert_eq!(f.doc.resolve_drop(f.b, at(40.0), &rows, &sections, &mut SplitHold::default()).target, Some(DropTarget::Insert { parent: f.pinned, index: 1 }));
+        assert_eq!(f.doc.resolve_drop(f.c, at(70.0), &rows, &sections, &mut SplitHold::default()).target, Some(DropTarget::Insert { parent: f.today, index: 0 }));
         // Past the last row: the end of Today, unless that is where it is.
-        assert_eq!(f.doc.resolve_drop(f.a, 900.0, &rows, &sections).target, Some(DropTarget::Insert { parent: f.today, index: 3 }));
-        assert_eq!(f.doc.resolve_drop(f.c, 900.0, &rows, &sections).target, None);
+        assert_eq!(f.doc.resolve_drop(f.a, at(900.0), &rows, &sections, &mut SplitHold::default()).target, Some(DropTarget::Insert { parent: f.today, index: 3 }));
+        assert_eq!(f.doc.resolve_drop(f.c, at(900.0), &rows, &sections, &mut SplitHold::default()).target, None);
     }
 
     #[test]
     fn an_open_folder_takes_rows_at_its_bottom_quarter_and_never_itself() {
         let f = fixture();
         let (rows, sections) = layout(&f, true);
-        let place = f.doc.resolve_drop(f.a, 30.0, &rows, &sections);
+        let place = f.doc.resolve_drop(f.a, at(30.0), &rows, &sections, &mut SplitHold::default());
         assert_eq!(place.target, Some(DropTarget::Insert { parent: f.folder, index: 0 }));
         assert_eq!(place.line, Some((34.0, 1)), "the line indented one level, over the folder's first row");
         // The folder over its own row or its child: nowhere.
-        assert_eq!(f.doc.resolve_drop(f.folder, 40.0, &rows, &sections).target, None);
-        assert_eq!(f.doc.resolve_drop(f.folder, 16.0, &rows, &sections).target, None);
+        assert_eq!(f.doc.resolve_drop(f.folder, at(40.0), &rows, &sections, &mut SplitHold::default()).target, None);
+        assert_eq!(f.doc.resolve_drop(f.folder, at(16.0), &rows, &sections, &mut SplitHold::default()).target, None);
     }
 
     #[test]
     fn drops_apply_through_move_item() {
         let mut f = fixture();
-        assert!(f.doc.apply_drop(f.c, DropTarget::Insert { parent: f.today, index: 0 }, false));
+        assert!(f.doc.apply_drop(f.c, DropTarget::Insert { parent: f.today, index: 0 }, false, 4, now()));
         assert_eq!(f.doc.item(f.today).unwrap().children, vec![f.c, f.a, f.b]);
-        assert!(f.doc.apply_drop(f.a, DropTarget::Into(f.folder), false));
+        assert!(f.doc.apply_drop(f.a, DropTarget::Into(f.folder), false, 4, now()));
         assert_eq!(f.doc.item(f.folder).unwrap().children, vec![f.a, f.in_folder]);
         // Into Pinned, a tab's page becomes its home.
         f.doc.tab_mut(f.b).unwrap().url = "https://b.example/later".into();
-        assert!(f.doc.apply_drop(f.b, DropTarget::Insert { parent: f.pinned, index: 0 }, false));
+        assert!(f.doc.apply_drop(f.b, DropTarget::Insert { parent: f.pinned, index: 0 }, false, 4, now()));
         assert_eq!(f.doc.item(f.b).unwrap().tab().unwrap().saved_url, "https://b.example/later");
     }
 
@@ -476,5 +521,31 @@ mod tests {
         assert_eq!(f.doc.tile_drop(f.b, favorites, 0, false), None, "after a is where b is");
         assert_eq!(f.doc.tile_drop(f.c, favorites, 1, false), Some(DropTarget::Insert { parent: favorites, index: 2 }));
         assert_eq!(f.doc.tile_drop(f.folder, favorites, 0, true), None, "no folders in Favorites");
+    }
+
+    #[test]
+    fn a_rest_on_a_tab_splits_and_a_split_takes_a_pane() {
+        let mut f = fixture();
+        let (rows, sections) = layout(&f, false);
+        let a_top = rows.iter().find(|r| r.item == f.a).unwrap().top;
+        let mut hold = SplitHold::default();
+        let p = |now: f64, leading: bool| DropPointer { y: a_top + 16.0, leading, now };
+        // c over a's middle: halves until it has rested there.
+        assert_eq!(f.doc.resolve_drop(f.c, p(1.0, true), &rows, &sections, &mut hold).target, Some(DropTarget::Insert { parent: f.today, index: 1 }));
+        assert_eq!(f.doc.resolve_drop(f.c, p(1.1, true), &rows, &sections, &mut hold).target, Some(DropTarget::Insert { parent: f.today, index: 1 }));
+        let place = f.doc.resolve_drop(f.c, p(1.2, false), &rows, &sections, &mut hold);
+        assert_eq!(place.target, Some(DropTarget::Split { with: f.a, leading: false }));
+        assert_eq!(place.line, None, "a split shows no line");
+        assert!(f.doc.apply_drop(f.c, place.target.unwrap(), false, 4, now()));
+        let split = f.doc.split_containing(f.a).unwrap().id;
+        assert_eq!(f.doc.item(split).unwrap().children, vec![f.a, f.c]);
+        // b over the split row's middle goes in as a pane; with a limit of 2 it does not.
+        let rows = vec![HitRow { item: split, parent: f.today, index: 0, depth: 0, top: a_top, height: 32.0 }];
+        let place = f.doc.resolve_drop(f.b, p(2.0, true), &rows, &sections, &mut hold);
+        assert_eq!(place.target, Some(DropTarget::Into(split)));
+        let full = Sections { pane_limit: 2, ..sections };
+        assert_eq!(f.doc.resolve_drop(f.b, p(2.0, true), &rows, &full, &mut hold).target, None);
+        assert!(f.doc.apply_drop(f.b, DropTarget::Into(split), false, 4, now()));
+        assert_eq!(f.doc.item(split).unwrap().children, vec![f.a, f.c, f.b]);
     }
 }

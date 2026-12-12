@@ -48,6 +48,7 @@ impl AppDelegate {
         for view in list.subviews().iter() {
             view.removeFromSuperview();
         }
+        self.ivars().pane_menu_tabs.borrow_mut().clear();
         let mtm = self.mtm();
         let width = list.frame().size.width;
         let mut targets: Vec<RowTarget> = Vec::new();
@@ -147,6 +148,7 @@ impl AppDelegate {
                 pinned_bottom,
                 today_top,
                 half_spacing: 0.0,
+                pane_limit: ebrowser_core::split::pane_limit(self.ivars().settings.borrow().split_more_panes),
             });
             layout.favorites = Some(space.favorites_container_id);
             layout.tiles = tiles;
@@ -165,6 +167,9 @@ impl AppDelegate {
         selected: Option<Id>,
         targets: &mut Vec<RowTarget>,
     ) -> f64 {
+        if row.kind == RowKind::Split {
+            return self.add_split_row(list, p, row, y, width, selected, targets);
+        }
         let mtm = self.mtm();
         let x = row.depth as f64 * INDENT;
         let frame = rect(x, y, width - x, ROW_HEIGHT);
@@ -202,6 +207,80 @@ impl AppDelegate {
         y + ROW_HEIGHT
     }
 
+    /// A split's row, as Arc draws it: one cell per pane side by side, each with its page's icon
+    /// and title. A click on a cell shows that pane; a cell dragged out leaves the split.
+    #[allow(clippy::too_many_arguments)]
+    fn add_split_row(
+        &self,
+        list: &FlippedView,
+        p: &SidebarPalette,
+        row: &SidebarRow,
+        y: f64,
+        width: f64,
+        selected: Option<Id>,
+        targets: &mut Vec<RowTarget>,
+    ) -> f64 {
+        let mtm = self.mtm();
+        let x = row.depth as f64 * INDENT;
+        let panes = self.with_doc(|d| d.item(row.id).map(|s| s.children.clone()).unwrap_or_default());
+        let any_selected = selected.is_some_and(|s| panes.contains(&s));
+        let frame = rect(x, y, width - x, ROW_HEIGHT);
+        list.addSubview(&fill_box(mtm, frame, Some(if any_selected { p.selected_fill } else { p.hover_fill }), 8.0));
+        let menu = self.split_row_menu(targets.len(), row.id, &panes);
+        let n = panes.len().max(1) as f64;
+        let inner = frame.size.width - 8.0;
+        let cell_w = (inner - 2.0 * (n - 1.0)) / n;
+        for (i, pane) in panes.iter().enumerate() {
+            let cx = frame.origin.x + 4.0 + i as f64 * (cell_w + 2.0);
+            let is_selected = selected == Some(*pane);
+            if is_selected {
+                list.addSubview(&fill_box(mtm, rect(cx, y + 3.0, cell_w, ROW_HEIGHT - 6.0), Some(p.selected_fill), 6.0));
+            }
+            let title = self.with_doc(|d| d.item(*pane).map(|i| i.display_title()).unwrap_or_default());
+            let font = if is_selected { NSFont::systemFontOfSize_weight(12.0, unsafe { NSFontWeightSemibold }) } else { NSFont::systemFontOfSize(12.0) };
+            let button = drag_button(mtm, &format!(" {title}"), Some("globe"), p.text_primary, &font, self.as_any(), sel!(rowClicked:));
+            if let Some((image, ink)) = self.row_favicon(*pane, p.is_dark, 14.0) {
+                crate::ui::set_favicon(&button, &image, ink.as_deref());
+            }
+            button.setFrame(rect(cx + 2.0, y, cell_w - 4.0, ROW_HEIGHT));
+            button.setTag(targets.len() as isize);
+            unsafe { button.setMenu(Some(&menu)) };
+            list.addSubview(&button);
+            targets.push(RowTarget::Item(*pane));
+        }
+        let place = self.with_doc(|d| {
+            let parent = d.item(row.id).and_then(|i| i.parent_id)?;
+            let index = d.item(parent)?.children.iter().position(|c| *c == row.id)?;
+            Some((parent, index))
+        });
+        if let Some((parent, index)) = place {
+            self.ivars().drag.layout.borrow_mut().rows.push(HitRow { item: row.id, parent, index, depth: row.depth, top: y, height: ROW_HEIGHT });
+        }
+        y + ROW_HEIGHT
+    }
+
+    /// A split row's menu: Arc's Separate All Tabs, Add Tab…, the flip, and each pane's
+    /// "Separate from Split View".
+    fn split_row_menu(&self, tag: usize, split: Id, panes: &[Id]) -> Retained<NSMenu> {
+        let mtm = self.mtm();
+        let menu = NSMenu::new(mtm);
+        let target = self.as_any();
+        let tag = tag as isize;
+        let vertical = self.with_doc(|d| d.item(split).and_then(|s| s.split()).map(|s| s.orientation)) == Some(ebrowser_core::sidebar::SplitOrientation::Vertical);
+        ui::context_item(mtm, &menu, "Separate All Tabs", sel!(separateAllRow:), target, tag);
+        ui::context_item(mtm, &menu, "Add Tab…", sel!(addTabToSplitRow:), target, tag);
+        ui::context_item(mtm, &menu, if vertical { "Convert to Horizontal Split View" } else { "Convert to Vertical Split View" }, sel!(flipSplitRow:), target, tag);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let mut tabs = self.ivars().pane_menu_tabs.borrow_mut();
+        for pane in panes {
+            let title = self.with_doc(|d| d.item(*pane).map(|i| i.display_title()).unwrap_or_default());
+            let short: String = title.chars().take(30).collect();
+            ui::context_item(mtm, &menu, &format!("Separate “{short}” from Split View"), sel!(separatePaneRow:), target, tabs.len() as isize);
+            tabs.push(*pane);
+        }
+        menu
+    }
+
     /// A tab's favicon and the ink a glyph is drawn in, or None while it has none; then its
     /// site's is fetched.
     pub(crate) fn row_favicon(&self, tab: Id, on_dark: bool, side: f64) -> Option<crate::favicons::RowIcon> {
@@ -237,6 +316,13 @@ impl AppDelegate {
                 ui::context_item(mtm, &menu, "Add to Favorites", sel!(favoriteRow:), target, tag);
             }
             menu.addItem(&NSMenuItem::separatorItem(mtm));
+            // Arc: "Add Split View" on the tab shown, "Open in Split View" on another.
+            let shown = self.with_doc(|d| d.tab_for_row(id)) == self.ivars().selected.get();
+            if shown {
+                ui::context_item(mtm, &menu, "Add Split View", sel!(addSplitView:), target, tag);
+            } else {
+                ui::context_item(mtm, &menu, "Open in Split View", sel!(openRowInSplit:), target, tag);
+            }
             ui::context_item(mtm, &menu, if pinned { "Close Tab" } else { "Archive Tab" }, sel!(closeRow:), target, tag);
         }
         if is_folder {

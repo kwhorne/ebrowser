@@ -10,8 +10,9 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
-use ebrowser_core::Id;
-use ebrowser_core::drag::{DropTarget, Frame, HitRow, ResizeOutcome, Sections, SidebarEdgeDrag, SidebarResize, width};
+use ebrowser_core::{Id, Timestamp};
+
+use ebrowser_core::drag::{DropPointer, DropTarget, Frame, HitRow, ResizeOutcome, Sections, SidebarEdgeDrag, SidebarResize, width};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
@@ -58,6 +59,8 @@ struct Dragging {
     target: Option<DropTarget>,
     /// A space in the dock it would go to.
     to_space: Option<Id>,
+    /// The rest on a tab's middle before a drop there splits.
+    hold: ebrowser_core::split::SplitHold,
     /// The line, folder fill and floating row drawn for it.
     marks: Vec<Retained<NSView>>,
 }
@@ -74,9 +77,26 @@ struct Resizing {
 #[derive(Default)]
 pub struct DragIvars {
     pub layout: RefCell<DragLayout>,
+    /// The time a split's rest is counted on.
+    clock: ClockStart,
     dragging: RefCell<Option<Dragging>>,
     resizing: RefCell<Option<Resizing>>,
     pub handle: RefCell<Option<Retained<ResizeHandle>>>,
+}
+
+/// When the app started: a monotonic clock for the drag's timings.
+pub struct ClockStart(Instant);
+
+impl Default for ClockStart {
+    fn default() -> Self {
+        ClockStart(Instant::now())
+    }
+}
+
+impl ClockStart {
+    fn elapsed(&self) -> std::time::Duration {
+        self.0.elapsed()
+    }
 }
 
 fn app_delegate(mtm: MainThreadMarker) -> Option<Retained<AppDelegate>> {
@@ -331,6 +351,7 @@ impl AppDelegate {
             last_tick: now,
             target: None,
             to_space: None,
+            hold: Default::default(),
             marks: Vec::new(),
         });
         self.dim_dragged_row();
@@ -477,8 +498,28 @@ impl AppDelegate {
                     marks.push(line.into_super());
                 }
             } else if let Some(sections) = layout.sections {
-                let place = self.with_doc(|d| d.resolve_drop(item, at.y, &layout.rows, &sections));
+                let mut hold = self.ivars().drag.dragging.borrow().as_ref().map(|d| d.hold.clone()).unwrap_or_default();
+                let pointer = DropPointer { y: at.y, leading: at.x < width / 2.0, now: self.ivars().drag.clock.elapsed().as_secs_f64() };
+                let place = self.with_doc(|d| d.resolve_drop(item, pointer, &layout.rows, &sections, &mut hold));
+                if let Some(d) = self.ivars().drag.dragging.borrow_mut().as_mut() {
+                    d.hold = hold;
+                }
                 target = place.target;
+                if let Some(DropTarget::Split { with, leading }) = target {
+                    // The half of the row the dropped tab takes in the split.
+                    if let Some(r) = layout.rows.iter().find(|r| r.item == with) {
+                        let x = r.depth as f64 * INDENT;
+                        let w = width - x;
+                        let row = fill_box(mtm, rect(x, r.top, w, r.height), None, 8.0);
+                        row.setBorderWidth(1.5);
+                        row.setBorderColor(&ui::ns_color(ink(0.35)));
+                        let half = fill_box(mtm, rect(if leading { x } else { x + w / 2.0 }, r.top, w / 2.0, r.height), Some(p.hover_fill), 8.0);
+                        list.addSubview(&half);
+                        list.addSubview(&row);
+                        marks.push(half.into_super());
+                        marks.push(row.into_super());
+                    }
+                }
                 if let Some(DropTarget::Into(folder)) = target {
                     if let Some(r) = layout.rows.iter().find(|r| r.item == folder) {
                         let x = r.depth as f64 * INDENT;
@@ -565,7 +606,19 @@ impl AppDelegate {
                 None => d.target,
             };
             if let Some(target) = target {
-                moved = self.with_doc(|doc| doc.apply_drop(d.item, target, folder_cards));
+                let limit = ebrowser_core::split::pane_limit(self.ivars().settings.borrow().split_more_panes);
+                let split = matches!(target, DropTarget::Split { .. })
+                    || matches!(target, DropTarget::Into(t) if self.with_doc(|doc| doc.item(t).is_some_and(|i| i.is_split())));
+                moved = self.with_doc(|doc| doc.apply_drop(d.item, target, folder_cards, limit, Timestamp::now()));
+                if moved && split {
+                    // The dropped tab shows, with its split.
+                    if let Some(tab) = self.with_doc(|doc| doc.tab_for_row(d.item)) {
+                        self.save();
+                        self.select(tab);
+                        self.save_windows();
+                        return;
+                    }
+                }
             }
         }
         if moved {

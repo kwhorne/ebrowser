@@ -14,6 +14,7 @@ pub mod palette;
 pub mod settings;
 pub mod sidebar;
 pub mod spaces;
+pub mod split;
 pub mod store;
 pub mod theme;
 pub mod typed;

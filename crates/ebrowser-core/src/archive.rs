@@ -237,7 +237,12 @@ impl SidebarDocument {
                 }
             }
         }
+        let split = item.parent_id.filter(|p| self.item(*p).is_some_and(SidebarItem::is_split));
         self.remove_item(id);
+        // A split left with one pane gives way to it.
+        if let Some(split) = split {
+            self.collapse_split_if_needed(split);
+        }
         if !item.is_empty_tab() {
             archive.insert(
                 0,

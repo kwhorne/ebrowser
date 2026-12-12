@@ -65,8 +65,8 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       edge, Esc to cancel
 - [x] Sidebar resizing as Arc: 164–500 pt, a slow drag snaps to 228, double click gives 228;
       saved to windows.json
-- [ ] Drag: rows out to other apps or in from them (links), Option-drag to copy, splits by
-      dropping a tab on a tab, picked (multi-selected) rows, the gap opening under the line;
+- [ ] Drag: rows out to other apps or in from them (links), Option-drag to copy, picked
+      (multi-selected) rows, the gap opening under the line;
       hiding the sidebar when its edge is dragged under 82 pt (it stops at 164)
 - [ ] Theme editor, space emoji/icon picker, hover fills, grain texture, Peek of closed folders
 - [x] Command bar (⌘T new tab, ⌘L current tab, "New Tab" row): Cra's scoring, ranking, dedupe,
@@ -81,5 +81,15 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
 - [x] Cra's "Auto archived N tabs" toast, once you are back at the app (opens the archive)
 - [ ] Library: Media, Downloads, Easels, Spaces and Boosts pages; swipe between pages; filter as
       Cra's chip panel (here a menu); idle time in the auto-archive presence check
-- [ ] Split view, Peek, Little Windows, ...
+- [x] Split View after Cra: panes side by side or stacked, 10 pt apart, 220 pt minimum
+      (`SplitPaneLayout`, Cra's tests measured on Arc), the focused pane ringed, dividers dragged
+      with an even snap, 4 panes (8 with "More panes"); a tab resting 0.2 s on a tab's middle
+      splits with it, a split row's middle takes a tab; View ▸ Add Split View ⌃⇧= (command bar:
+      a page in a new pane, an open tab joins), Close this Split Pane ⌃⇧-, Separate Page, Expand
+      Current Split, Flip Orientation, Next/Previous, ⌃⇧1–4; split rows as pane cells with
+      Separate All Tabs, Add Tab…, Convert to Vertical/Horizontal and per-pane Separate; a pinned
+      tab stays and a copy of its page joins; a split left with one pane gives way to it
+- [ ] Split View: grids and stacks, layout presets, dropping a tab on the page to split, swapping
+      panes by drag, full-screen video in a pane, middle-click to add a pane, Option-click links
+- [ ] Peek, Little Windows, ...
 - [ ] App bundle (`.app`), signing

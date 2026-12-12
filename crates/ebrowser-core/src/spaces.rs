@@ -168,6 +168,10 @@ impl SidebarDocument {
                 tab.make_current_page_home();
             }
         }
+        // A pane moved out of its split: a split left with one pane gives way to it.
+        if let Some(from) = from.filter(|f| *f != new_parent) {
+            self.collapse_split_if_needed(from);
+        }
         true
     }
 

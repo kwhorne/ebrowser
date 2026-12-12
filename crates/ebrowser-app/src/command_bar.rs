@@ -27,6 +27,8 @@ pub enum BarMode {
     NewTab,
     /// ⌘L: a page opens in the tab shown.
     CurrentTab,
+    /// ⌃⇧=: a page opens in a new pane beside the tab shown; a tab chosen joins it.
+    Split,
 }
 
 #[derive(Default)]
@@ -64,6 +66,11 @@ pub fn commands() -> Vec<CommandSpec> {
         c("openLibrary", "Open Library…", &["library"], Some("⇧⌘L"), "books.vertical"),
         c("viewHistory", "View History", &["history", "show history", "browsing history"], Some("⌘Y"), "clock"),
         c("viewArchive", "Archived Tabs", &["archive", "archived tabs", "show archive"], None, "archivebox"),
+        c("addSplitView", "Add Split View", &["split", "split view", "add split"], Some("⌃⇧="), "rectangle.split.2x1"),
+        c("closeSplitPane", "Close this Split Pane", &["close split", "close pane"], Some("⌃⇧-"), "xmark.rectangle"),
+        c("separateFromSplit", "Separate Page from Split View", &["separate", "unsplit"], None, "rectangle"),
+        c("expandSplitPane", "Expand Current Split", &["expand", "expand split view", "maximize"], None, "arrow.up.left.and.arrow.down.right"),
+        c("flipSplitOrientation", "Flip Split View Orientation", &["vertical split", "horizontal split", "flip split"], None, "rectangle.split.1x2"),
     ]
 }
 
@@ -83,6 +90,11 @@ fn command_selector(id: &str) -> Option<objc2::runtime::Sel> {
         "openLibrary" => sel!(openLibrary:),
         "viewHistory" => sel!(viewHistory:),
         "viewArchive" => sel!(viewArchive:),
+        "addSplitView" => sel!(addSplitView:),
+        "closeSplitPane" => sel!(closeSplitPane:),
+        "separateFromSplit" => sel!(separateFromSplit:),
+        "expandSplitPane" => sel!(expandSplitPane:),
+        "flipSplitOrientation" => sel!(flipSplitOrientation:),
         _ => return None,
     })
 }
@@ -143,7 +155,7 @@ impl AppDelegate {
             .flatten()
             .and_then(|id| self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone())))
             .filter(|u| u != crate::NEW_TAB_URL);
-        let mode = if address.is_some() || mode == BarMode::NewTab { mode } else { BarMode::NewTab };
+        let mode = if address.is_some() || mode != BarMode::CurrentTab { mode } else { BarMode::NewTab };
         *self.ivars().bar_state.borrow_mut() = BarState { mode, showing_address: address.is_some(), ..Default::default() };
         *self.ivars().bar.borrow_mut() = Some(scrim);
         *self.ivars().bar_panel.borrow_mut() = Some(panel);
@@ -351,6 +363,7 @@ impl AppDelegate {
             self.ivars().ranking.borrow_mut().record_query(&typed, url);
         }
         match &item.kind {
+            SuggestionKind::SwitchToTab(id) if mode == BarMode::Split => self.join_split(*id),
             SuggestionKind::SwitchToTab(id) => {
                 self.ivars().ranking.borrow_mut().record_switch(*id, now);
                 self.select(*id);
@@ -388,6 +401,7 @@ impl AppDelegate {
     fn open_url(&self, url: &str, mode: BarMode) {
         match (mode, self.ivars().selected.get()) {
             (BarMode::CurrentTab, Some(tab)) => self.navigate(tab, url),
+            (BarMode::Split, Some(_)) => self.open_in_new_pane(url),
             _ => self.open_tab(url),
         }
     }

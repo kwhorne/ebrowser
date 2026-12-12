@@ -6,6 +6,7 @@ mod favicons;
 mod drag;
 mod library;
 mod sidebar;
+mod split;
 mod ui;
 
 use std::cell::{Cell, RefCell};
@@ -99,6 +100,9 @@ struct Ivars {
     auto_archive_notice: RefCell<AutoArchiveNotice>,
     /// Rows dragged in the sidebar and its edge dragged to resize it.
     drag: drag::DragIvars,
+    split: split::SplitIvars,
+    /// The panes a split row's menu names, by item tag.
+    pane_menu_tabs: RefCell<Vec<Id>>,
 }
 
 define_class!(
@@ -475,7 +479,102 @@ define_class!(
         /// keep the key otherwise.
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
-            item.action() != Some(sel!(closeLibrary:)) || self.library_page().is_some()
+            self.menu_item_enabled(item)
+        }
+
+        #[unsafe(method(addSplitView:))]
+        fn add_split_view_action(&self, _sender: Option<&AnyObject>) {
+            self.add_split_view();
+        }
+
+        #[unsafe(method(closeSplitPane:))]
+        fn close_split_pane_action(&self, _sender: Option<&AnyObject>) {
+            self.close_split_pane();
+        }
+
+        #[unsafe(method(separateFromSplit:))]
+        fn separate_from_split_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(tab) = self.ivars().selected.get() {
+                self.separate_from_split(tab);
+            }
+        }
+
+        #[unsafe(method(expandSplitPane:))]
+        fn expand_split_pane_action(&self, _sender: Option<&AnyObject>) {
+            self.expand_split_pane();
+        }
+
+        #[unsafe(method(flipSplitOrientation:))]
+        fn flip_split_orientation_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(tab) = self.ivars().selected.get() {
+                self.flip_split(tab);
+            }
+        }
+
+        #[unsafe(method(nextSplitPane:))]
+        fn next_split_pane(&self, _sender: Option<&AnyObject>) {
+            self.step_split_pane(1);
+        }
+
+        #[unsafe(method(previousSplitPane:))]
+        fn previous_split_pane(&self, _sender: Option<&AnyObject>) {
+            self.step_split_pane(-1);
+        }
+
+        /// ⌃⇧1–4: that pane of the split shown.
+        #[unsafe(method(splitPane:))]
+        fn split_pane(&self, sender: &NSMenuItem) {
+            let n = sender.tag().max(1) as usize;
+            let tab = self.ivars().split.shown.borrow().get(n - 1).copied();
+            if let Some(tab) = tab {
+                self.select(tab);
+            }
+        }
+
+        /// A row's "Open in Split View".
+        #[unsafe(method(openRowInSplit:))]
+        fn open_row_in_split_action(&self, sender: &NSMenuItem) {
+            if let Some(tab) = self.row_item(sender.tag()).and_then(|id| self.with_doc(|d| d.tab_for_row(id))) {
+                self.open_row_in_split(tab);
+            }
+        }
+
+        /// A split row's "Add Tab…": the command bar, for a new pane in that split.
+        #[unsafe(method(addTabToSplitRow:))]
+        fn add_tab_to_split_row(&self, sender: &NSMenuItem) {
+            // The menu's tag is its row's first pane.
+            let Some(pane) = self.row_item(sender.tag()) else { return };
+            let panes = self.with_doc(|d| d.pane_tabs(pane));
+            if !self.ivars().selected.get().is_some_and(|t| panes.contains(&t)) {
+                if let Some(first) = panes.first() {
+                    self.select(*first);
+                }
+            }
+            self.add_split_view();
+        }
+
+        /// A split row's "Separate All Tabs".
+        #[unsafe(method(separateAllRow:))]
+        fn separate_all_row(&self, sender: &NSMenuItem) {
+            if let Some(tab) = self.row_item(sender.tag()).and_then(|id| self.with_doc(|d| d.tab_for_row(id))) {
+                self.separate_all(tab);
+            }
+        }
+
+        /// A split row's "Convert to Vertical/Horizontal Split View".
+        #[unsafe(method(flipSplitRow:))]
+        fn flip_split_row(&self, sender: &NSMenuItem) {
+            if let Some(tab) = self.row_item(sender.tag()).and_then(|id| self.with_doc(|d| d.tab_for_row(id))) {
+                self.flip_split(tab);
+            }
+        }
+
+        /// A pane of a split row: its "Separate from Split View"; the menu item's object is the tab.
+        #[unsafe(method(separatePaneRow:))]
+        fn separate_pane_row(&self, sender: &NSMenuItem) {
+            if let Some(id) = self.ivars().pane_menu_tabs.borrow().get(sender.tag().max(0) as usize).copied() {
+                self.separate_from_split(id);
+            }
         }
 
         /// ⌘L: the command bar, on the tab shown.
@@ -871,6 +970,33 @@ impl AppDelegate {
         self.with_doc(|d| d.space(space).map(|s| s.today_container_id))
     }
 
+    /// Esc leaves the Library only while it shows; the split commands want a split.
+    fn menu_item_enabled(&self, item: &NSMenuItem) -> bool {
+        let action = item.action();
+        if action == Some(sel!(closeLibrary:)) {
+            return self.library_page().is_some();
+        }
+        let panes = self.ivars().split.shown.borrow().len();
+        if action == Some(sel!(splitPane:)) {
+            return panes > 1 && (item.tag().max(1) as usize) <= panes;
+        }
+        let split_only = [
+            sel!(closeSplitPane:),
+            sel!(separateFromSplit:),
+            sel!(expandSplitPane:),
+            sel!(flipSplitOrientation:),
+            sel!(nextSplitPane:),
+            sel!(previousSplitPane:),
+        ];
+        if action.is_some_and(|a| split_only.contains(&a)) {
+            return panes > 1;
+        }
+        if action == Some(sel!(addSplitView:)) {
+            return self.ivars().selected.get().is_some();
+        }
+        true
+    }
+
     fn row_target(&self, tag: isize) -> Option<RowTarget> {
         usize::try_from(tag).ok().and_then(|i| self.ivars().row_targets.borrow().get(i).copied())
     }
@@ -946,6 +1072,8 @@ impl AppDelegate {
 
     /// Pages that left the sidebar stop.
     fn forget_pages(&self, ids: &[Id]) {
+        // The panes on screen are laid out again next time.
+        self.ivars().split.shown.borrow_mut().clear();
         let mut pages = self.ivars().pages.borrow_mut();
         for id in ids {
             if let Some(page) = pages.remove(id) {
@@ -994,13 +1122,15 @@ impl AppDelegate {
                 tab.time_last_active_at = Some(Timestamp::now());
             }
         });
-        let page = self.page(id);
-        if let Some(area) = self.ivars().page_area.borrow().as_ref() {
-            for sub in area.subviews().iter() {
-                sub.removeFromSuperview();
+        // In a split, the pane with the keyboard; the split shows with it.
+        self.with_doc(|d| d.set_split_focus(id));
+        self.show_panes(id);
+        if let Some(page) = self.ivars().pages.borrow().get(&id).cloned() {
+            if let Some(window) = self.ivars().window.borrow().as_ref() {
+                if !self.ivars().split.shown.borrow().is_empty() && self.ivars().bar.borrow().is_none() {
+                    window.makeFirstResponder(Some(&page));
+                }
             }
-            page.setFrame(area.bounds());
-            area.addSubview(&page);
         }
         let url = self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone())).unwrap_or_default();
         self.show_address(if url == NEW_TAB_URL { "" } else { &url });
@@ -1010,11 +1140,7 @@ impl AppDelegate {
     /// No tab shown in this space: an empty page and the address field ready.
     fn show_no_tab(&self) {
         self.ivars().selected.set(None);
-        if let Some(area) = self.ivars().page_area.borrow().as_ref() {
-            for sub in area.subviews().iter() {
-                sub.removeFromSuperview();
-            }
-        }
+        self.clear_panes();
         self.show_address("");
         self.reload_sidebar();
         self.focus_address();
@@ -1259,16 +1385,9 @@ impl AppDelegate {
         sidebar.addSubview(&dock);
 
         // The page, inset so the space's colour frames it, with Arc's rounded corners.
-        let page_area = NSView::initWithFrame(
-            NSView::alloc(mtm),
-            rect(sw, PAGE_INSET, (w - sw - PAGE_INSET).max(0.0), (h - 2.0 * PAGE_INSET).max(0.0)),
-        );
+        // Each pane has the corners: a split shows the colour between its panes.
+        let page_area = split::SplitArea::new(mtm, rect(sw, PAGE_INSET, (w - sw - PAGE_INSET).max(0.0), (h - 2.0 * PAGE_INSET).max(0.0)));
         page_area.setAutoresizingMask(fill);
-        page_area.setWantsLayer(true);
-        if let Some(layer) = page_area.layer() {
-            layer.setCornerRadius(10.0);
-            layer.setMasksToBounds(true);
-        }
         content.addSubview(&page_area);
 
         window.makeKeyAndOrderFront(None);
@@ -1280,11 +1399,12 @@ impl AppDelegate {
         *self.ivars().sidebar_scroll.borrow_mut() = Some(scroll);
         *self.ivars().sidebar_list.borrow_mut() = Some(list);
         *self.ivars().dock.borrow_mut() = Some(dock);
-        *self.ivars().page_area.borrow_mut() = Some(page_area);
+        *self.ivars().page_area.borrow_mut() = Some(page_area.into_super());
         *self.ivars().address_box.borrow_mut() = Some(address_box);
         *self.ivars().address.borrow_mut() = Some(address);
         // Over the page's edge, so the sidebar's edge can be dragged.
         self.add_resize_handle(sw);
+        self.watch_pane_clicks();
     }
 
     fn show_address(&self, text: &str) {
@@ -1331,6 +1451,21 @@ impl AppDelegate {
         add_item(mtm, &view, "Reload Page", Some(sel!(reloadPage:)), "r", cmd);
         add_item(mtm, &view, "Back", Some(sel!(goBack:)), "[", cmd);
         add_item(mtm, &view, "Forward", Some(sel!(goForward:)), "]", cmd);
+        view.addItem(&NSMenuItem::separatorItem(mtm));
+        // Arc's View menu: Add Split View ⌃⇧=, Close this Split Pane ⌃⇧-, and ⌃⇧1–4 for the panes.
+        let ctrl_shift = NSEventModifierFlags::Control | NSEventModifierFlags::Shift;
+        let none = NSEventModifierFlags::empty();
+        add_item(mtm, &view, "Add Split View", Some(sel!(addSplitView:)), "=", ctrl_shift);
+        add_item(mtm, &view, "Close this Split Pane", Some(sel!(closeSplitPane:)), "-", ctrl_shift);
+        add_item(mtm, &view, "Separate Page from Split View", Some(sel!(separateFromSplit:)), "", none);
+        add_item(mtm, &view, "Expand Current Split", Some(sel!(expandSplitPane:)), "", none);
+        add_item(mtm, &view, "Flip Split View Orientation", Some(sel!(flipSplitOrientation:)), "", none);
+        add_item(mtm, &view, "Switch to Next Split View", Some(sel!(nextSplitPane:)), "", none);
+        add_item(mtm, &view, "Switch to Previous Split View", Some(sel!(previousSplitPane:)), "", none);
+        for n in 1..=4 {
+            let item = add_item(mtm, &view, &format!("Switch to Split View {n}"), Some(sel!(splitPane:)), &n.to_string(), ctrl_shift);
+            item.setTag(n);
+        }
         view.addItem(&NSMenuItem::separatorItem(mtm));
         add_item(mtm, &view, "Open Library", Some(sel!(openLibrary:)), "l", shift_cmd);
         add_item(mtm, &view, "Archived Tabs", Some(sel!(viewArchive:)), "", NSEventModifierFlags::empty());

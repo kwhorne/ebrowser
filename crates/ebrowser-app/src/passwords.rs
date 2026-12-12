@@ -5,14 +5,16 @@
 
 use std::cell::{OnceCell, RefCell};
 
-use ebrowser_core::passwords::{self, Key, LoginStore};
+use ebrowser_core::Timestamp;
+use ebrowser_core::passwords::{self, Key, LoginStore, SaveOffer};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_foundation::{NSDictionary, NSObject, NSObjectProtocol, NSString};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSBox, NSBoxType, NSButton, NSColor, NSFont, NSTitlePosition};
 use objc2_web_kit::{
     WKContentWorld, WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKUserScript, WKUserScriptInjectionTime,
-    WKWebViewConfiguration,
+    WKWebView, WKWebViewConfiguration,
 };
 
 use crate::{AppDelegate, data_folder};
@@ -47,7 +49,50 @@ const SCRIPT: &str = r#"
     const f = find(t);
     if (!f || (t !== f.pw && t !== f.user) || f.pw.value) return;
     pair = f;
-    window.webkit.messageHandlers.ebrowserLogins.postMessage({ typed: f.user ? f.user.value : '' });
+    window.webkit.messageHandlers.ebrowserLogins.postMessage({ kind: 'fill', typed: f.user ? f.user.value : '' });
+  }, true);
+  // A sign-in: the form sent, a button clicked or Enter in it. A button that only shows the
+  // password is harmless: nothing is offered until the page moves on or its form goes. A form with three password
+  // fields changes a password (the new one is the second); with two it makes an account.
+  let sent = '';
+  let watching = null;
+  function capture(form) {
+    const scope = form || document;
+    const pws = Array.from(scope.querySelectorAll('input[type="password"]')).filter(p => p.value);
+    if (!pws.length) return;
+    const pw = pws.length >= 3 ? pws[1] : pws[pws.length - 1];
+    const inputs = Array.from(scope.querySelectorAll('input'));
+    const user = inputs.slice(0, inputs.indexOf(pws[0])).reverse()
+      .find(i => kinds.includes((i.getAttribute('type') || '').toLowerCase()) && i.value) || null;
+    const username = user ? user.value.trim() : '';
+    const key = username + '\u0000' + pw.value;
+    if (key === sent) return;
+    sent = key;
+    window.webkit.messageHandlers.ebrowserLogins.postMessage({ kind: 'submit', username, password: pw.value });
+    // A page that signs in without loading another: offered once its password field is gone.
+    clearInterval(watching);
+    let checks = 0;
+    watching = setInterval(() => {
+      checks += 1;
+      if (!pw.isConnected || pw.offsetParent === null) {
+        clearInterval(watching);
+        window.webkit.messageHandlers.ebrowserLogins.postMessage({ kind: 'settled' });
+      } else if (checks > 20) {
+        clearInterval(watching);
+      }
+    }, 500);
+  }
+  document.addEventListener('submit', (e) => capture(e.target), true);
+  document.addEventListener('click', (e) => {
+    const b = e.target instanceof Element ? e.target.closest('button, input[type="submit"], [role="button"]') : null;
+    if (!b) return;
+    const form = b.form || b.closest('form');
+    if ((form || document).querySelector('input[type="password"]')) capture(form);
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !(e.target instanceof HTMLInputElement)) return;
+    const form = e.target.form;
+    if ((form || document).querySelector('input[type="password"]')) capture(form);
   }, true);
   window.__ebrowserFill = (username, password) => {
     if (!pair) return;
@@ -63,9 +108,27 @@ const SCRIPT: &str = r#"
 })();
 "#;
 
+/// A sign-in seen in a page, waiting for the page to move on before it is offered. Its password
+/// stays in memory only, until the offer is answered.
+pub struct PendingLogin {
+    page: Retained<WKWebView>,
+    realm: String,
+    origin_url: String,
+    username: String,
+    password: String,
+    offer: SaveOffer,
+    at: std::time::Instant,
+}
+
+/// A sign-in the page hasn't moved on from by then is forgotten.
+const PENDING_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[derive(Default)]
 pub struct LoginIvars {
     pub store: RefCell<LoginStore>,
+    pending: RefCell<Option<PendingLogin>>,
+    /// The "Save password?" card while it shows, and what it offers.
+    prompt: RefCell<Option<(Retained<NSBox>, PendingLogin)>>,
     controller: OnceCell<Retained<WKUserContentController>>,
     /// ebrowser's key, read from the Keychain once.
     key: OnceCell<Option<Key>>,
@@ -179,8 +242,8 @@ impl AppDelegate {
         config
     }
 
-    /// A login field got the focus: the saved login for the frame's own origin, over https (or
-    /// http on this Mac), filled into that frame.
+    /// The script's messages, from a page's main frame over https (or http on this Mac): a login
+    /// field focused, a sign-in sent, or a page that signed in without loading another.
     fn login_asked(&self, message: &WKScriptMessage) {
         let frame = unsafe { message.frameInfo() };
         if !unsafe { frame.isMainFrame() } {
@@ -195,21 +258,63 @@ impl AppDelegate {
             return;
         }
         let realm = passwords::realm(&scheme, &host, port);
-        let typed = {
-            let body = unsafe { message.body() };
+        let body = unsafe { message.body() };
+        let field = |name: &str| {
             body.downcast_ref::<NSDictionary>()
-                .and_then(|d| d.objectForKey(&NSString::from_str("typed")))
+                .and_then(|d| d.objectForKey(&NSString::from_str(name)))
                 .and_then(|v| v.downcast_ref::<NSString>().map(|s| s.to_string()))
                 .unwrap_or_default()
         };
+        let Some(page) = (unsafe { message.webView() }) else { return };
+        match field("kind").as_str() {
+            "submit" => self.sign_in_seen(&page, &realm, &field("username"), &field("password")),
+            "settled" => self.offer_pending(&page),
+            _ => self.fill_login(&page, &frame, &realm, &field("typed")),
+        }
+    }
+
+    /// A sign-in sent: kept until the page moves on, when it is offered.
+    fn sign_in_seen(&self, page: &WKWebView, realm: &str, username: &str, password: &str) {
+        let Some(key) = self.own_key() else { return };
+        let offer = self.ivars().logins.store.borrow().offer(realm, username, password, &key);
+        if offer == SaveOffer::Nothing {
+            *self.ivars().logins.pending.borrow_mut() = None;
+            return;
+        }
+        let origin_url = unsafe { page.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_else(|| realm.to_string());
+        *self.ivars().logins.pending.borrow_mut() = Some(PendingLogin {
+            page: page.retain(),
+            realm: realm.to_string(),
+            origin_url,
+            username: username.to_string(),
+            password: password.to_string(),
+            offer,
+            at: std::time::Instant::now(),
+        });
+    }
+
+    /// The page with a sign-in pending loaded another page, or its form went: "Save password?".
+    pub(crate) fn offer_pending(&self, page: &WKWebView) {
+        let pending = {
+            let mut p = self.ivars().logins.pending.borrow_mut();
+            if p.as_ref().is_none_or(|p| &*p.page != page) {
+                return;
+            }
+            p.take().filter(|p| p.at.elapsed() < PENDING_FOR)
+        };
+        if let Some(pending) = pending {
+            self.show_save_prompt(pending);
+        }
+    }
+
+    fn fill_login(&self, page: &WKWebView, frame: &objc2_web_kit::WKFrameInfo, realm: &str, typed: &str) {
         let Some(key) = self.own_key() else { return };
         let login = {
             let store = self.ivars().logins.store.borrow();
-            let matches = store.matching(&realm);
-            passwords::pick(&matches, &typed).and_then(|l| l.password(&key).map(|p| (l.username.clone(), p)))
+            let matches = store.matching(realm);
+            passwords::pick(&matches, typed).and_then(|l| l.password(&key).map(|p| (l.username.clone(), p)))
         };
         let Some((username, password)) = login else { return };
-        let Some(page) = (unsafe { message.webView() }) else { return };
         let mtm = self.mtm();
         let world = unsafe { WKContentWorld::defaultClientWorld(mtm) };
         let keys = [NSString::from_str("username"), NSString::from_str("password")];
@@ -219,10 +324,106 @@ impl AppDelegate {
             page.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
                 &NSString::from_str("window.__ebrowserFill(username, password)"),
                 Some(&args),
-                Some(&frame),
+                Some(frame),
                 &world,
                 None,
             );
         }
+    }
+}
+
+const CARD_WIDTH: f64 = 320.0;
+const CARD_HEIGHT: f64 = 112.0;
+const CARD_MARGIN: f64 = 12.0;
+
+/// The card's answers, by button tag.
+pub const ANSWER_SAVE: isize = 1;
+pub const ANSWER_NEVER: isize = 2;
+pub const ANSWER_NOT_NOW: isize = 3;
+
+impl AppDelegate {
+    /// "Save password for example.com?" (or Update), in the top-right corner of the page.
+    fn show_save_prompt(&self, pending: PendingLogin) {
+        self.dismiss_save_prompt();
+        let mtm = self.mtm();
+        let Some(window) = pending.page.window() else { return };
+        let Some(content) = window.contentView() else { return };
+        let page_frame = pending.page.convertRect_toView(pending.page.bounds(), Some(&content));
+        let x = page_frame.origin.x + page_frame.size.width - CARD_WIDTH - CARD_MARGIN;
+        let y = page_frame.origin.y + page_frame.size.height - CARD_HEIGHT - CARD_MARGIN;
+        let card = NSBox::initWithFrame(NSBox::alloc(mtm), crate::ui::rect(x, y, CARD_WIDTH, CARD_HEIGHT));
+        card.setBoxType(NSBoxType::Custom);
+        card.setTitlePosition(NSTitlePosition::NoTitle);
+        card.setCornerRadius(12.0);
+        card.setBorderWidth(1.0);
+        card.setBorderColor(&NSColor::separatorColor());
+        card.setFillColor(&NSColor::windowBackgroundColor());
+        card.setContentViewMargins(objc2_foundation::NSSize::new(0.0, 0.0));
+        card.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin);
+        card.setWantsLayer(true);
+        if let Some(layer) = card.layer() {
+            layer.setShadowOpacity(0.25);
+            layer.setShadowRadius(12.0);
+        }
+        let inner = crate::ui::FlippedView::new(mtm, crate::ui::rect(0.0, 0.0, CARD_WIDTH, CARD_HEIGHT));
+        card.setContentView(Some(&inner));
+        let site = ebrowser_core::url::host(&pending.realm).map(|h| h.trim_start_matches("www.").to_string()).unwrap_or_default();
+        let update = matches!(pending.offer, SaveOffer::Update(_));
+        let title = if update { format!("Update password for {site}?") } else { format!("Save password for {site}?") };
+        let heading = crate::ui::label(mtm, &title, &NSFont::boldSystemFontOfSize(13.0), &NSColor::labelColor());
+        heading.setFrame(crate::ui::rect(16.0, 14.0, CARD_WIDTH - 32.0, 18.0));
+        inner.addSubview(&heading);
+        let who = if pending.username.is_empty() { "No user name".to_string() } else { pending.username.clone() };
+        let detail = crate::ui::label(mtm, &format!("{who}  ·  {}", "•".repeat(pending.password.chars().count().min(12))), &NSFont::systemFontOfSize(12.0), &NSColor::secondaryLabelColor());
+        detail.setFrame(crate::ui::rect(16.0, 36.0, CARD_WIDTH - 32.0, 16.0));
+        inner.addSubview(&detail);
+        let target = self.as_any();
+        let mut right = CARD_WIDTH - 14.0;
+        let mut buttons: Vec<(&str, isize, bool)> = vec![(if update { "Update" } else { "Save" }, ANSWER_SAVE, true), ("Not Now", ANSWER_NOT_NOW, false)];
+        if !update {
+            buttons.push(("Never", ANSWER_NEVER, false));
+        }
+        for (title, tag, default) in buttons {
+            let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(target), Some(objc2::sel!(savePasswordAnswer:)), mtm) };
+            b.sizeToFit();
+            let w = b.frame().size.width.max(72.0);
+            right -= w;
+            b.setFrame(crate::ui::rect(right, 66.0, w, 30.0));
+            b.setTag(tag);
+            if default {
+                b.setKeyEquivalent(&NSString::from_str("\r"));
+            }
+            inner.addSubview(&b);
+            right -= 8.0;
+        }
+        content.addSubview_positioned_relativeTo(&card, objc2_app_kit::NSWindowOrderingMode::Above, None);
+        *self.ivars().logins.prompt.borrow_mut() = Some((card, pending));
+    }
+
+    pub(crate) fn dismiss_save_prompt(&self) {
+        if let Some((card, _)) = self.ivars().logins.prompt.borrow_mut().take() {
+            card.removeFromSuperview();
+        }
+    }
+
+    pub(crate) fn save_password_answer(&self, tag: isize) {
+        let Some((card, pending)) = self.ivars().logins.prompt.borrow_mut().take() else { return };
+        card.removeFromSuperview();
+        let Some(key) = self.own_key() else { return };
+        {
+            let mut store = self.ivars().logins.store.borrow_mut();
+            match (tag, pending.offer) {
+                (ANSWER_SAVE, SaveOffer::Update(id)) => {
+                    store.update_password(id, &pending.password, &key, Timestamp::now());
+                }
+                (ANSWER_SAVE, _) => {
+                    store.save(&pending.realm, &pending.origin_url, &pending.username, &pending.password, &key, Timestamp::now());
+                }
+                (ANSWER_NEVER, _) => store.never(&pending.realm),
+                _ => return,
+            }
+        }
+        self.save_logins();
+        self.refresh_settings_logins();
     }
 }

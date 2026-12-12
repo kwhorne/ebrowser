@@ -243,6 +243,8 @@ define_class!(
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
             self.page_changed(web_view);
+            // A sign-in sent from this page: the page it led to asks to save it.
+            self.offer_pending(web_view);
             if let Some(i) = self.is_little_page(web_view) {
                 self.refresh_little_bar(i);
             }
@@ -539,6 +541,11 @@ define_class!(
         #[unsafe(method(settingsImport:))]
         fn settings_import_action(&self, _sender: Option<&AnyObject>) {
             self.import_from_arc();
+        }
+
+        #[unsafe(method(savePasswordAnswer:))]
+        fn save_password_answer_action(&self, sender: &NSButton) {
+            self.save_password_answer(sender.tag());
         }
 
         #[unsafe(method(settingsRemoveLogin:))]
@@ -1269,6 +1276,10 @@ impl AppDelegate {
         // Another tab: the Peek over this one goes.
         if self.peek_is_open() && self.ivars().selected.get() != Some(id) {
             self.close_peek(false);
+        }
+        // So does the "Save password?" card.
+        if self.ivars().selected.get() != Some(id) {
+            self.dismiss_save_prompt();
         }
         if let Some(space) = self.with_doc(|d| d.space_of_item(id)) {
             self.ivars().space.set(Some(space));

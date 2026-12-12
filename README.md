@@ -125,7 +125,13 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       by a script in WebKit's client world that pages can't reach. Debug builds take
       `EBROWSER_TEST_ARC_SECRET` and `EBROWSER_TEST_SECRET` instead of the Keychain, so tests
       never read it; fixtures/make-arc-logins.py writes the made-up Login Data
-- [ ] Passwords: saving new ones on sign-in, a picker for several logins per site, showing or
+- [x] Saving passwords: after a sign-in (a form sent, a button clicked or Enter with a password
+      typed), once the page loads another or its password field goes, a card over the page offers
+      Save, Never (kept as neverSave in logins.json, listed in Settings to undo) or Not Now, or
+      Update when the user is saved with another password; nothing when it is saved already. A
+      form with three password fields saves the new one. The password waits in memory only, for
+      at most 60 seconds
+- [ ] Passwords: a picker for several logins per site, showing or
       copying a password behind Touch ID, passkeys; import from Chrome, Safari, Firefox, Dia;
       Arc's cookies (staying signed in), history, Air Traffic Control routes and profiles
 - [ ] Settings: Cra's Profiles, Shortcuts, Icon, Advanced, Privacy and Extensions panes

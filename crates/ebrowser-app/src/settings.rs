@@ -49,6 +49,8 @@ const IMPORT_SPACES: isize = 10;
 const IMPORT_TODAY: isize = 11;
 const IMPORT_ARCHIVE: isize = 12;
 const IMPORT_PASSWORDS: isize = 13;
+/// Remove on a "Never saved" row.
+const NEVER_TAG: isize = 100_000;
 
 pub struct SettingsViews {
     pub window: Retained<NSWindow>,
@@ -68,6 +70,8 @@ pub struct SettingsIvars {
     choices: Cell<[bool; 4]>,
     /// The logins Passwords lists, by row tag.
     rows: RefCell<Vec<Id>>,
+    /// The sites never saved, by row tag less NEVER_TAG.
+    never_rows: RefCell<Vec<String>>,
 }
 
 fn flipped(mtm: objc2::MainThreadMarker) -> Retained<FlippedView> {
@@ -178,7 +182,7 @@ impl AppDelegate {
         let logins_count = label(mtm, "", &NSFont::boldSystemFontOfSize(13.0), &NSColor::labelColor());
         logins_count.setFrame(rect(LEFT, 20.0, WIDTH - 2.0 * LEFT, 18.0));
         pw.addSubview(&logins_count);
-        pw.addSubview(&note(mtm, "They fill in when you click into a site's sign-in field. Each password is encrypted with a key kept in your macOS Keychain.", 42.0, 32.0));
+        pw.addSubview(&note(mtm, "They fill in when you click into a site's sign-in field, and ebrowser offers to save the ones you sign in with. Each is encrypted with a key kept in your macOS Keychain.", 42.0, 32.0));
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(LEFT, 82.0, WIDTH - 2.0 * LEFT - 20.0, HEIGHT - 170.0));
         scroll.setHasVerticalScroller(true);
         scroll.setBorderType(objc2_app_kit::NSBorderType::BezelBorder);
@@ -369,6 +373,10 @@ impl AppDelegate {
         }
     }
 
+    pub(crate) fn refresh_settings_logins(&self) {
+        self.refresh_logins();
+    }
+
     /// Passwords: a row per login, site and user, with Remove.
     fn refresh_logins(&self) {
         let mtm = self.mtm();
@@ -399,17 +407,49 @@ impl AppDelegate {
             ids.push(l.id);
         }
         let empty = n == 0;
+        let mut y = n as f64 * row_h;
         if empty {
-            let none = label(mtm, "No saved passwords. Import them from Arc under Import.", &NSFont::systemFontOfSize(12.0), &NSColor::secondaryLabelColor());
+            let none = label(mtm, "No saved passwords. Import them from Arc under Import, or save them as you sign in.", &NSFont::systemFontOfSize(12.0), &NSColor::secondaryLabelColor());
             none.setFrame(rect(12.0, 12.0, width - 24.0, 18.0));
             v.logins.addSubview(&none);
+            y = 40.0;
         }
-        let height = (n as f64 * row_h).max(v.logins_scroll.contentSize().height);
+        // Sites answered "Never": Remove offers them again.
+        let mut never = Vec::new();
+        if !store.never_save.is_empty() {
+            let h = label(mtm, "Never saved", &NSFont::boldSystemFontOfSize(12.0), &NSColor::secondaryLabelColor());
+            h.setFrame(rect(12.0, y + 10.0, width - 24.0, 16.0));
+            v.logins.addSubview(&h);
+            y += 32.0;
+            for (i, realm) in store.never_save.iter().enumerate() {
+                let site = label(mtm, realm.trim_end_matches('/'), &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
+                site.setFrame(rect(12.0, y + 6.0, width - 120.0, 17.0));
+                v.logins.addSubview(&site);
+                let remove = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Remove"), Some(self.as_any()), Some(sel!(settingsRemoveLogin:)), mtm) };
+                remove.setFrame(rect(width - 96.0, y + 2.0, 84.0, 28.0));
+                remove.setTag(NEVER_TAG + i as isize);
+                v.logins.addSubview(&remove);
+                never.push(realm.clone());
+                y += 32.0;
+            }
+        }
+        let height = y.max(v.logins_scroll.contentSize().height);
         v.logins.setFrameSize(objc2_foundation::NSSize::new(width, height));
         *self.ivars().settings_ui.rows.borrow_mut() = ids;
+        *self.ivars().settings_ui.never_rows.borrow_mut() = never;
     }
 
     pub(crate) fn remove_login(&self, tag: isize) {
+        if tag >= NEVER_TAG {
+            let realm = self.ivars().settings_ui.never_rows.borrow().get((tag - NEVER_TAG) as usize).cloned();
+            if let Some(realm) = realm {
+                if self.ivars().logins.store.borrow_mut().forget_never(&realm) {
+                    self.save_logins();
+                }
+            }
+            self.refresh_logins();
+            return;
+        }
         let id = self.ivars().settings_ui.rows.borrow().get(tag.max(0) as usize).copied();
         let Some(id) = id else { return };
         let site = self.ivars().logins.store.borrow().logins.iter().find(|l| l.id == id).map(|l| l.site()).unwrap_or_default();

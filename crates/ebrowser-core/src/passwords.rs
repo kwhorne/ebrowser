@@ -269,8 +269,22 @@ impl SavedLogin {
 
 /// logins.json.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LoginStore {
     pub logins: Vec<SavedLogin>,
+    /// Sites answered "Never" when a password was offered (Chromium: blacklisted_by_user).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub never_save: Vec<String>,
+}
+
+/// What to ask after a sign-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveOffer {
+    /// Saved already, or the site is never saved.
+    Nothing,
+    Save,
+    /// The saved login for that user, with another password now.
+    Update(Id),
 }
 
 /// How an import of logins went.
@@ -317,6 +331,63 @@ impl LoginStore {
         let mut out: Vec<&SavedLogin> = self.logins.iter().filter(|l| l.signon_realm == realm).collect();
         out.sort_by_key(|a| std::cmp::Reverse(a.date_created));
         out
+    }
+
+    /// After a sign-in to `realm` with this user and password: what to offer.
+    pub fn offer(&self, realm: &str, username: &str, password: &str, key: &Key) -> SaveOffer {
+        if password.is_empty() || self.never_save.iter().any(|r| r == realm) {
+            return SaveOffer::Nothing;
+        }
+        let same_site: Vec<&SavedLogin> = self.logins.iter().filter(|l| l.signon_realm == realm).collect();
+        if let Some(l) = same_site.iter().find(|l| l.username == username) {
+            return if l.password(key).as_deref() == Some(password) { SaveOffer::Nothing } else { SaveOffer::Update(l.id) };
+        }
+        // No user field on the form (a second step asking only for the password): a saved
+        // login with that password is the one used.
+        if username.is_empty() && same_site.iter().any(|l| l.password(key).as_deref() == Some(password)) {
+            return SaveOffer::Nothing;
+        }
+        SaveOffer::Save
+    }
+
+    /// Saves a login typed into a page.
+    pub fn save(&mut self, realm: &str, origin_url: &str, username: &str, password: &str, key: &Key, now: Timestamp) -> Id {
+        let id = Id::new();
+        self.logins.push(SavedLogin {
+            id,
+            origin_url: origin_url.to_string(),
+            signon_realm: realm.to_string(),
+            username: username.to_string(),
+            username_element: String::new(),
+            password_element: String::new(),
+            encrypted_password: BASE64.encode(encrypt_v10(password.as_bytes(), key)),
+            date_created: now,
+            source: None,
+        });
+        self.never_save.retain(|r| r != realm);
+        self.logins.sort_by(|a, b| a.site().cmp(&b.site()).then(a.username.cmp(&b.username)));
+        id
+    }
+
+    pub fn update_password(&mut self, id: Id, password: &str, key: &Key, now: Timestamp) -> bool {
+        let Some(l) = self.logins.iter_mut().find(|l| l.id == id) else { return false };
+        l.encrypted_password = BASE64.encode(encrypt_v10(password.as_bytes(), key));
+        l.date_created = now;
+        true
+    }
+
+    /// "Never" for this site.
+    pub fn never(&mut self, realm: &str) {
+        if !self.never_save.iter().any(|r| r == realm) {
+            self.never_save.push(realm.to_string());
+            self.never_save.sort();
+        }
+    }
+
+    pub fn forget_never(&mut self, realm: &str) -> bool {
+        let before = self.never_save.len();
+        self.never_save.retain(|r| r != realm);
+        before != self.never_save.len()
     }
 
     pub fn remove(&mut self, id: Id) -> bool {
@@ -418,6 +489,31 @@ mod tests {
         // A file holds no clear password.
         let json = serde_json::to_string(&store).unwrap();
         assert!(!json.contains("correct horse") && !json.contains("work secret"));
+    }
+
+    #[test]
+    fn offers_to_save_update_or_nothing() {
+        let key = chromium_key("ebrowser");
+        let realm = "https://example.com/";
+        let mut store = LoginStore::default();
+        assert_eq!(store.offer(realm, "ada", "pw1", &key), SaveOffer::Save);
+        let id = store.save(realm, "https://example.com/login", "ada", "pw1", &key, Timestamp::now());
+        assert_eq!(store.offer(realm, "ada", "pw1", &key), SaveOffer::Nothing);
+        assert_eq!(store.offer(realm, "ada", "pw2", &key), SaveOffer::Update(id));
+        assert_eq!(store.offer(realm, "bob", "pw1", &key), SaveOffer::Save);
+        // A password-only second step with the saved password.
+        assert_eq!(store.offer(realm, "", "pw1", &key), SaveOffer::Nothing);
+        assert_eq!(store.offer(realm, "ada", "", &key), SaveOffer::Nothing);
+        assert!(store.update_password(id, "pw2", &key, Timestamp::now()));
+        assert_eq!(store.matching(realm)[0].password(&key).as_deref(), Some("pw2"));
+        store.never("https://never.example.com/");
+        assert_eq!(store.offer("https://never.example.com/", "ada", "x", &key), SaveOffer::Nothing);
+        let json = serde_json::to_string(&store).unwrap();
+        assert!(json.contains("neverSave") && !json.contains("pw2"));
+        assert!(store.forget_never("https://never.example.com/"));
+        // A file from before neverSave still reads.
+        let old: LoginStore = serde_json::from_str(r#"{"logins":[]}"#).unwrap();
+        assert!(old.never_save.is_empty());
     }
 
     #[test]

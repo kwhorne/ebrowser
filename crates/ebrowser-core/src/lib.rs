@@ -6,6 +6,7 @@ pub mod archive;
 pub mod codec;
 pub mod command_bar;
 pub mod favicon;
+pub mod library;
 pub mod filter_lists;
 pub mod live_folder;
 pub mod palette;

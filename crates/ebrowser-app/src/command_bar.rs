@@ -61,6 +61,9 @@ pub fn commands() -> Vec<CommandSpec> {
         c("newFolder", "New Folder", &["folder"], None, "folder.badge.plus"),
         c("renameSpace", "Rename Space", &["rename space", "space name", "edit space"], None, "pencil"),
         c("deleteSpace", "Delete Space…", &["delete space", "remove space"], None, "trash"),
+        c("openLibrary", "Open Library…", &["library"], Some("⇧⌘L"), "books.vertical"),
+        c("viewHistory", "View History", &["history", "show history", "browsing history"], Some("⌘Y"), "clock"),
+        c("viewArchive", "Archived Tabs", &["archive", "archived tabs", "show archive"], None, "archivebox"),
     ]
 }
 
@@ -77,6 +80,9 @@ fn command_selector(id: &str) -> Option<objc2::runtime::Sel> {
         "newFolder" => sel!(newFolder:),
         "renameSpace" => sel!(renameSpace:),
         "deleteSpace" => sel!(deleteSpace:),
+        "openLibrary" => sel!(openLibrary:),
+        "viewHistory" => sel!(viewHistory:),
+        "viewArchive" => sel!(viewArchive:),
         _ => return None,
     })
 }

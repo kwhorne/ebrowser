@@ -3,6 +3,7 @@
 
 mod command_bar;
 mod favicons;
+mod library;
 mod sidebar;
 mod ui;
 
@@ -23,7 +24,8 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBackingStoreType,
     NSBox, NSButton, NSControl, NSControlTextEditingDelegate, NSEventModifierFlags, NSPasteboard, NSPasteboardTypeString,
-    NSTextFieldDelegate, NSTextView, NSFocusRingType, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSView,
+    NSTextFieldDelegate, NSTextView, NSFocusRingType, NSMenu, NSMenuDelegate, NSMenuItem, NSTableColumn, NSTableView,
+    NSTableViewDataSource, NSTableViewDelegate, NSScrollView, NSTextField, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate,
     NSWindowStyleMask, NSWindowTitleVisibility,
 };
@@ -91,6 +93,11 @@ struct Ivars {
     favicons: favicons::FaviconCache,
     icon_queue: RefCell<ebrowser_core::favicon::SiteIconQueue>,
     icon_pump_queued: Cell<bool>,
+    library: RefCell<library::LibraryState>,
+    library_views: RefCell<Option<library::LibraryViews>>,
+    toast: RefCell<Option<(Retained<NSButton>, Option<library::ToastAction>)>>,
+    toast_generation: Cell<u64>,
+    auto_archive_notice: RefCell<AutoArchiveNotice>,
 }
 
 define_class!(
@@ -122,8 +129,12 @@ define_class!(
         /// Coming back to the app is when Arc's archive pass catches up with idle Today tabs.
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _notification: &NSNotification) {
-            if self.ivars().doc.borrow().is_some() && self.auto_archive() > 0 {
-                self.reload_sidebar();
+            if self.ivars().doc.borrow().is_some() {
+                let archived = self.auto_archive();
+                if archived > 0 {
+                    self.reload_sidebar();
+                }
+                self.note_auto_archived(archived);
             }
         }
     }
@@ -138,14 +149,26 @@ define_class!(
     unsafe impl NSControlTextEditingDelegate for AppDelegate {
         /// The command bar's text changed.
         #[unsafe(method(controlTextDidChange:))]
-        fn control_text_did_change(&self, _notification: &NSNotification) {
-            self.command_bar_typed();
+        fn control_text_did_change(&self, notification: &NSNotification) {
+            let field = notification.object().and_then(|o| o.downcast::<NSTextField>().ok());
+            if field.is_some_and(|f| self.is_library_search(&f)) {
+                self.library_search_changed();
+            } else {
+                self.command_bar_typed();
+            }
         }
 
         /// The command bar's keys: ↑ ↓ move, Return opens, Esc closes, Tab takes the completion.
         #[unsafe(method(control:textView:doCommandBySelector:))]
-        fn do_command(&self, _control: &NSControl, text_view: &NSTextView, command: Sel) -> bool {
-            if command == sel!(moveUp:) {
+        fn do_command(&self, control: &NSControl, text_view: &NSTextView, command: Sel) -> bool {
+            if control.downcast_ref::<NSTextField>().is_some_and(|f| self.is_library_search(f)) {
+                // Esc in the Library's search leaves the Library.
+                let esc = command == sel!(cancelOperation:);
+                if esc {
+                    self.close_library();
+                }
+                esc
+            } else if command == sel!(moveUp:) {
                 self.move_bar_selection(-1);
                 true
             } else if command == sel!(moveDown:) {
@@ -169,6 +192,33 @@ define_class!(
     }
 
     unsafe impl NSTextFieldDelegate for AppDelegate {}
+
+    unsafe impl NSTableViewDataSource for AppDelegate {
+        #[unsafe(method(numberOfRowsInTableView:))]
+        fn number_of_rows(&self, _table: &NSTableView) -> isize {
+            self.ivars().library.borrow().rows.len() as isize
+        }
+    }
+
+    unsafe impl NSTableViewDelegate for AppDelegate {
+        #[unsafe(method_id(tableView:viewForTableColumn:row:))]
+        fn view_for_row(&self, _table: &NSTableView, _column: Option<&NSTableColumn>, row: isize) -> Option<Retained<NSView>> {
+            self.library_row_view(row)
+        }
+
+        #[unsafe(method(tableView:heightOfRow:))]
+        fn height_of_row(&self, _table: &NSTableView, row: isize) -> f64 {
+            self.library_row_height(row)
+        }
+    }
+
+    unsafe impl NSMenuDelegate for AppDelegate {
+        /// The Library's right-click menu, for the row clicked.
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            self.fill_library_menu(menu);
+        }
+    }
 
     unsafe impl WKNavigationDelegate for AppDelegate {
         #[unsafe(method(webView:didCommitNavigation:))]
@@ -327,6 +377,104 @@ define_class!(
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _sender: Option<&AnyObject>) {
             self.open_command_bar(BarMode::NewTab);
+        }
+
+        /// ⇧⌘L: the Library, or away.
+        #[unsafe(method(openLibrary:))]
+        fn open_library(&self, _sender: Option<&AnyObject>) {
+            self.toggle_library();
+        }
+
+        /// ⌘Y: History in the Library (Cra's is Chromium's own page).
+        #[unsafe(method(viewHistory:))]
+        fn view_history(&self, _sender: Option<&AnyObject>) {
+            self.toggle_library_page(ebrowser_core::library::LibraryPage::History);
+        }
+
+        #[unsafe(method(viewArchive:))]
+        fn view_archive(&self, _sender: Option<&AnyObject>) {
+            self.toggle_library_page(ebrowser_core::library::LibraryPage::Archive);
+        }
+
+        #[unsafe(method(closeLibrary:))]
+        fn close_library_action(&self, _sender: Option<&AnyObject>) {
+            self.close_library();
+        }
+
+        #[unsafe(method(libraryPageClicked:))]
+        fn library_page_clicked(&self, sender: &NSButton) {
+            let pages = ebrowser_core::library::LibraryPage::ALL;
+            if let Some(page) = usize::try_from(sender.tag()).ok().and_then(|i| pages.get(i)) {
+                self.show_library(*page);
+            }
+        }
+
+        /// A click on a row (from the table), or Restore / Open in its menu (the item's tag).
+        #[unsafe(method(libraryRowClicked:))]
+        fn library_row_clicked_action(&self, sender: &AnyObject) {
+            // A row's own button, the right-click menu's item (both carry the row as tag), or a
+            // click on the table between rows.
+            let row = if let Some(item) = sender.downcast_ref::<NSMenuItem>() {
+                item.tag()
+            } else if let Some(button) = sender.downcast_ref::<NSButton>() {
+                button.tag()
+            } else {
+                sender.downcast_ref::<NSTableView>().map_or(-1, |t| t.clickedRow())
+            };
+            self.library_row_clicked(row);
+        }
+
+        #[unsafe(method(libraryCopyLink:))]
+        fn library_copy_link(&self, sender: &NSMenuItem) {
+            if let Some(url) = self.library_row(sender.tag()).and_then(|r| self.library_row_url(&r)) {
+                let board = NSPasteboard::generalPasteboard();
+                board.clearContents();
+                unsafe { board.setString_forType(&NSString::from_str(&url), NSPasteboardTypeString) };
+            }
+        }
+
+        #[unsafe(method(libraryRemoveRow:))]
+        fn library_remove_row(&self, sender: &NSMenuItem) {
+            if let Some(row) = self.library_row(sender.tag()) {
+                self.library_remove(&row);
+            }
+        }
+
+        #[unsafe(method(libraryMoreClicked:))]
+        fn library_more_clicked(&self, _sender: Option<&AnyObject>) {
+            self.show_library_menu();
+        }
+
+        #[unsafe(method(libraryFilterToggled:))]
+        fn library_filter_toggled_action(&self, sender: &NSMenuItem) {
+            self.library_filter_toggled(sender.tag());
+        }
+
+        #[unsafe(method(libraryClear:))]
+        fn library_clear_action(&self, _sender: Option<&AnyObject>) {
+            self.library_clear();
+        }
+
+        /// The Filter menu's headings, never enabled. (Not `noop:`: the text system sends that for
+        /// keys it has no command for, and answering it kept ⌘T from the menu in page text fields.)
+        #[unsafe(method(libraryMenuHeading:))]
+        fn library_menu_heading(&self, _sender: Option<&AnyObject>) {}
+
+        #[unsafe(method(toastClicked:))]
+        fn toast_clicked_action(&self, _sender: Option<&AnyObject>) {
+            self.toast_clicked();
+        }
+
+        #[unsafe(method(toastTimedOut:))]
+        fn toast_timed_out_action(&self, generation: &objc2_foundation::NSNumber) {
+            self.toast_timed_out(generation.as_u64());
+        }
+
+        /// Esc leaves the Library: its menu item only works while the Library shows, so pages
+        /// keep the key otherwise.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            item.action() != Some(sel!(closeLibrary:)) || self.library_page().is_some()
         }
 
         /// ⌘L: the command bar, on the tab shown.
@@ -547,9 +695,6 @@ impl AppDelegate {
         self.ivars().space.set(space);
         // The tabs windows show count as selected, so the pass at launch keeps them.
         let archived = self.auto_archive();
-        if archived > 0 {
-            eprintln!("ebrowser: {}", AutoArchiveNotice::text(archived));
-        }
 
         self.build_menu();
         self.build_window(frame, sidebar_width);
@@ -558,6 +703,8 @@ impl AppDelegate {
             None => self.show_no_tab(),
         }
         NSApplication::sharedApplication(self.mtm()).activate();
+        // The pass at launch is announced once the window shows.
+        self.note_auto_archived(archived);
     }
 
     fn save(&self) {
@@ -569,6 +716,28 @@ impl AppDelegate {
 
     fn save_history(&self) {
         save_file(&data_folder().join("history.json"), &self.ivars().history.borrow().entries());
+        if self.library_page() == Some(ebrowser_core::library::LibraryPage::History) {
+            self.reload_library();
+        }
+    }
+
+    /// The tab sidebar's own width, which the Library widens while it shows.
+    fn tab_sidebar_width(&self) -> f64 {
+        self.ivars().prefs.borrow().sidebar_width.clamp(SIDEBAR_WIDTHS.0, SIDEBAR_WIDTHS.1)
+    }
+
+    /// The sidebar `width` wide, and the page beside it.
+    fn set_sidebar_width(&self, width: f64) {
+        let sidebar = self.ivars().sidebar.borrow().clone();
+        let page_area = self.ivars().page_area.borrow().clone();
+        let window = self.ivars().window.borrow().clone();
+        let (Some(sidebar), Some(page_area), Some(window)) = (sidebar, page_area, window) else { return };
+        let Some(content) = window.contentView() else { return };
+        let (w, h) = (content.bounds().size.width, content.bounds().size.height);
+        let mut f = sidebar.frame();
+        f.size.width = width;
+        sidebar.setFrame(f);
+        page_area.setFrame(rect(width, PAGE_INSET, (w - width - PAGE_INSET).max(0.0), (h - 2.0 * PAGE_INSET).max(0.0)));
     }
 
     fn save_ranking(&self) {
@@ -599,6 +768,9 @@ impl AppDelegate {
 
     fn save_archive(&self) {
         save_file(&data_folder().join("archive.json"), &*self.ivars().archive.borrow());
+        if self.library_page() == Some(ebrowser_core::library::LibraryPage::Archive) {
+            self.reload_library();
+        }
     }
 
     /// windows.json, with the window's frame as it is now.
@@ -1129,6 +1301,11 @@ impl AppDelegate {
         add_item(mtm, &view, "Reload Page", Some(sel!(reloadPage:)), "r", cmd);
         add_item(mtm, &view, "Back", Some(sel!(goBack:)), "[", cmd);
         add_item(mtm, &view, "Forward", Some(sel!(goForward:)), "]", cmd);
+        view.addItem(&NSMenuItem::separatorItem(mtm));
+        add_item(mtm, &view, "Open Library", Some(sel!(openLibrary:)), "l", shift_cmd);
+        add_item(mtm, &view, "Archived Tabs", Some(sel!(viewArchive:)), "", NSEventModifierFlags::empty());
+        add_item(mtm, &view, "View History", Some(sel!(viewHistory:)), "y", cmd);
+        add_item(mtm, &view, "Close Library", Some(sel!(closeLibrary:)), "\u{1b}", NSEventModifierFlags::empty());
 
         let tabs = submenu(mtm, &bar, "Tabs");
         add_item(mtm, &tabs, "Pin/Unpin Tab", Some(sel!(togglePin:)), "d", cmd);

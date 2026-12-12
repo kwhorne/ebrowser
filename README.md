@@ -65,5 +65,12 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       commands, "Focus on <space>", "Move Tab to <space>"; history.json and commandbar.json kept
 - [ ] Command bar: search engine suggestions, site search scopes (`yt cats`), tab scope (`%`),
       Ask ChatGPT, folder rows, NFC normalisation
-- [ ] Library (archive and history view), auto-archive toast, split view, Peek, Little Windows, ...
+- [x] Library in the sidebar (⇧⌘L, ⌘Y for History, Esc): Archived Tabs grouped by day with search,
+      Cra's filter (how the tab closed, where it was), restore with Cra's "Tab restored…" toast,
+      Open in New Tab, Copy Link, Remove, Clear Archive…; History grouped by day (ebrowser's own
+      history.json; Cra shows Chromium's history page), Delete from History, Clear History…
+- [x] Cra's "Auto archived N tabs" toast, once you are back at the app (opens the archive)
+- [ ] Library: Media, Downloads, Easels, Spaces and Boosts pages; swipe between pages; filter as
+      Cra's chip panel (here a menu); idle time in the auto-archive presence check
+- [ ] Split view, Peek, Little Windows, ...
 - [ ] App bundle (`.app`), signing

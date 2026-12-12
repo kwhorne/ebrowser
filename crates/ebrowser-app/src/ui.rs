@@ -252,10 +252,11 @@ pub fn add_item(
 }
 
 /// A context-menu item sent to `target` with `tag`.
-pub fn context_item(mtm: MainThreadMarker, menu: &NSMenu, title: &str, action: Sel, target: &AnyObject, tag: isize) {
+pub fn context_item(mtm: MainThreadMarker, menu: &NSMenu, title: &str, action: Sel, target: &AnyObject, tag: isize) -> Retained<NSMenuItem> {
     let item = add_item(mtm, menu, title, Some(action), "", NSEventModifierFlags::empty());
     unsafe { item.setTarget(Some(target)) };
     item.setTag(tag);
+    item
 }
 
 /// A key equivalent for an arrow key.

@@ -117,7 +117,13 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       (the saved logins, to remove) and Import
 - [x] Import from Arc, after Cra's ArcImporter: Arc's spaces with their icons and themes, favorites,
       pinned tabs and folders (Arc's bookmarks), Today, split views and archived tabs, as new
-      spaces ("Home 2" when "Home" is taken); Cra's Arc fixture is in fixtures/cra/arc
+      spaces ("Home 2" when "Home" is taken); Cra's Arc fixture is in fixtures/cra/arc. Arc's
+      files and both Keychain secrets are read on a thread of their own (the Import pane looks at
+      Arc in the background too), so the window goes on while macOS asks; only the merge into the
+      sidebar runs on the main thread
+- [x] Work off the main thread (crates/ebrowser-app/src/work.rs): icons are fetched and made
+      PNGs on a pool of six worker threads, not a thread per page load, and written to disk one
+      at a time in order
 - [x] Passwords from Arc: every profile's Login Data, decrypted with the "Arc Safe Storage"
       Keychain secret (macOS asks first), kept in logins.json (owner-only from the first byte)
       with each password as `v20`: AES-256-GCM under a key from ebrowser's own "ebrowser Safe

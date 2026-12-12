@@ -217,19 +217,38 @@ fn own_secret() -> Option<String> {
     }
 }
 
+/// ebrowser's key from its Keychain secret (made the first time). Any thread: the Keychain read
+/// may wait on macOS asking the user, and the key takes 10 000 PBKDF2 rounds.
+pub(crate) fn read_own_key() -> Option<LoginKey> {
+    own_secret().and_then(|s| LoginKey::from_secret(&s))
+}
+
 impl AppDelegate {
     pub(crate) fn own_key(&self) -> Option<LoginKey> {
-        if let Some(key) = self.ivars().logins.key.borrow().clone() {
+        if let Some(key) = self.cached_own_key() {
             return Some(key);
         }
-        let key = own_secret().and_then(|s| LoginKey::from_secret(&s))?;
+        let key = read_own_key()?;
+        Some(self.adopt_own_key(key))
+    }
+
+    /// The key, if it was read already this session.
+    pub(crate) fn cached_own_key(&self) -> Option<LoginKey> {
+        self.ivars().logins.key.borrow().clone()
+    }
+
+    /// A key read on another thread: kept, and logins.json's older entries move over to it.
+    pub(crate) fn adopt_own_key(&self, key: LoginKey) -> LoginKey {
+        if let Some(have) = self.cached_own_key() {
+            return have;
+        }
         *self.ivars().logins.key.borrow_mut() = Some(key.clone());
         // Entries from before v20 move over the first time the key is at hand.
         let moved = self.ivars().logins.store.borrow_mut().migrate(&key);
         if moved > 0 {
             self.save_logins();
         }
-        Some(key)
+        key
     }
 
     pub(crate) fn load_logins(&self) {

@@ -13,6 +13,7 @@ mod settings;
 mod sidebar;
 mod split;
 mod ui;
+mod work;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};

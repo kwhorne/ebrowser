@@ -3,7 +3,7 @@
 //! runs on background threads through an ephemeral NSURLSession without cookies; the rules for
 //! what may be fetched are ebrowser-core's `favicon`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::net::ToSocketAddrs;
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ use ebrowser_core::Id;
 use ebrowser_core::favicon::{self, IconRow, key};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send};
+use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSCompositingOperation, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
     NSImageInterpolation,
@@ -29,6 +29,7 @@ use objc2_foundation::{
 use objc2_web_kit::{WKContentWorld, WKWebView};
 
 use crate::AppDelegate;
+use crate::work::{background, on_main};
 
 /// The largest side a stored icon keeps, in pixels.
 const STORED_SIDE: f64 = 64.0;
@@ -138,16 +139,21 @@ impl FaviconCache {
             return;
         }
         let file = self.folder.join(key::file_name(key));
-        let tmp = file.with_extension("png.tmp");
-        // Written whole, then moved into place: a half-written icon never replaces one.
-        if std::fs::write(&tmp, png).is_ok() {
-            let _ = std::fs::rename(&tmp, &file);
-        }
+        let png = png.to_vec();
+        // Off the main thread, in the order stored; written whole, then moved into place, so a
+        // half-written icon never replaces one.
+        crate::work::on_disk(move || {
+            let tmp = file.with_extension("png.tmp");
+            if std::fs::write(&tmp, &png).is_ok() {
+                let _ = std::fs::rename(&tmp, &file);
+            }
+        });
     }
 }
 
 /// An image's bytes as a PNG at most `STORED_SIDE` wide, from its largest bitmap (an .ico holds
-/// several), or None when it isn't one AppKit draws.
+/// several), or None when it isn't one AppKit draws. Runs on worker threads: the image and the
+/// bitmap context are its own, which AppKit allows off the main thread.
 pub fn png(data: &[u8]) -> Option<Vec<u8>> {
     let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(data))?;
     let size = image.size();
@@ -384,22 +390,6 @@ fn site_icon(origin: &str) -> Option<Vec<u8>> {
         })
 }
 
-/// Runs `f` on the main thread with the app's delegate.
-fn on_main(f: impl FnOnce(&AppDelegate) + 'static) {
-    let f = Cell::new(Some(f));
-    let block = RcBlock::new(move || {
-        let Some(f) = f.take() else { return };
-        let Some(mtm) = MainThreadMarker::new() else { return };
-        let delegate = objc2_app_kit::NSApplication::sharedApplication(mtm).delegate();
-        let Some(delegate) = delegate else { return };
-        let any: &AnyObject = ProtocolObject::as_ref(&*delegate);
-        if let Some(app) = any.downcast_ref::<AppDelegate>() {
-            f(app);
-        }
-    });
-    unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
-}
-
 // MARK: - The app's side
 
 impl AppDelegate {
@@ -426,17 +416,19 @@ impl AppDelegate {
     fn pump_site_icons(&self) {
         self.ivars().icon_pump_queued.set(false);
         while let Some(fetch) = self.ivars().icon_queue.borrow_mut().next_fetch() {
-            std::thread::spawn(move || {
-                let icon = site_icon(&fetch.origin);
+            background(move || {
+                // Fetched and made a PNG here; the main thread only keeps it.
+                let icon = site_icon(&fetch.origin).as_deref().and_then(png);
                 on_main(move |app| app.site_icon_arrived(&fetch.host, icon));
             });
         }
     }
 
+    /// A site's icon, already a PNG, or None.
     fn site_icon_arrived(&self, host: &str, icon: Option<Vec<u8>>) {
         self.ivars().icon_queue.borrow_mut().finished(host);
         // The page's own icon, if it arrived meanwhile, stays.
-        if let Some(png) = icon.as_deref().and_then(png) {
+        if let Some(png) = icon {
             if self.ivars().favicons.stored(host).is_none() {
                 self.ivars().favicons.store(&png, host, true);
                 self.icons_changed();
@@ -461,8 +453,8 @@ impl AppDelegate {
                 if href.len() > favicon::ICON_LIMIT * 4 / 3 + 256 {
                     return;
                 }
-                std::thread::spawn(move || {
-                    let icon = data_url(&href).filter(|d| d.len() <= favicon::ICON_LIMIT && favicon::is_icon(d));
+                background(move || {
+                    let icon = data_url(&href).filter(|d| d.len() <= favicon::ICON_LIMIT && favicon::is_icon(d)).as_deref().and_then(png);
                     on_main(move |app| app.page_icon_arrived(tab, &page, icon));
                 });
                 return;
@@ -470,13 +462,15 @@ impl AppDelegate {
             if !matches!(href.split(':').next(), Some("http" | "https")) {
                 return;
             }
-            std::thread::spawn(move || {
+            background(move || {
                 let until = Instant::now() + SITE_DEADLINE;
                 let icon = get(&href, &page, favicon::ICON_LIMIT, until)
                     .ok()
                     .flatten()
                     .map(|(d, _)| d)
-                    .filter(|d| d.len() <= favicon::ICON_LIMIT && favicon::is_icon(d));
+                    .filter(|d| d.len() <= favicon::ICON_LIMIT && favicon::is_icon(d))
+                    .as_deref()
+                    .and_then(png);
                 on_main(move |app| app.page_icon_arrived(tab, &page, icon));
             });
         });
@@ -492,8 +486,9 @@ impl AppDelegate {
 
     /// Cra's `didLoadFavicon`: the icon goes under the tab's own key, its section's and its
     /// host's, and the tab shows it from then on.
+    /// A page's icon, already a PNG, or None.
     fn page_icon_arrived(&self, tab: Id, page: &str, icon: Option<Vec<u8>>) {
-        let Some(png) = icon.as_deref().and_then(png) else { return };
+        let Some(png) = icon else { return };
         let site = self.with_doc(|d| {
             let t = d.item(tab)?.tab()?;
             // The tab went elsewhere since: this icon isn't its page's.

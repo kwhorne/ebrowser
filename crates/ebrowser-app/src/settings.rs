@@ -72,6 +72,68 @@ pub struct SettingsIvars {
     rows: RefCell<Vec<Id>>,
     /// The sites never saved, by row tag less NEVER_TAG.
     never_rows: RefCell<Vec<String>>,
+    /// What the last look at Arc's files found; None before the first.
+    scan: RefCell<Option<ArcScan>>,
+    /// An import is running on its own thread.
+    importing: Cell<bool>,
+}
+
+/// What a look at Arc's files, off the main thread, found.
+#[derive(Clone, Debug)]
+enum ArcScan {
+    Looking,
+    Missing,
+    /// What it holds, as the pane says it.
+    Found(String),
+    /// Its sidebar can't be read; its passwords may still be.
+    Unreadable(String),
+}
+
+/// Arc's files read on the import thread, for the main thread to apply.
+struct ArcRead {
+    plan: Option<Result<import::ImportPlan, String>>,
+    logins: Option<Result<(Vec<passwords::PlainLogin>, passwords::LoginKey), String>>,
+}
+
+/// Looks at Arc's files: whether it is here, and what its sidebar holds. Any thread.
+fn scan_arc_files(dir: &std::path::Path) -> ArcScan {
+    if !import::arc_is_available(dir) {
+        return ArcScan::Missing;
+    }
+    match import::arc_plan_from(dir) {
+        Ok(plan) => {
+            let n = plan.counts();
+            let logins = passwords::chromium_profiles(&dir.join("User Data")).len();
+            ArcScan::Found(format!(
+                "Found in Arc: {} {}, {} pinned {}, {} {}, {} {} in Today and {} archived {}{}.",
+                n.spaces,
+                plural(n.spaces, "space", "spaces"),
+                n.pinned,
+                plural(n.pinned, "tab", "tabs"),
+                n.favorites,
+                plural(n.favorites, "favorite", "favorites"),
+                n.today,
+                plural(n.today, "tab", "tabs"),
+                n.archived,
+                plural(n.archived, "tab", "tabs"),
+                if logins > 0 { ", and saved passwords" } else { "" }
+            ))
+        }
+        Err(e) => ArcScan::Unreadable(e.to_string()),
+    }
+}
+
+/// Arc's passwords, decrypted, and ebrowser's key to keep them under. Any thread: both Keychain
+/// reads may wait on macOS asking the user.
+fn read_arc_logins(dir: &std::path::Path, own: Option<passwords::LoginKey>) -> Result<(Vec<passwords::PlainLogin>, passwords::LoginKey), String> {
+    let secret = crate::passwords::arc_secret()?;
+    let arc = passwords::chromium_key(&secret).ok_or("Arc's Keychain secret is unusable.")?;
+    let own = own.or_else(crate::passwords::read_own_key).ok_or("Passwords: ebrowser could not use its Keychain item.")?;
+    match passwords::read_chromium_logins(&dir.join("User Data"), &arc) {
+        Ok(found) => Ok((found, own)),
+        Err(passwords::ReadError::NotFound) => Err("No saved passwords in Arc.".into()),
+        Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read Arc's passwords ({e}).")),
+    }
 }
 
 fn flipped(mtm: objc2::MainThreadMarker) -> Retained<FlippedView> {
@@ -125,7 +187,7 @@ impl AppDelegate {
     pub(crate) fn show_settings(&self) {
         if let Some(w) = self.ivars().settings_ui.views.borrow().as_ref().map(|v| v.window.clone()) {
             self.refresh_logins();
-            self.refresh_import_status();
+            self.scan_arc();
             w.makeKeyAndOrderFront(None);
             return;
         }
@@ -226,7 +288,7 @@ impl AppDelegate {
             today_box,
         });
         self.refresh_logins();
-        self.refresh_import_status();
+        self.scan_arc();
         window.makeKeyAndOrderFront(None);
     }
 
@@ -268,99 +330,99 @@ impl AppDelegate {
         self.refresh_import_status();
     }
 
-    /// What Arc holds, and whether there is anything to import.
+    /// Looks at Arc's files on a worker thread; the pane says what it found when it is back.
+    fn scan_arc(&self) {
+        *self.ivars().settings_ui.scan.borrow_mut() = Some(ArcScan::Looking);
+        self.refresh_import_status();
+        let home = home_directory();
+        crate::work::background(move || {
+            let scan = scan_arc_files(&import::arc_support_dir(std::path::Path::new(&home)));
+            crate::work::on_main(move |app| {
+                *app.ivars().settings_ui.scan.borrow_mut() = Some(scan);
+                app.refresh_import_status();
+            });
+        });
+    }
+
+    /// The pane from what was found and what is chosen: no file is read here.
     fn refresh_import_status(&self) {
         let views = self.ivars().settings_ui.views.borrow();
         let Some(v) = views.as_ref() else { return };
-        let dir = import::arc_support_dir(std::path::Path::new(&home_directory()));
         let c = self.ivars().settings_ui.choices.get();
-        v.today_box.setEnabled(c[0]);
-        let text = if !import::arc_is_available(&dir) {
-            v.import_button.setEnabled(false);
-            "Arc was not found on this Mac.".to_string()
-        } else {
-            // Today's tabs come only with the spaces: alone, they are nothing to import.
-            v.import_button.setEnabled(c[0] || c[2] || c[3]);
-            match import::arc_plan_from(&dir) {
-                Ok(plan) => {
-                    let n = plan.counts();
-                    let logins = passwords::chromium_profiles(&dir.join("User Data")).len();
-                    format!(
-                        "Found in Arc: {} {}, {} pinned {}, {} {}, {} {} in Today and {} archived {}{}.",
-                        n.spaces,
-                        plural(n.spaces, "space", "spaces"),
-                        n.pinned,
-                        plural(n.pinned, "tab", "tabs"),
-                        n.favorites,
-                        plural(n.favorites, "favorite", "favorites"),
-                        n.today,
-                        plural(n.today, "tab", "tabs"),
-                        n.archived,
-                        plural(n.archived, "tab", "tabs"),
-                        if logins > 0 { ", and saved passwords" } else { "" }
-                    )
-                }
-                Err(e) => e.to_string(),
-            }
+        let importing = self.ivars().settings_ui.importing.get();
+        let scan = self.ivars().settings_ui.scan.borrow().clone().unwrap_or(ArcScan::Looking);
+        let (text, found) = match scan {
+            ArcScan::Looking => ("Looking for Arc…".to_string(), false),
+            ArcScan::Missing => ("Arc was not found on this Mac.".to_string(), false),
+            ArcScan::Found(t) => (t, true),
+            ArcScan::Unreadable(e) => (e, true),
         };
+        v.today_box.setEnabled(c[0] && !importing);
+        // Today's tabs come only with the spaces: alone, they are nothing to import.
+        v.import_button.setEnabled(found && !importing && (c[0] || c[2] || c[3]));
         v.import_status.setStringValue(&NSString::from_str(&text));
     }
 
-    /// Import: Arc's sidebar into new spaces, its archive, and its passwords into logins.json.
+    /// Import: Arc's files and Keychain secrets are read on a thread of their own, so the
+    /// window goes on while macOS asks and the passwords are decrypted; what was read goes into
+    /// the sidebar, the Archive and logins.json back on the main thread.
     pub(crate) fn import_from_arc(&self) {
-        let dir = import::arc_support_dir(std::path::Path::new(&home_directory()));
+        if self.ivars().settings_ui.importing.replace(true) {
+            return;
+        }
         let [spaces, today, archive, logins] = self.ivars().settings_ui.choices.get();
-        let mut lines: Vec<String> = Vec::new();
-        if spaces || archive {
-            match import::arc_plan_from(&dir) {
-                Ok(mut plan) => {
-                    if !spaces {
-                        plan.spaces.clear();
-                    }
-                    let r = {
-                        let mut arch = self.ivars().archive.borrow_mut();
-                        self.with_doc(|d| import::apply(d, &mut arch, &plan, ImportChoice { today: spaces && today, archive }, Timestamp::now()))
-                    };
-                    if spaces {
-                        lines.push(format!(
-                            "{} {} with {} {} and {} {}.",
-                            r.spaces,
-                            plural(r.spaces, "space", "spaces"),
-                            r.tabs,
-                            plural(r.tabs, "tab", "tabs"),
-                            r.folders,
-                            plural(r.folders, "folder", "folders")
-                        ));
-                    }
-                    if archive {
-                        lines.push(format!("{} archived {}.", r.archived, plural(r.archived, "tab", "tabs")));
-                    }
-                    self.save();
-                    self.save_archive();
-                    self.reload_sidebar();
-                }
-                Err(e) => lines.push(e.to_string()),
-            }
-        }
-        if logins {
-            lines.push(self.import_arc_logins(&dir));
-        }
-        let text = format!("Imported from Arc:\n{}", lines.join("\n"));
         if let Some(v) = self.ivars().settings_ui.views.borrow().as_ref() {
-            v.import_result.setStringValue(&NSString::from_str(&text));
+            v.import_result.setStringValue(&NSString::from_str("Importing from Arc…"));
         }
-        self.refresh_logins();
+        self.refresh_import_status();
+        let home = home_directory();
+        let key = self.cached_own_key();
+        crate::work::alone("arc-import", move || {
+            let dir = import::arc_support_dir(std::path::Path::new(&home));
+            let read = ArcRead {
+                plan: (spaces || archive).then(|| import::arc_plan_from(&dir).map_err(|e| e.to_string())),
+                logins: logins.then(|| read_arc_logins(&dir, key)),
+            };
+            crate::work::on_main(move |app| app.arc_read(read, spaces, today, archive));
+        });
     }
 
-    fn import_arc_logins(&self, dir: &std::path::Path) -> String {
-        let secret = match crate::passwords::arc_secret() {
-            Ok(s) => s,
-            Err(e) => return e,
-        };
-        let Some(own) = self.own_key() else { return "Passwords: ebrowser could not use its Keychain item.".into() };
-        let Some(arc) = passwords::chromium_key(&secret) else { return "Arc's Keychain secret is unusable.".into() };
-        match passwords::read_chromium_logins(&dir.join("User Data"), &arc) {
-            Ok(found) => {
+    /// The import thread is back with what it read.
+    fn arc_read(&self, read: ArcRead, spaces: bool, today: bool, archive: bool) {
+        let mut lines: Vec<String> = Vec::new();
+        match read.plan {
+            Some(Ok(mut plan)) => {
+                if !spaces {
+                    plan.spaces.clear();
+                }
+                let r = {
+                    let mut arch = self.ivars().archive.borrow_mut();
+                    self.with_doc(|d| import::apply(d, &mut arch, &plan, ImportChoice { today: spaces && today, archive }, Timestamp::now()))
+                };
+                if spaces {
+                    lines.push(format!(
+                        "{} {} with {} {} and {} {}.",
+                        r.spaces,
+                        plural(r.spaces, "space", "spaces"),
+                        r.tabs,
+                        plural(r.tabs, "tab", "tabs"),
+                        r.folders,
+                        plural(r.folders, "folder", "folders")
+                    ));
+                }
+                if archive {
+                    lines.push(format!("{} archived {}.", r.archived, plural(r.archived, "tab", "tabs")));
+                }
+                self.save();
+                self.save_archive();
+                self.reload_sidebar();
+            }
+            Some(Err(e)) => lines.push(e),
+            None => {}
+        }
+        match read.logins {
+            Some(Ok((found, key))) => {
+                let own = self.adopt_own_key(key);
                 let r = self.ivars().logins.store.borrow_mut().import(&found, &own, "Arc");
                 self.save_logins();
                 let mut text = format!("{} {}", r.added, plural(r.added, "password", "passwords"));
@@ -370,11 +432,18 @@ impl AppDelegate {
                 if r.failed > 0 {
                     text += &format!("; {} could not be encrypted", r.failed);
                 }
-                text + "."
+                lines.push(text + ".");
             }
-            Err(passwords::ReadError::NotFound) => "No saved passwords in Arc.".into(),
-            Err(passwords::ReadError::Unreadable(e)) => format!("Could not read Arc's passwords ({e})."),
+            Some(Err(e)) => lines.push(e),
+            None => {}
         }
+        self.ivars().settings_ui.importing.set(false);
+        let text = format!("Imported from Arc:\n{}", lines.join("\n"));
+        if let Some(v) = self.ivars().settings_ui.views.borrow().as_ref() {
+            v.import_result.setStringValue(&NSString::from_str(&text));
+        }
+        self.refresh_import_status();
+        self.refresh_logins();
     }
 
     pub(crate) fn refresh_settings_logins(&self) {

@@ -1,0 +1,125 @@
+//! Work off the main thread: a small pool of threads for short jobs (icons), a thread of its own
+//! for a long one (an import), and the way back to the main thread with the result.
+
+use std::cell::Cell;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use block2::RcBlock;
+use objc2::MainThreadMarker;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2_foundation::NSOperationQueue;
+
+use crate::AppDelegate;
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// How many jobs run at once. Icon fetches wait on the network (up to 30 s each), so a few more
+/// than the cores of a small Mac, but never one thread per page load.
+const WORKERS: usize = 6;
+
+struct Pool {
+    jobs: Mutex<Sender<Job>>,
+}
+
+static POOL: LazyLock<Pool> = LazyLock::new(|| Pool::new("work", WORKERS));
+/// Files written one at a time, in the order asked: a later icon never loses to an earlier one.
+static DISK: LazyLock<Pool> = LazyLock::new(|| Pool::new("disk", 1));
+
+impl Pool {
+    fn new(name: &str, workers: usize) -> Pool {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let rx = Arc::new(Mutex::new(rx));
+        for n in 0..workers {
+            let rx = Arc::clone(&rx);
+            let spawned = std::thread::Builder::new()
+                .name(format!("ebrowser-{name}-{n}"))
+                .spawn(move || {
+                    loop {
+                        // The lock is held only to take a job, never while running one.
+                        let job = match rx.lock() {
+                            Ok(rx) => rx.recv(),
+                            Err(_) => return,
+                        };
+                        match job {
+                            // A job that panics takes only itself down, not the worker.
+                            Ok(job) => {
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                            }
+                            Err(_) => return,
+                        }
+                    }
+                });
+            if let Err(e) = spawned {
+                eprintln!("ebrowser: could not start a {name} thread: {e}");
+            }
+        }
+        Pool {
+            jobs: Mutex::new(tx),
+        }
+    }
+
+    fn run(&self, job: Job) {
+        if let Ok(jobs) = self.jobs.lock() {
+            let _ = jobs.send(job);
+        }
+    }
+}
+
+/// Runs `job` on one of the pool's threads, after the ones queued before it.
+pub fn background(job: impl FnOnce() + Send + 'static) {
+    POOL.run(Box::new(job));
+}
+
+/// Runs `job` on the disk thread, after every write queued before it.
+pub fn on_disk(job: impl FnOnce() + Send + 'static) {
+    DISK.run(Box::new(job));
+}
+
+/// Runs `job` on a thread of its own: for long work that would hold a pool thread up.
+pub fn alone(name: &str, job: impl FnOnce() + Send + 'static) {
+    if let Err(e) = std::thread::Builder::new()
+        .name(format!("ebrowser-{name}"))
+        .spawn(job)
+    {
+        eprintln!("ebrowser: could not start the {name} thread: {e}");
+    }
+}
+
+/// Runs `f` on the main thread with the app's delegate, when the main run loop gets to it.
+pub fn on_main(f: impl FnOnce(&AppDelegate) + Send + 'static) {
+    let f = Cell::new(Some(f));
+    let block = RcBlock::new(move || {
+        let Some(f) = f.take() else { return };
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let delegate = objc2_app_kit::NSApplication::sharedApplication(mtm).delegate();
+        let Some(delegate) = delegate else { return };
+        let any: &AnyObject = ProtocolObject::as_ref(&*delegate);
+        if let Some(app) = any.downcast_ref::<AppDelegate>() {
+            f(app);
+        }
+    });
+    unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_every_job_and_survives_a_panic() {
+        let (tx, rx) = mpsc::channel();
+        background(|| panic!("a job that fails"));
+        for i in 0..20 {
+            let tx = tx.clone();
+            background(move || tx.send(i).unwrap());
+        }
+        let mut got: Vec<i32> = (0..20)
+            .map(|_| rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap())
+            .collect();
+        got.sort();
+        assert_eq!(got, (0..20).collect::<Vec<_>>());
+    }
+}

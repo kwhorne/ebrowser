@@ -70,6 +70,20 @@ pub fn row_button(
     button
 }
 
+/// A copy of `image` drawn `side` points square (the cache's own keeps its size).
+pub fn sized(image: &NSImage, side: f64) -> Retained<NSImage> {
+    let copy: Retained<NSImage> = unsafe { msg_send![image, copy] };
+    copy.setSize(NSSize::new(side, side));
+    copy
+}
+
+/// A favicon in place of a row button's symbol, in `ink` when it is a glyph drawn so.
+pub fn set_favicon(button: &NSButton, image: &NSImage, ink: Option<&NSColor>) {
+    button.setImage(Some(image));
+    button.setImagePosition(NSCellImagePosition::ImageLeading);
+    button.setContentTintColor(ink);
+}
+
 /// A rounded fill behind a row; clear when `fill` is None.
 pub fn fill_box(mtm: MainThreadMarker, frame: NSRect, fill: Option<Rgba>, radius: f64) -> Retained<NSBox> {
     let b = NSBox::initWithFrame(NSBox::alloc(mtm), frame);

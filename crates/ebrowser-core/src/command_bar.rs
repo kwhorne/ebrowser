@@ -620,13 +620,16 @@ pub struct Suggestion {
     pub trailing: Option<String>,
     pub score: f64,
     pub space_id: Option<Id>,
+    /// The icon the row shows, from the favicon cache.
+    pub favicon_key: Option<String>,
     /// A weak text match, below which search suggestions may go.
     pub loose: bool,
 }
 
 impl Suggestion {
     fn new(id: String, kind: SuggestionKind, title: String, url: Option<String>, score: f64) -> Suggestion {
-        Suggestion { id, kind, title, subtitle: String::new(), url, symbol: None, trailing: None, score, space_id: None, loose: false }
+        let favicon_key = url.as_deref().and_then(crate::favicon::key::section);
+        Suggestion { id, kind, title, subtitle: String::new(), url, symbol: None, trailing: None, score, space_id: None, favicon_key, loose: false }
     }
 
     pub fn tab_id(&self) -> Option<Id> {
@@ -637,7 +640,7 @@ impl Suggestion {
     }
 
     /// A site the bar offers on its own rather than one the person has been to.
-    fn is_preset_site(&self) -> bool {
+    pub fn is_preset_site(&self) -> bool {
         !matches!(self.kind, SuggestionKind::SwitchToTab(_) | SuggestionKind::Archived(_) | SuggestionKind::History)
     }
 }
@@ -758,6 +761,7 @@ impl Context<'_> {
         let pinned = if self.doc.is_pinned(tab.id) { "Pinned" } else { "" };
         s.subtitle = [self.space_title(space).as_str(), pinned, &human_url(&url)].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" · ");
         s.trailing = Some("Switch to Tab".into());
+        s.favicon_key = tab.tab().and_then(|t| t.icon_key()).map(str::to_string).or(s.favicon_key);
         s
     }
 
@@ -772,6 +776,7 @@ impl Context<'_> {
             .collect::<Vec<_>>()
             .join(" · ");
         s.trailing = Some("Restore".into());
+        s.favicon_key = e.item.tab().and_then(|t| t.icon_key()).map(str::to_string).or(s.favicon_key);
         s
     }
 

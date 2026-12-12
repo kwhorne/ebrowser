@@ -54,12 +54,16 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       gradient over the whole window
 - [x] Favorites (tiles), Pinned (⌘D, folded by clicking the space's name), folders (open/close,
       New Folder, rename, delete), right-click menus on rows and spaces
-- [ ] Theme editor, space emoji/icon picker, favicons, drag and drop, sidebar resizing, hover fills,
+- [x] Favicons: the page's own icon per tab, site icons fetched for rows not loaded (cookieless
+      NSURLSession, no local addresses from public pages), Cra's keys and `Favicons/` PNG cache,
+      one-gray glyphs (GitHub) drawn in the sidebar's ink; in rows, tiles and the command bar
+- [ ] Custom tab icons, folder icons, favicon colours for tiles and selection tint
+- [ ] Theme editor, space emoji/icon picker, drag and drop, sidebar resizing, hover fills,
       grain texture, Peek of closed folders
 - [x] Command bar (⌘T new tab, ⌘L current tab, "New Tab" row): Cra's scoring, ranking, dedupe,
       inline and typed-site completion, learned picks; open tabs, archive, history, popular sites,
       commands, "Focus on <space>", "Move Tab to <space>"; history.json and commandbar.json kept
 - [ ] Command bar: search engine suggestions, site search scopes (`yt cats`), tab scope (`%`),
-      Ask ChatGPT, folder rows, favicons, NFC normalisation
+      Ask ChatGPT, folder rows, NFC normalisation
 - [ ] Library (archive and history view), auto-archive toast, split view, Peek, Little Windows, ...
 - [ ] App bundle (`.app`), signing

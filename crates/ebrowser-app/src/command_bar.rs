@@ -2,6 +2,7 @@
 //! lists comes from ebrowser-core's `command_bar`; this file draws it and runs the row picked.
 
 use ebrowser_core::command_bar::{self, CommandSpec, Context, Suggestion, SuggestionKind, SuggestionResult, VISIBLE_ROWS};
+use ebrowser_core::favicon::IconRow;
 use ebrowser_core::{Id, Timestamp};
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadOnly, sel};
@@ -259,8 +260,19 @@ impl AppDelegate {
                 fill.setFillColor(&label.colorWithAlphaComponent(0.1));
                 rows.addSubview(&fill);
             }
-            let icon = row_symbol(item);
-            if let Some(image) = ui::symbol(icon) {
+            let favicon = self.favicon(item.favicon_key.as_deref(), ui::system_dark(mtm), 18.0);
+            if favicon.is_none() {
+                if let Some(url) = &item.url {
+                    let row = IconRow { url: url.clone(), icon_key: item.favicon_key.clone(), preset: item.is_preset_site(), visible: true, incognito: false };
+                    self.want_site_icon(row);
+                }
+            }
+            if let Some((image, ink)) = favicon {
+                let view = objc2_app_kit::NSImageView::imageViewWithImage(&image, mtm);
+                view.setContentTintColor(ink.as_deref());
+                view.setFrame(rect(20.0, y + 13.0, 18.0, 18.0));
+                rows.addSubview(&view);
+            } else if let Some(image) = ui::symbol(row_symbol(item)) {
                 let view = objc2_app_kit::NSImageView::imageViewWithImage(&image, mtm);
                 view.setFrame(rect(20.0, y + 13.0, 18.0, 18.0));
                 view.setContentTintColor(Some(&secondary));

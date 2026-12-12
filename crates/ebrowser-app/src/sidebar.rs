@@ -3,6 +3,7 @@
 //! from the focused space's palette.
 
 use ebrowser_core::Id;
+use ebrowser_core::favicon::IconRow;
 use ebrowser_core::palette::SidebarPalette;
 use ebrowser_core::spaces::{RowKind, SidebarRow};
 use objc2::rc::Retained;
@@ -73,9 +74,14 @@ impl AppDelegate {
                 let tile = fill_box(mtm, frame, Some(fill), 10.0);
                 list.addSubview(&tile);
                 let font = NSFont::systemFontOfSize_weight(15.0, unsafe { NSFontWeightSemibold });
-                let mark = tile_mark(title, url.as_deref());
+                let icon = self.with_doc(|d| d.tab_for_row(*id)).and_then(|t| self.row_favicon(t, p.is_dark, 20.0));
+                let mark = if icon.is_some() { String::new() } else { tile_mark(title, url.as_deref()) };
                 let button = row_button(mtm, &mark, None, p.text_primary, &font, self.as_any(), sel!(rowClicked:));
                 button.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+                if let Some((image, ink)) = icon {
+                    crate::ui::set_favicon(&button, &image, ink.as_deref());
+                    button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
+                }
                 button.setFrame(frame);
                 button.setToolTip(Some(&NSString::from_str(title)));
                 button.setTag(targets.len() as isize);
@@ -154,12 +160,28 @@ impl AppDelegate {
         };
         let font = if is_selected { NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold }) } else { NSFont::systemFontOfSize(13.0) };
         let button = row_button(mtm, &format!(" {title}"), Some(icon), p.text_primary, &font, self.as_any(), sel!(rowClicked:));
+        if row.kind == RowKind::Tab {
+            if let Some((image, ink)) = self.row_favicon(row.id, p.is_dark, 16.0) {
+                crate::ui::set_favicon(&button, &image, ink.as_deref());
+            }
+        }
         button.setFrame(rect(frame.origin.x + 8.0, y, frame.size.width - 16.0, ROW_HEIGHT));
         button.setTag(targets.len() as isize);
         unsafe { button.setMenu(Some(&self.row_menu(targets.len(), row.id))) };
         list.addSubview(&button);
         targets.push(RowTarget::Item(row.id));
         y + ROW_HEIGHT
+    }
+
+    /// A tab's favicon and the ink a glyph is drawn in, or None while it has none; then its
+    /// site's is fetched.
+    pub(crate) fn row_favicon(&self, tab: Id, on_dark: bool, side: f64) -> Option<crate::favicons::RowIcon> {
+        let (url, key) = self.with_doc(|d| d.item(tab).and_then(|i| i.tab()).map(|t| (t.url.clone(), t.icon_key().map(str::to_string))))?;
+        let image = self.ivars().favicons.for_row(key.as_deref(), on_dark, side);
+        if image.is_none() {
+            self.want_site_icon(IconRow { url, icon_key: key, preset: false, visible: true, incognito: false });
+        }
+        image
     }
 
     /// Right-click on a row or tile.

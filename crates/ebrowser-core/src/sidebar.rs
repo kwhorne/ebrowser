@@ -159,6 +159,19 @@ impl TabData {
         }
     }
 
+    /// The tab's page went to `url` (Cra's `updateTab`): a pinned tab keeps its home, unless it never
+    /// had a page; the icon follows to another host's section.
+    pub fn navigated(&mut self, url: &str, pinned: bool) {
+        if url.is_empty() || url == "about:blank" {
+            return;
+        }
+        self.url = url.to_string();
+        if !pinned || self.saved_url.is_empty() || self.saved_url == "about:blank" {
+            self.saved_url = url.to_string();
+        }
+        self.favicon_key = crate::favicon::key::after(self.favicon_key.as_deref(), url);
+    }
+
     /// The current page becomes the home (pinning it, Replace Pinned URL with Current).
     pub fn make_current_page_home(&mut self) {
         self.saved_url = self.url.clone();

@@ -2,6 +2,7 @@
 //! Decisions live in ebrowser-core; this crate only wires them to AppKit and WebKit.
 
 mod command_bar;
+mod favicons;
 mod sidebar;
 mod ui;
 
@@ -87,6 +88,9 @@ struct Ivars {
     bar_field: RefCell<Option<Retained<NSTextField>>>,
     bar_rows: RefCell<Option<Retained<FlippedView>>>,
     bar_state: RefCell<BarState>,
+    favicons: favicons::FaviconCache,
+    icon_queue: RefCell<ebrowser_core::favicon::SiteIconQueue>,
+    icon_pump_queued: Cell<bool>,
 }
 
 define_class!(
@@ -176,6 +180,10 @@ define_class!(
         fn did_finish(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
             self.page_changed(web_view);
             self.record_visit(web_view);
+            let tab = self.ivars().pages.borrow().iter().find(|(_, p)| &***p == web_view).map(|(id, _)| *id);
+            if let Some(tab) = tab {
+                self.load_page_icon(web_view, tab);
+            }
         }
     }
 
@@ -950,7 +958,7 @@ impl AppDelegate {
             let pinned = d.is_pinned(id);
             if let Some(item) = d.item_mut(id) {
                 if let (Some(url), Some(tab)) = (&url, item.tab_mut()) {
-                    tab.url = url.clone();
+                    tab.navigated(url, pinned);
                 }
                 if let Some(title) = title.as_ref().filter(|t| !t.is_empty()) {
                     item.note_page_title(title, false, pinned);

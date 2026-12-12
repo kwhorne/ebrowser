@@ -34,6 +34,33 @@ pub enum LibraryRow {
     History(String),
 }
 
+impl LibraryRow {
+    /// How a row's button and menu items are marked (`ui::mark_control`, `ui::mark_item`), so a
+    /// click finds the entry it was made for even if the list was made again meanwhile.
+    pub fn mark(&self) -> Option<String> {
+        match self {
+            LibraryRow::Header(_) => None,
+            LibraryRow::Archived(id) => Some(format!("archived:{id}")),
+            LibraryRow::History(url) => Some(format!("history:{url}")),
+        }
+    }
+
+    pub fn from_mark(mark: &str) -> Option<LibraryRow> {
+        if let Some(id) = mark.strip_prefix("archived:") {
+            return id.parse().ok().map(LibraryRow::Archived);
+        }
+        mark.strip_prefix("history:").map(|url| LibraryRow::History(url.to_string()))
+    }
+
+    /// The row a menu item or a row's button was marked with.
+    pub fn of(sender: &objc2::runtime::AnyObject) -> Option<LibraryRow> {
+        LibraryRow::from_mark(&ui::mark_of(sender)?)
+    }
+}
+
+/// The tag of a space's item in the Archive's filter menu.
+const SPACE_FILTER: isize = 100;
+
 /// What a click on the toast does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastAction {
@@ -374,7 +401,9 @@ impl AppDelegate {
         let press = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(""), Some(self.as_any()), Some(sel!(libraryRowClicked:)), mtm) };
         press.setBordered(false);
         press.setTransparent(true);
-        press.setTag(row);
+        if let Some(mark) = self.library_row(row).as_ref().and_then(LibraryRow::mark) {
+            ui::mark_control(&press, &mark);
+        }
         press.setFrame(rect(8.0, 3.0, width - 16.0, ITEM_ROW - 6.0));
         press.setAccessibilityLabel(Some(&NSString::from_str(&title)));
         press.setToolTip(Some(&NSString::from_str(&url)));
@@ -384,8 +413,8 @@ impl AppDelegate {
 
     /// A click on a row: an archived tab comes back (the Library stays, a toast offers it), a
     /// page from history opens in a new tab.
-    pub(crate) fn library_row_clicked(&self, row: isize) {
-        match self.library_row(row) {
+    pub(crate) fn library_row_clicked(&self, row: Option<LibraryRow>) {
+        match row {
             Some(LibraryRow::Archived(id)) => self.library_restore(id),
             Some(LibraryRow::History(url)) => {
                 self.close_library();
@@ -437,10 +466,13 @@ impl AppDelegate {
         menu.removeAllItems();
         let row = self.ivars().library_views.borrow().as_ref().map_or(-1, |v| v.table.clickedRow());
         let mtm = self.mtm();
+        // Each item names the entry, not the row: the list may be made again before it is chosen.
+        let shown = self.library_row(row);
+        let mark = shown.as_ref().and_then(LibraryRow::mark).unwrap_or_default();
         let item = |title: &str, action: objc2::runtime::Sel| {
-            ui::context_item(mtm, menu, title, action, self.as_any(), row);
+            ui::marked_item(mtm, menu, title, action, self.as_any(), &mark);
         };
-        match self.library_row(row) {
+        match shown {
             Some(LibraryRow::Archived(_)) => {
                 item("Restore", sel!(libraryRowClicked:));
                 item("Copy Link", sel!(libraryCopyLink:));
@@ -470,6 +502,7 @@ impl AppDelegate {
         let check = |title: &str, tag: isize, on: bool| {
             let i = ui::context_item(mtm, &menu, title, sel!(libraryFilterToggled:), self.as_any(), tag);
             i.setState(if on { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+            i
         };
         if page == LibraryPage::Archive {
             let filter = self.ivars().library.borrow().filter.clone();
@@ -480,8 +513,9 @@ impl AppDelegate {
             header("Where was the tab?");
             check("Little Window", 2, filter.places.contains(&Place::LittleWindow));
             let spaces = self.with_doc(|d| d.ordered_spaces().iter().map(|s| (s.id, s.title.clone())).collect::<Vec<_>>());
-            for (i, (id, title)) in spaces.iter().enumerate() {
-                check(title, 100 + i as isize, filter.places.contains(&Place::Space(*id)));
+            // A space's item is marked with the space, not its place in a list that may change.
+            for (id, title) in &spaces {
+                ui::mark_item(&check(title, SPACE_FILTER, filter.places.contains(&Place::Space(*id))), &id.to_string());
             }
             menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
         }
@@ -497,19 +531,20 @@ impl AppDelegate {
         menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&more));
     }
 
-    pub(crate) fn library_filter_toggled(&self, tag: isize) {
+    /// A filter item chosen: its tag says which; a space's item is marked with the space.
+    pub(crate) fn library_filter_toggled(&self, item: &objc2_app_kit::NSMenuItem) {
         {
-            let spaces = self.with_doc(|d| d.ordered_spaces().iter().map(|s| s.id).collect::<Vec<_>>());
             let mut state = self.ivars().library.borrow_mut();
-            match tag {
+            match item.tag() {
                 0 => state.filter.toggle_closed(Closed::Auto),
                 1 => state.filter.toggle_closed(Closed::Manual),
                 2 => state.filter.toggle_place(Place::LittleWindow),
-                n => {
-                    if let Some(id) = usize::try_from(n - 100).ok().and_then(|i| spaces.get(i)) {
-                        state.filter.toggle_place(Place::Space(*id));
+                SPACE_FILTER => {
+                    if let Some(id) = ui::marked_id(item) {
+                        state.filter.toggle_place(Place::Space(id));
                     }
                 }
+                _ => {}
             }
         }
         self.reload_library();
@@ -617,4 +652,20 @@ fn flatten<T>(groups: Vec<(String, Vec<T>)>, row: impl Fn(&T) -> LibraryRow) -> 
         out.extend(items.iter().map(&row));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_marks_name_their_entry() {
+        let id = Id::new();
+        let url = "https://example.com/a?b=c:d#archived:x".to_string();
+        for row in [LibraryRow::Archived(id), LibraryRow::History(url)] {
+            assert_eq!(LibraryRow::from_mark(&row.mark().unwrap()), Some(row));
+        }
+        assert_eq!(LibraryRow::Header("Today".into()).mark(), None);
+        assert_eq!(LibraryRow::from_mark("archived:not-an-id"), None);
+    }
 }

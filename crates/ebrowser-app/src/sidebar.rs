@@ -24,14 +24,13 @@ const MAX_TILE_COLUMNS: usize = 4;
 pub const INDENT: f64 = 16.0;
 pub const DOCK_HEIGHT: f64 = 36.0;
 
-/// A Pinned or Today row as laid out: where it sits and the tag of its first click target. The
+/// A Pinned or Today row as laid out: where it sits. The
 /// whole list is laid out as data on every reload; views are made only for the rows in or near
 /// the visible part of the list, and made or dropped as it scrolls, so a space with thousands of
 /// tabs costs what a screenful does.
 pub(crate) struct PlannedRow {
     row: SidebarRow,
     top: f64,
-    tag: usize,
 }
 
 #[derive(Default)]
@@ -61,11 +60,31 @@ impl Places {
 const MADE_BEYOND: f64 = 1.0;
 const KEPT_BEYOND: f64 = 2.0;
 
-/// What a sidebar row or tile stands for, by its tag.
+/// What a sidebar row or tile stands for, as its button is marked (`ui::mark_control`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RowTarget {
     Item(Id),
     NewTab,
+}
+
+impl RowTarget {
+    const NEW_TAB: &str = "new-tab";
+
+    pub fn mark(&self) -> String {
+        match self {
+            RowTarget::Item(id) => id.to_string(),
+            RowTarget::NewTab => Self::NEW_TAB.into(),
+        }
+    }
+
+    pub fn from_mark(mark: &str) -> Option<RowTarget> {
+        if mark == Self::NEW_TAB { Some(RowTarget::NewTab) } else { mark.parse().ok().map(RowTarget::Item) }
+    }
+
+    /// What a pressed row button or a row menu's item stands for.
+    pub fn of(sender: &AnyObject) -> Option<RowTarget> {
+        RowTarget::from_mark(&ui::mark_of(sender)?)
+    }
 }
 
 impl AppDelegate {
@@ -90,10 +109,8 @@ impl AppDelegate {
         let mut planned: Vec<PlannedRow> = Vec::new();
         let mut places = Places::default();
         self.ivars().sidebar_rows.borrow_mut().built.clear();
-        self.ivars().pane_menu_tabs.borrow_mut().clear();
         let mtm = self.mtm();
         let width = list.frame().size.width;
-        let mut targets: Vec<RowTarget> = Vec::new();
         let selected = self.ivars().selected.get();
         let Some(space_id) = self.ivars().space.get() else { return };
         let Some(space) = self.with_doc(|d| d.space(space_id).cloned()) else { return };
@@ -131,10 +148,9 @@ impl AppDelegate {
                 }
                 button.setFrame(frame);
                 button.setToolTip(Some(&NSString::from_str(title)));
-                button.setTag(targets.len() as isize);
-                unsafe { button.setMenu(Some(&self.row_menu(targets.len(), *id))) };
+                ui::mark_control(&button, &RowTarget::Item(*id).mark());
+                unsafe { button.setMenu(Some(&self.row_menu(*id))) };
                 list.addSubview(&button);
-                targets.push(RowTarget::Item(*id));
                 tiles.push((*id, frame));
             }
             let rows = favorites.len().div_ceil(columns);
@@ -154,7 +170,7 @@ impl AppDelegate {
         if !prefs.is_pinned_collapsed(space_id) {
             let rows = self.with_doc(|d| d.rows(space.pinned_container_id, &prefs));
             for row in rows {
-                y = self.plan_row(row, y, &mut targets, &mut planned, &mut places);
+                y = self.plan_row(row, y, &mut planned, &mut places);
             }
         }
 
@@ -166,21 +182,19 @@ impl AppDelegate {
         let today_top = y;
         let new_tab = row_button(mtm, "New Tab", Some("plus"), p.text_secondary, &font, self.as_any(), sel!(rowClicked:));
         new_tab.setFrame(rect(8.0, y, width - 16.0, ROW_HEIGHT));
-        new_tab.setTag(targets.len() as isize);
-        targets.push(RowTarget::NewTab);
+        ui::mark_control(&new_tab, &RowTarget::NewTab.mark());
         list.addSubview(&new_tab);
         y += ROW_HEIGHT;
 
         let rows = self.with_doc(|d| d.rows(space.today_container_id, &prefs));
         for row in rows {
-            y = self.plan_row(row, y, &mut targets, &mut planned, &mut places);
+            y = self.plan_row(row, y, &mut planned, &mut places);
         }
 
         let visible = self.ivars().sidebar_scroll.borrow().as_ref().map_or(0.0, |s| s.contentSize().height);
         let mut frame = list.frame();
         frame.size.height = (y + 8.0).max(visible);
         list.setFrame(frame);
-        *self.ivars().row_targets.borrow_mut() = targets;
         self.ivars().sidebar_rows.borrow_mut().planned = planned;
         self.fill_sidebar_rows();
         {
@@ -200,21 +214,13 @@ impl AppDelegate {
         self.reload_dock(&p);
     }
 
-    /// Lays out one Pinned or Today row as data: its click targets and where a drop lands.
-    fn plan_row(&self, row: SidebarRow, y: f64, targets: &mut Vec<RowTarget>, planned: &mut Vec<PlannedRow>, places: &mut Places) -> f64 {
-        let tag = targets.len();
-        let place = self.with_doc(|d| {
-            if row.kind == RowKind::Split {
-                targets.extend(d.item(row.id).map(|s| s.children.clone()).unwrap_or_default().into_iter().map(RowTarget::Item));
-            } else {
-                targets.push(RowTarget::Item(row.id));
-            }
-            places.of(d, row.id)
-        });
+    /// Lays out one Pinned or Today row as data: where it sits and where a drop lands.
+    fn plan_row(&self, row: SidebarRow, y: f64, planned: &mut Vec<PlannedRow>, places: &mut Places) -> f64 {
+        let place = self.with_doc(|d| places.of(d, row.id));
         if let Some((parent, index)) = place {
             self.ivars().drag.layout.borrow_mut().rows.push(HitRow { item: row.id, parent, index, depth: row.depth, top: y, height: ROW_HEIGHT });
         }
-        planned.push(PlannedRow { row, top: y, tag });
+        planned.push(PlannedRow { row, top: y });
         y + ROW_HEIGHT
     }
 
@@ -250,8 +256,8 @@ impl AppDelegate {
         let width = list.frame().size.width;
         let selected = self.ivars().selected.get();
         for i in wanted {
-            let Some((row, top, tag)) = self.ivars().sidebar_rows.borrow().planned.get(i).map(|r| (r.row.clone(), r.top, r.tag)) else { continue };
-            let views = self.add_row(&list, &p, &row, top, width, selected, tag);
+            let Some((row, top)) = self.ivars().sidebar_rows.borrow().planned.get(i).map(|r| (r.row.clone(), r.top)) else { continue };
+            let views = self.add_row(&list, &p, &row, top, width, selected);
             self.ivars().sidebar_rows.borrow_mut().built.insert(i, views);
         }
         // A row made while it is dragged is faded, as it was when the drag began.
@@ -259,7 +265,6 @@ impl AppDelegate {
     }
 
     /// The views of one row, added to `list`; returned so the row can be dropped again.
-    #[allow(clippy::too_many_arguments)]
     fn add_row(
         &self,
         list: &FlippedView,
@@ -268,10 +273,9 @@ impl AppDelegate {
         y: f64,
         width: f64,
         selected: Option<Id>,
-        tag: usize,
     ) -> Vec<Retained<objc2_app_kit::NSView>> {
         if row.kind == RowKind::Split {
-            return self.add_split_row(list, p, row, y, width, selected, tag);
+            return self.add_split_row(list, p, row, y, width, selected);
         }
         let mtm = self.mtm();
         let mut views: Vec<Retained<objc2_app_kit::NSView>> = Vec::new();
@@ -298,8 +302,8 @@ impl AppDelegate {
             }
         }
         button.setFrame(rect(frame.origin.x + 8.0, y, frame.size.width - 16.0, ROW_HEIGHT));
-        button.setTag(tag as isize);
-        unsafe { button.setMenu(Some(&self.row_menu(tag, row.id))) };
+        ui::mark_control(&button, &RowTarget::Item(row.id).mark());
+        unsafe { button.setMenu(Some(&self.row_menu(row.id))) };
         list.addSubview(&button);
         views.push(button.into_super().into_super());
         views
@@ -307,7 +311,6 @@ impl AppDelegate {
 
     /// A split's row, as Arc draws it: one cell per pane side by side, each with its page's icon
     /// and title. A click on a cell shows that pane; a cell dragged out leaves the split.
-    #[allow(clippy::too_many_arguments)]
     fn add_split_row(
         &self,
         list: &FlippedView,
@@ -316,7 +319,6 @@ impl AppDelegate {
         y: f64,
         width: f64,
         selected: Option<Id>,
-        tag: usize,
     ) -> Vec<Retained<objc2_app_kit::NSView>> {
         let mtm = self.mtm();
         let mut views: Vec<Retained<objc2_app_kit::NSView>> = Vec::new();
@@ -327,7 +329,7 @@ impl AppDelegate {
         let ground = fill_box(mtm, frame, Some(if any_selected { p.selected_fill } else { p.hover_fill }), 8.0);
         list.addSubview(&ground);
         views.push(ground.into_super());
-        let menu = self.split_row_menu(tag, row.id, &panes);
+        let menu = self.split_row_menu(row.id, &panes);
         let n = panes.len().max(1) as f64;
         let inner = frame.size.width - 8.0;
         let cell_w = (inner - 2.0 * (n - 1.0)) / n;
@@ -346,7 +348,7 @@ impl AppDelegate {
                 crate::ui::set_favicon(&button, &image, ink.as_deref());
             }
             button.setFrame(rect(cx + 2.0, y, cell_w - 4.0, ROW_HEIGHT));
-            button.setTag((tag + i) as isize);
+            ui::mark_control(&button, &RowTarget::Item(*pane).mark());
             unsafe { button.setMenu(Some(&menu)) };
             list.addSubview(&button);
             views.push(button.into_super().into_super());
@@ -356,22 +358,21 @@ impl AppDelegate {
 
     /// A split row's menu: Arc's Separate All Tabs, Add Tab…, the flip, and each pane's
     /// "Separate from Split View".
-    fn split_row_menu(&self, tag: usize, split: Id, panes: &[Id]) -> Retained<NSMenu> {
+    /// The split-wide items name the split's first pane, which finds the split.
+    fn split_row_menu(&self, split: Id, panes: &[Id]) -> Retained<NSMenu> {
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
         let target = self.as_any();
-        let tag = tag as isize;
+        let first = panes.first().map(Id::to_string).unwrap_or_default();
         let vertical = self.with_doc(|d| d.item(split).and_then(|s| s.split()).map(|s| s.orientation)) == Some(ebrowser_core::sidebar::SplitOrientation::Vertical);
-        ui::context_item(mtm, &menu, "Separate All Tabs", sel!(separateAllRow:), target, tag);
-        ui::context_item(mtm, &menu, "Add Tab…", sel!(addTabToSplitRow:), target, tag);
-        ui::context_item(mtm, &menu, if vertical { "Convert to Horizontal Split View" } else { "Convert to Vertical Split View" }, sel!(flipSplitRow:), target, tag);
+        ui::marked_item(mtm, &menu, "Separate All Tabs", sel!(separateAllRow:), target, &first);
+        ui::marked_item(mtm, &menu, "Add Tab…", sel!(addTabToSplitRow:), target, &first);
+        ui::marked_item(mtm, &menu, if vertical { "Convert to Horizontal Split View" } else { "Convert to Vertical Split View" }, sel!(flipSplitRow:), target, &first);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let mut tabs = self.ivars().pane_menu_tabs.borrow_mut();
         for pane in panes {
             let title = self.with_doc(|d| d.item(*pane).map(|i| i.display_title()).unwrap_or_default());
             let short: String = title.chars().take(30).collect();
-            ui::context_item(mtm, &menu, &format!("Separate “{short}” from Split View"), sel!(separatePaneRow:), target, tabs.len() as isize);
-            tabs.push(*pane);
+            ui::marked_item(mtm, &menu, &format!("Separate “{short}” from Split View"), sel!(separatePaneRow:), target, &pane.to_string());
         }
         menu
     }
@@ -388,7 +389,7 @@ impl AppDelegate {
     }
 
     /// Right-click on a row or tile.
-    fn row_menu(&self, tag: usize, id: Id) -> Retained<NSMenu> {
+    fn row_menu(&self, id: Id) -> Retained<NSMenu> {
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
         let (is_tab, is_folder, pinned, favorite) = self.with_doc(|d| {
@@ -401,46 +402,48 @@ impl AppDelegate {
                 favorite,
             )
         });
-        let tag = tag as isize;
+        let mark = id.to_string();
         let target = self.as_any();
+        let item = |menu: &NSMenu, title: &str, action| ui::marked_item(mtm, menu, title, action, target, &mark);
         if is_tab {
             if favorite {
-                ui::context_item(mtm, &menu, "Remove from Favorites", sel!(togglePinRow:), target, tag);
+                item(&menu, "Remove from Favorites", sel!(togglePinRow:));
             } else {
-                ui::context_item(mtm, &menu, if pinned { "Unpin Tab" } else { "Pin Tab" }, sel!(togglePinRow:), target, tag);
-                ui::context_item(mtm, &menu, "Add to Favorites", sel!(favoriteRow:), target, tag);
+                item(&menu, if pinned { "Unpin Tab" } else { "Pin Tab" }, sel!(togglePinRow:));
+                item(&menu, "Add to Favorites", sel!(favoriteRow:));
             }
             menu.addItem(&NSMenuItem::separatorItem(mtm));
             // Arc: "Add Split View" on the tab shown, "Open in Split View" on another.
             let shown = self.with_doc(|d| d.tab_for_row(id)) == self.ivars().selected.get();
             if shown {
-                ui::context_item(mtm, &menu, "Add Split View", sel!(addSplitView:), target, tag);
+                item(&menu, "Add Split View", sel!(addSplitView:));
             } else {
-                ui::context_item(mtm, &menu, "Open in Split View", sel!(openRowInSplit:), target, tag);
+                item(&menu, "Open in Split View", sel!(openRowInSplit:));
             }
-            ui::context_item(mtm, &menu, if pinned { "Close Tab" } else { "Archive Tab" }, sel!(closeRow:), target, tag);
+            item(&menu, if pinned { "Close Tab" } else { "Archive Tab" }, sel!(closeRow:));
         }
         if is_folder {
-            ui::context_item(mtm, &menu, "Rename Folder…", sel!(renameRow:), target, tag);
-            ui::context_item(mtm, &menu, "Delete Folder", sel!(deleteRow:), target, tag);
+            item(&menu, "Rename Folder…", sel!(renameRow:));
+            item(&menu, "Delete Folder", sel!(deleteRow:));
         }
         menu
     }
 
     /// Right-click on the space's name or its dock button.
+    /// A space's menu: each item is marked with the space; a theme's tag is its preset (999: Auto).
     pub(crate) fn space_menu(&self, space: Id) -> Retained<NSMenu> {
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
-        let index = self.with_doc(|d| d.ordered_spaces().iter().position(|s| s.id == space)).unwrap_or(0) as isize;
+        let mark = space.to_string();
         let target = self.as_any();
-        ui::context_item(mtm, &menu, "Rename Space…", sel!(renameSpaceAt:), target, index);
+        ui::marked_item(mtm, &menu, "Rename Space…", sel!(renameSpaceAt:), target, &mark);
         let themes = ui::submenu(mtm, &menu, "Theme");
         for (i, (name, _)) in ebrowser_core::SpaceTheme::presets().iter().enumerate() {
-            ui::context_item(mtm, &themes, name, sel!(setSpaceTheme:), target, index * 1000 + i as isize);
+            ui::marked_item(mtm, &themes, name, sel!(setSpaceTheme:), target, &mark).setTag(i as isize);
         }
-        ui::context_item(mtm, &themes, "Auto (follows macOS)", sel!(setSpaceTheme:), target, index * 1000 + 999);
+        ui::marked_item(mtm, &themes, "Auto (follows macOS)", sel!(setSpaceTheme:), target, &mark).setTag(999);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        ui::context_item(mtm, &menu, "Delete Space…", sel!(deleteSpaceAt:), target, index);
+        ui::marked_item(mtm, &menu, "Delete Space…", sel!(deleteSpaceAt:), target, &mark);
         menu
     }
 
@@ -457,7 +460,7 @@ impl AppDelegate {
         let width = dock.frame().size.width;
         let total = (spaces.len() + 1) as f64 * (size + 4.0);
         let mut x = ((width - total) / 2.0).max(0.0);
-        for (i, (id, mark)) in spaces.iter().enumerate() {
+        for (id, mark) in &spaces {
             let frame = rect(x, 4.0, size, size);
             if Some(*id) == focused {
                 dock.addSubview(&fill_box(mtm, frame, Some(p.selected_fill), 8.0));
@@ -467,7 +470,7 @@ impl AppDelegate {
             let b = row_button(mtm, mark, None, colour, &font, self.as_any(), sel!(spaceClicked:));
             b.setAlignment(objc2_app_kit::NSTextAlignment::Center);
             b.setFrame(frame);
-            b.setTag(i as isize);
+            ui::mark_control(&b, &id.to_string());
             let title = self.with_doc(|d| d.space(*id).map(|s| s.title.clone())).unwrap_or_default();
             b.setToolTip(Some(&NSString::from_str(&title)));
             unsafe { b.setMenu(Some(&self.space_menu(*id))) };
@@ -480,7 +483,6 @@ impl AppDelegate {
         add.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
         add.setToolTip(Some(&NSString::from_str("New Space")));
         dock.addSubview(&add);
-        *self.ivars().dock_spaces.borrow_mut() = spaces.into_iter().map(|(id, _)| id).collect();
     }
 
     /// The window takes the palette: gradient, material and the sidebar's light or dark controls.
@@ -525,4 +527,18 @@ fn space_label(space: &ebrowser_core::sidebar::Space) -> String {
 /// A space in the dock: its emoji, else a dot (Arc's dock marks spaces without an icon so).
 fn dock_mark(space: &ebrowser_core::sidebar::Space) -> String {
     if space.emoji.is_empty() { "•".into() } else { space.emoji.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_marks_name_their_row() {
+        let id = Id::new();
+        for target in [RowTarget::Item(id), RowTarget::NewTab] {
+            assert_eq!(RowTarget::from_mark(&target.mark()), Some(target));
+        }
+        assert_eq!(RowTarget::from_mark("3"), None, "an old index is no row");
+    }
 }

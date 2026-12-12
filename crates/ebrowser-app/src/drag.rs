@@ -137,7 +137,7 @@ define_class!(
             // The sidebar may be rebuilt while the press lasts, taking this row out: it stays
             // alive until the press ends, and the row it picks up is the one pressed.
             let _alive = self.retain();
-            let row = self.tag();
+            let row = crate::sidebar::RowTarget::of(self);
             let start = event.locationInWindow();
             let mask = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp | NSEventMask::KeyDown;
             let mut dragging = false;
@@ -370,9 +370,12 @@ impl AppDelegate {
         self.ivars().drag.dragging.borrow().is_some()
     }
 
-    /// A press on the row or tile with `tag` moved: picks it up. False for what cannot move.
-    fn sidebar_drag_began(&self, tag: isize) -> bool {
-        let Some(crate::sidebar::RowTarget::Item(item)) = self.row_target(tag) else { return false };
+    /// A press on the row or tile marked `row` moved: picks it up. False for what cannot move.
+    fn sidebar_drag_began(&self, row: Option<crate::sidebar::RowTarget>) -> bool {
+        let Some(crate::sidebar::RowTarget::Item(item)) = row else { return false };
+        if self.with_doc(|d| d.item(item).is_none()) {
+            return false;
+        }
         let selected = self.ivars().selected.get();
         let (title, was_selected) =
             self.with_doc(|d| (d.item(item).map(|i| i.display_title()).unwrap_or_default(), selected.is_some() && d.tab_for_row(item) == selected));
@@ -397,10 +400,10 @@ impl AppDelegate {
     pub(crate) fn dim_dragged_row(&self) {
         let Some(item) = self.ivars().drag.dragging.borrow().as_ref().map(|d| d.item) else { return };
         let Some(list) = self.ivars().sidebar_list.borrow().clone() else { return };
-        let tag = self.ivars().row_targets.borrow().iter().position(|t| *t == crate::sidebar::RowTarget::Item(item));
+        let mark = crate::sidebar::RowTarget::Item(item).mark();
         for view in list.subviews().iter() {
             if let Some(button) = view.downcast_ref::<NSButton>() {
-                if Some(button.tag() as usize) == tag && button.action() == Some(sel!(rowClicked:)) {
+                if button.action() == Some(sel!(rowClicked:)) && crate::ui::mark_of(button).as_deref() == Some(mark.as_str()) {
                     button.setAlphaValue(0.35);
                 }
             }
@@ -616,7 +619,7 @@ impl AppDelegate {
             }
             let f = button.frame();
             if point.x >= f.origin.x && point.x <= f.origin.x + f.size.width && point.y >= f.origin.y && point.y <= f.origin.y + f.size.height {
-                let space = self.ivars().dock_spaces.borrow().get(button.tag() as usize).copied()?;
+                let space = crate::ui::marked_id(button)?;
                 return Some((space, f));
             }
         }

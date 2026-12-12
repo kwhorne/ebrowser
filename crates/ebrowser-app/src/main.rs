@@ -83,11 +83,8 @@ struct Ivars {
     page_area: RefCell<Option<Retained<NSView>>>,
     address_box: RefCell<Option<Retained<NSBox>>>,
     address: RefCell<Option<Retained<NSTextField>>>,
-    /// What each sidebar row's tag stands for.
-    row_targets: RefCell<Vec<RowTarget>>,
+    /// The sidebar's rows as laid out, and the views made for those in view.
     sidebar_rows: RefCell<crate::sidebar::SidebarRows>,
-    /// The dock's spaces by button tag.
-    dock_spaces: RefCell<Vec<Id>>,
     pages: RefCell<HashMap<Id, Retained<WKWebView>>>,
     history: RefCell<History>,
     ranking: RefCell<RankingData>,
@@ -113,8 +110,6 @@ struct Ivars {
     little: little::LittleIvars,
     logins: passwords::LoginIvars,
     settings_ui: settings::SettingsIvars,
-    /// The panes a split row's menu names, by item tag.
-    pane_menu_tabs: RefCell<Vec<Id>>,
 }
 
 define_class!(
@@ -339,7 +334,7 @@ define_class!(
 
         #[unsafe(method(rowClicked:))]
         fn row_clicked(&self, sender: &NSButton) {
-            match self.row_target(sender.tag()) {
+            match RowTarget::of(sender) {
                 Some(RowTarget::NewTab) => self.open_command_bar(BarMode::NewTab),
                 Some(RowTarget::Item(id)) => self.open_row(id),
                 None => {}
@@ -356,35 +351,35 @@ define_class!(
 
         #[unsafe(method(togglePinRow:))]
         fn toggle_pin_row(&self, sender: &NSMenuItem) {
-            if let Some(id) = self.row_item(sender.tag()) {
+            if let Some(id) = ui::marked_id(sender) {
                 self.toggle_pinned(id);
             }
         }
 
         #[unsafe(method(favoriteRow:))]
         fn favorite_row(&self, sender: &NSMenuItem) {
-            if let Some(id) = self.row_item(sender.tag()) {
+            if let Some(id) = ui::marked_id(sender) {
                 self.add_to_favorites(id);
             }
         }
 
         #[unsafe(method(closeRow:))]
         fn close_row(&self, sender: &NSMenuItem) {
-            if let Some(id) = self.row_item(sender.tag()).and_then(|id| self.with_doc(|d| d.tab_for_row(id))) {
+            if let Some(id) = ui::marked_id(sender).and_then(|id| self.with_doc(|d| d.tab_for_row(id))) {
                 self.close(id);
             }
         }
 
         #[unsafe(method(renameRow:))]
         fn rename_row(&self, sender: &NSMenuItem) {
-            if let Some(id) = self.row_item(sender.tag()) {
+            if let Some(id) = ui::marked_id(sender) {
                 self.rename_folder(id);
             }
         }
 
         #[unsafe(method(deleteRow:))]
         fn delete_row(&self, sender: &NSMenuItem) {
-            let Some(id) = self.row_item(sender.tag()) else { return };
+            let Some(id) = ui::marked_id(sender) else { return };
             let gone: Vec<Id> = self.with_doc(|d| d.tabs_under(id).iter().map(|t| t.id).collect());
             {
                 let mut archive = self.ivars().archive.borrow_mut();
@@ -483,24 +478,21 @@ define_class!(
             }
         }
 
-        /// A click on a row (from the table), or Restore / Open in its menu (the item's tag).
+        /// A click on a row, or Restore / Open in its menu.
         #[unsafe(method(libraryRowClicked:))]
         fn library_row_clicked_action(&self, sender: &AnyObject) {
-            // A row's own button, the right-click menu's item (both carry the row as tag), or a
-            // click on the table between rows.
-            let row = if let Some(item) = sender.downcast_ref::<NSMenuItem>() {
-                item.tag()
-            } else if let Some(button) = sender.downcast_ref::<NSButton>() {
-                button.tag()
-            } else {
-                sender.downcast_ref::<NSTableView>().map_or(-1, |t| t.clickedRow())
+            // A row's own button and the right-click menu's items are marked with the entry; a
+            // click on the table between rows is read from the table at once.
+            let row = match sender.downcast_ref::<NSTableView>() {
+                Some(table) => self.library_row(table.clickedRow()),
+                None => library::LibraryRow::of(sender),
             };
             self.library_row_clicked(row);
         }
 
         #[unsafe(method(libraryCopyLink:))]
         fn library_copy_link(&self, sender: &NSMenuItem) {
-            if let Some(url) = self.library_row(sender.tag()).and_then(|r| self.library_row_url(&r)) {
+            if let Some(url) = library::LibraryRow::of(sender).and_then(|r| self.library_row_url(&r)) {
                 let board = NSPasteboard::generalPasteboard();
                 board.clearContents();
                 unsafe { board.setString_forType(&NSString::from_str(&url), NSPasteboardTypeString) };
@@ -509,7 +501,7 @@ define_class!(
 
         #[unsafe(method(libraryRemoveRow:))]
         fn library_remove_row(&self, sender: &NSMenuItem) {
-            if let Some(row) = self.library_row(sender.tag()) {
+            if let Some(row) = library::LibraryRow::of(sender) {
                 self.library_remove(&row);
             }
         }
@@ -521,7 +513,7 @@ define_class!(
 
         #[unsafe(method(libraryFilterToggled:))]
         fn library_filter_toggled_action(&self, sender: &NSMenuItem) {
-            self.library_filter_toggled(sender.tag());
+            self.library_filter_toggled(sender);
         }
 
         #[unsafe(method(libraryClear:))]
@@ -589,7 +581,7 @@ define_class!(
 
         #[unsafe(method(settingsRemoveLogin:))]
         fn settings_remove_login_action(&self, sender: &NSButton) {
-            self.remove_login(sender.tag());
+            self.remove_login(sender);
         }
 
         /// ⌥⌘N.
@@ -700,7 +692,7 @@ define_class!(
         /// A row's "Open in Split View".
         #[unsafe(method(openRowInSplit:))]
         fn open_row_in_split_action(&self, sender: &NSMenuItem) {
-            if let Some(tab) = self.row_item(sender.tag()).and_then(|id| self.with_doc(|d| d.tab_for_row(id))) {
+            if let Some(tab) = ui::marked_id(sender).and_then(|id| self.with_doc(|d| d.tab_for_row(id))) {
                 self.open_row_in_split(tab);
             }
         }
@@ -709,7 +701,7 @@ define_class!(
         #[unsafe(method(addTabToSplitRow:))]
         fn add_tab_to_split_row(&self, sender: &NSMenuItem) {
             // The menu's tag is its row's first pane.
-            let Some(pane) = self.row_item(sender.tag()) else { return };
+            let Some(pane) = ui::marked_id(sender) else { return };
             let panes = self.with_doc(|d| d.pane_tabs(pane));
             if !self.ivars().selected.get().is_some_and(|t| panes.contains(&t)) {
                 if let Some(first) = panes.first() {
@@ -722,7 +714,7 @@ define_class!(
         /// A split row's "Separate All Tabs".
         #[unsafe(method(separateAllRow:))]
         fn separate_all_row(&self, sender: &NSMenuItem) {
-            if let Some(tab) = self.row_item(sender.tag()).and_then(|id| self.with_doc(|d| d.tab_for_row(id))) {
+            if let Some(tab) = ui::marked_id(sender).and_then(|id| self.with_doc(|d| d.tab_for_row(id))) {
                 self.separate_all(tab);
             }
         }
@@ -730,7 +722,7 @@ define_class!(
         /// A split row's "Convert to Vertical/Horizontal Split View".
         #[unsafe(method(flipSplitRow:))]
         fn flip_split_row(&self, sender: &NSMenuItem) {
-            if let Some(tab) = self.row_item(sender.tag()).and_then(|id| self.with_doc(|d| d.tab_for_row(id))) {
+            if let Some(tab) = ui::marked_id(sender).and_then(|id| self.with_doc(|d| d.tab_for_row(id))) {
                 self.flip_split(tab);
             }
         }
@@ -738,7 +730,7 @@ define_class!(
         /// A pane of a split row: its "Separate from Split View"; the menu item's object is the tab.
         #[unsafe(method(separatePaneRow:))]
         fn separate_pane_row(&self, sender: &NSMenuItem) {
-            if let Some(id) = usize::try_from(sender.tag()).ok().and_then(|i| self.ivars().pane_menu_tabs.borrow().get(i).copied()) {
+            if let Some(id) = ui::marked_id(sender) {
                 self.separate_from_split(id);
             }
         }
@@ -857,8 +849,7 @@ define_class!(
 
         #[unsafe(method(spaceClicked:))]
         fn space_clicked(&self, sender: &NSButton) {
-            let id = self.ivars().dock_spaces.borrow().get(sender.tag() as usize).copied();
-            if let Some(id) = id {
+            if let Some(id) = ui::marked_id(sender).filter(|s| self.with_doc(|d| d.space(*s).is_some())) {
                 self.focus_space(id);
             }
         }
@@ -906,7 +897,7 @@ define_class!(
 
         #[unsafe(method(renameSpaceAt:))]
         fn rename_space_at(&self, sender: &NSMenuItem) {
-            if let Some(space) = self.with_doc(|d| d.space_number(sender.tag() as usize + 1)) {
+            if let Some(space) = ui::marked_id(sender).filter(|s| self.with_doc(|d| d.space(*s).is_some())) {
                 self.rename_space_dialog(space);
             }
         }
@@ -920,7 +911,7 @@ define_class!(
 
         #[unsafe(method(deleteSpaceAt:))]
         fn delete_space_at(&self, sender: &NSMenuItem) {
-            if let Some(space) = self.with_doc(|d| d.space_number(sender.tag() as usize + 1)) {
+            if let Some(space) = ui::marked_id(sender).filter(|s| self.with_doc(|d| d.space(*s).is_some())) {
                 self.delete_space_dialog(space);
             }
         }
@@ -933,12 +924,11 @@ define_class!(
             }
         }
 
-        /// A space's menu: the tag is its place × 1000 + the preset.
+        /// A space's menu: the item is marked with the space, and its tag is the preset.
         #[unsafe(method(setSpaceTheme:))]
         fn set_space_theme(&self, sender: &NSMenuItem) {
-            let tag = sender.tag() as usize;
-            if let Some(space) = self.with_doc(|d| d.space_number(tag / 1000 + 1)) {
-                self.apply_theme(space, tag % 1000);
+            if let Some(space) = ui::marked_id(sender).filter(|s| self.with_doc(|d| d.space(*s).is_some())) {
+                self.apply_theme(space, sender.tag() as usize);
             }
         }
 
@@ -1243,17 +1233,6 @@ impl AppDelegate {
             return self.ivars().selected.get().is_some();
         }
         true
-    }
-
-    fn row_target(&self, tag: isize) -> Option<RowTarget> {
-        usize::try_from(tag).ok().and_then(|i| self.ivars().row_targets.borrow().get(i).copied())
-    }
-
-    fn row_item(&self, tag: isize) -> Option<Id> {
-        match self.row_target(tag)? {
-            RowTarget::Item(id) => Some(id),
-            RowTarget::NewTab => None,
-        }
     }
 
     /// A click on a row: a folder opens or closes, a tab or split is shown.

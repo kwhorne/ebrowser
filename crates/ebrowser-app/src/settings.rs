@@ -49,8 +49,8 @@ const IMPORT_SPACES: isize = 10;
 const IMPORT_TODAY: isize = 11;
 const IMPORT_ARCHIVE: isize = 12;
 const IMPORT_PASSWORDS: isize = 13;
-/// Remove on a "Never saved" row.
-const NEVER_TAG: isize = 100_000;
+/// How Remove on a "Never saved" row is marked: this, then the site.
+const NEVER_MARK: &str = "never:";
 
 pub struct SettingsViews {
     pub window: Retained<NSWindow>,
@@ -68,10 +68,6 @@ pub struct SettingsIvars {
     pub views: RefCell<Option<SettingsViews>>,
     /// Import's checkboxes: spaces, Today, archive, passwords.
     choices: Cell<[bool; 4]>,
-    /// The logins Passwords lists, by row tag.
-    rows: RefCell<Vec<Id>>,
-    /// The sites never saved, by row tag less NEVER_TAG.
-    never_rows: RefCell<Vec<String>>,
     /// What the last look at Arc's files found; None before the first.
     scan: RefCell<Option<ArcScan>>,
     /// An import is running on its own thread.
@@ -463,7 +459,6 @@ impl AppDelegate {
         v.logins_count.setStringValue(&NSString::from_str(&format!("{n} saved {}", plural(n, "password", "passwords"))));
         let width = v.logins_scroll.contentSize().width;
         let row_h = 40.0;
-        let mut ids = Vec::new();
         for (i, l) in store.logins.iter().enumerate() {
             let y = i as f64 * row_h;
             let site = label(mtm, &l.site(), &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
@@ -475,9 +470,8 @@ impl AppDelegate {
             v.logins.addSubview(&user);
             let remove = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Remove"), Some(self.as_any()), Some(sel!(settingsRemoveLogin:)), mtm) };
             remove.setFrame(rect(width - 96.0, y + 6.0, 84.0, 28.0));
-            remove.setTag(i as isize);
+            crate::ui::mark_control(&remove, &l.id.to_string());
             v.logins.addSubview(&remove);
-            ids.push(l.id);
         }
         let empty = n == 0;
         let mut y = n as f64 * row_h;
@@ -488,43 +482,40 @@ impl AppDelegate {
             y = 40.0;
         }
         // Sites answered "Never": Remove offers them again.
-        let mut never = Vec::new();
         if !store.never_save.is_empty() {
             let h = label(mtm, "Never saved", &NSFont::boldSystemFontOfSize(12.0), &NSColor::secondaryLabelColor());
             h.setFrame(rect(12.0, y + 10.0, width - 24.0, 16.0));
             v.logins.addSubview(&h);
             y += 32.0;
-            for (i, realm) in store.never_save.iter().enumerate() {
+            for realm in &store.never_save {
                 let site = label(mtm, realm.trim_end_matches('/'), &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
                 site.setFrame(rect(12.0, y + 6.0, width - 120.0, 17.0));
                 v.logins.addSubview(&site);
                 let remove = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Remove"), Some(self.as_any()), Some(sel!(settingsRemoveLogin:)), mtm) };
                 remove.setFrame(rect(width - 96.0, y + 2.0, 84.0, 28.0));
-                remove.setTag(NEVER_TAG + i as isize);
+                crate::ui::mark_control(&remove, &format!("{NEVER_MARK}{realm}"));
                 v.logins.addSubview(&remove);
-                never.push(realm.clone());
                 y += 32.0;
             }
         }
         let height = y.max(v.logins_scroll.contentSize().height);
         v.logins.setFrameSize(objc2_foundation::NSSize::new(width, height));
-        *self.ivars().settings_ui.rows.borrow_mut() = ids;
-        *self.ivars().settings_ui.never_rows.borrow_mut() = never;
     }
 
-    pub(crate) fn remove_login(&self, tag: isize) {
-        if tag >= NEVER_TAG {
-            let realm = self.ivars().settings_ui.never_rows.borrow().get((tag - NEVER_TAG) as usize).cloned();
-            if let Some(realm) = realm {
-                if self.ivars().logins.store.borrow_mut().forget_never(&realm) {
-                    self.save_logins();
-                }
+    /// Remove on a row: the button is marked with the login's id, or with the site never saved.
+    pub(crate) fn remove_login(&self, button: &NSButton) {
+        let Some(mark) = crate::ui::mark_of(button) else { return };
+        if let Some(realm) = mark.strip_prefix(NEVER_MARK) {
+            if self.ivars().logins.store.borrow_mut().forget_never(realm) {
+                self.save_logins();
             }
             self.refresh_logins();
             return;
         }
-        let id = usize::try_from(tag).ok().and_then(|i| self.ivars().settings_ui.rows.borrow().get(i).copied());
-        let Some(id) = id else { return };
+        let Ok(id) = mark.parse::<Id>() else { return };
+        if !self.ivars().logins.store.borrow().logins.iter().any(|l| l.id == id) {
+            return;
+        }
         let site = self.ivars().logins.store.borrow().logins.iter().find(|l| l.id == id).map(|l| l.site()).unwrap_or_default();
         let ok = crate::ui::ask(self.mtm(), &format!("Remove the saved password for {site}?"), "It is removed from ebrowser only.", "Remove", &[]);
         if ok.is_none() {

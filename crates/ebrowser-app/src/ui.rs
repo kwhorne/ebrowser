@@ -264,6 +264,43 @@ pub fn context_item(mtm: MainThreadMarker, menu: &NSMenu, title: &str, action: S
     item
 }
 
+/// What a menu item or control stands for, kept on itself (its represented object): a row's id,
+/// a space's, a URL. A tag that indexes a list goes wrong when the list is rebuilt while a menu
+/// is open or a press is held, and points at whatever took the place; a mark does not.
+pub fn mark_item(item: &NSMenuItem, mark: &str) {
+    unsafe { item.setRepresentedObject(Some(&NSString::from_str(mark))) };
+}
+
+pub fn mark_control(control: &objc2_app_kit::NSControl, mark: &str) {
+    if let Some(cell) = control.cell() {
+        unsafe { cell.setRepresentedObject(Some(&NSString::from_str(mark))) };
+    }
+}
+
+/// The mark of a menu item or control, as `mark_item` or `mark_control` put it.
+pub fn mark_of(sender: &AnyObject) -> Option<String> {
+    let object = if let Some(item) = sender.downcast_ref::<NSMenuItem>() {
+        item.representedObject()
+    } else if let Some(control) = sender.downcast_ref::<objc2_app_kit::NSControl>() {
+        control.cell().and_then(|c| c.representedObject())
+    } else {
+        None
+    }?;
+    object.downcast::<NSString>().ok().map(|s| s.to_string())
+}
+
+/// The id a menu item or control is marked with.
+pub fn marked_id(sender: &AnyObject) -> Option<ebrowser_core::Id> {
+    mark_of(sender)?.parse().ok()
+}
+
+/// `context_item` for what `mark` names.
+pub fn marked_item(mtm: MainThreadMarker, menu: &NSMenu, title: &str, action: Sel, target: &AnyObject, mark: &str) -> Retained<NSMenuItem> {
+    let item = context_item(mtm, menu, title, action, target, 0);
+    mark_item(&item, mark);
+    item
+}
+
 /// A key equivalent for an arrow key.
 pub fn arrow(right: bool) -> String {
     char::from_u32(if right { 0xF703 } else { 0xF702 }).map(String::from).unwrap_or_default()

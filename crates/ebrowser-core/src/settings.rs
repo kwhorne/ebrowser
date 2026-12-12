@@ -8,12 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use serde::de::{DeserializeOwned, Error as _};
+use serde::de::Error as _;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-use crate::codec::{Id, Timestamp};
+use crate::codec::{Id, Keys, Timestamp};
 use crate::sidebar::GroupColor;
 use crate::typed::SearchEngine;
 use crate::url;
@@ -87,7 +87,7 @@ impl AutoArchiveThreshold {
         }
     }
 
-    fn raw_value(self) -> &'static str {
+    pub fn raw_value(self) -> &'static str {
         match self {
             AutoArchiveThreshold::TwelveHours => "twelveHours",
             AutoArchiveThreshold::TwentyFourHours => "twentyFourHours",
@@ -449,35 +449,6 @@ impl<'de> Deserialize<'de> for HomePageChoices {
             default_browser_snoozed_until: k.lenient("defaultBrowserSnoozedUntil"),
             default_browser_trial: k.lenient("defaultBrowserTrial"),
         })
-    }
-}
-
-// MARK: - Reading keys the way Cra does
-
-struct Keys<'a>(&'a Map<String, Value>);
-
-impl Keys<'_> {
-    /// The key is there, whatever its value (`container.contains`).
-    fn has(&self, key: &str) -> bool {
-        self.0.contains_key(key)
-    }
-
-    /// `decodeIfPresent`: missing or null is None, a value of the wrong type is an error.
-    fn strict<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, String> {
-        match self.0.get(key) {
-            None | Some(Value::Null) => Ok(None),
-            Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| format!("{key}: {e}")),
-        }
-    }
-
-    /// `decode`: the key must be there.
-    fn required<T: DeserializeOwned>(&self, key: &str) -> Result<T, String> {
-        self.strict(key)?.ok_or_else(|| format!("No value associated with key \"{key}\""))
-    }
-
-    /// `try? decodeIfPresent`: anything that doesn't read is None.
-    fn lenient<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        self.strict(key).ok().flatten()
     }
 }
 

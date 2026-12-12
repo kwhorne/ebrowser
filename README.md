@@ -39,8 +39,16 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
 - [x] Address versus search (`TypedURL`) and search engines
 - [x] Minimal app: sidebar with Today tabs, address field, one WKWebView per tab, ⌘T/⌘W/⌘L/⌘R/⌘[/⌘];
       reads settings.json for the search engine and where new tabs go
-- [ ] `windows.json`, `archive.json`, `keybindings.json` and the other fixtures
+- [x] `windows.json` (windows, frames, selected tab per space, sidebar width, Little Window site
+      profiles, legacy single-window files) and `archive.json`, `history.json`, `commandbar.json`
+      (all their fixtures)
+- [x] Archive: ⌘W archives a Today tab, ⇧⌘T puts it back at its place (or into its folder),
+      auto-archive of idle Today tabs per profile at launch and when the app becomes active
+- [x] App remembers its window frame, focused space and selected tab across launches
+- [ ] `keybindings.json` and the other fixtures
+- [ ] Choosing the tab shown after a close as Cra does (opener, tabs shown before), closed groups
+- [ ] Sidebar width from windows.json is used, but cannot be dragged yet
 - [ ] Arc's own toolbar preference for the toolbar migration (needs Arc import)
 - [ ] Spaces (switching, themes), pinned tabs, favorites, folders in the sidebar
-- [ ] Command bar, auto-archive of Today, split view, Peek, Little Windows, ...
+- [ ] Command bar, Library (archive and history view), auto-archive toast, split view, Peek, Little Windows, ...
 - [ ] App bundle (`.app`), signing

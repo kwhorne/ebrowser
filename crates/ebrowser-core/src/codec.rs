@@ -119,11 +119,14 @@ impl<'de> Deserialize<'de> for Timestamp {
     }
 }
 
-/// `[UUID: Double]` as Foundation codes a dictionary whose keys aren't strings: `[k1, v1, k2, v2]`.
+/// A dictionary keyed by UUID as Foundation codes it, since its keys aren't strings:
+/// `[k1, v1, k2, v2]`. Works for any value: `[UUID: Double]`, `[UUID: UUID]`, `[UUID: [Date]]`.
 pub mod id_map {
+    use std::marker::PhantomData;
+
     use super::*;
 
-    pub fn serialize<S: Serializer>(map: &BTreeMap<Id, f64>, s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<V: Serialize, S: Serializer>(map: &BTreeMap<Id, V>, s: S) -> Result<S::Ok, S::Error> {
         let mut seq = s.serialize_seq(Some(map.len() * 2))?;
         for (k, v) in map {
             seq.serialize_element(k)?;
@@ -132,25 +135,41 @@ pub mod id_map {
         seq.end()
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<Id, f64>, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = BTreeMap<Id, f64>;
+    pub fn deserialize<'de, V: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<Id, V>, D::Error> {
+        struct Pairs<V>(PhantomData<V>);
+        impl<'de, V: Deserialize<'de>> Visitor<'de> for Pairs<V> {
+            type Value = BTreeMap<Id, V>;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("an array of alternating UUID keys and numbers")
+                f.write_str("an array of alternating UUID keys and values")
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut out = BTreeMap::new();
                 while let Some(k) = seq.next_element::<Id>()? {
                     let v = seq
-                        .next_element::<f64>()?
+                        .next_element::<V>()?
                         .ok_or_else(|| de::Error::custom("Expected key/value pairs, found an odd number of elements"))?;
                     out.insert(k, v);
                 }
                 Ok(out)
             }
         }
-        d.deserialize_seq(V)
+        d.deserialize_seq(Pairs(PhantomData))
+    }
+
+    /// The same map as a value of its own, for reading it leniently or inside an Option.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct IdMap<V>(pub BTreeMap<Id, V>);
+
+    impl<V: Serialize> Serialize for IdMap<V> {
+        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            serialize(&self.0, s)
+        }
+    }
+
+    impl<'de, V: Deserialize<'de>> Deserialize<'de> for IdMap<V> {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            deserialize(d).map(IdMap)
+        }
     }
 }
 
@@ -179,6 +198,34 @@ pub mod base64_data {
 /// for keys a newer app may write in a shape this one doesn't know.
 pub fn lenient<T: serde::de::DeserializeOwned>(value: Option<Value>) -> Option<T> {
     value.and_then(|v| serde_json::from_value(v).ok())
+}
+
+/// A JSON object read key by key the way Foundation's keyed container reads it.
+pub(crate) struct Keys<'a>(pub(crate) &'a serde_json::Map<String, Value>);
+
+impl Keys<'_> {
+    /// The key is there, whatever its value (`container.contains`).
+    pub(crate) fn has(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
+    /// `decodeIfPresent`: missing or null is None, a value of the wrong type is an error.
+    pub(crate) fn strict<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>, String> {
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| format!("{key}: {e}")),
+        }
+    }
+
+    /// `decode`: the key must be there.
+    pub(crate) fn required<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<T, String> {
+        self.strict(key)?.ok_or_else(|| format!("No value associated with key \"{key}\""))
+    }
+
+    /// `try? decodeIfPresent`: anything that doesn't read is None.
+    pub(crate) fn lenient<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        self.strict(key).ok().flatten()
+    }
 }
 
 /// Encodes `value` the way Cra's `JSONStore` does, byte for byte: two-space indent, `"key" : value`,

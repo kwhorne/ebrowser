@@ -2,11 +2,13 @@
 //! Decisions live in ebrowser-core; this file only wires them to AppKit and WebKit.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
+use ebrowser_core::archive::{ArchiveReason, ArchivedItem};
 use ebrowser_core::store::{self, Loaded};
 use ebrowser_core::typed;
+use ebrowser_core::windows::{FrameRect, WindowPrefs};
 use ebrowser_core::{AppSettings, Id, SidebarDocument, Timestamp};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
@@ -24,7 +26,8 @@ use objc2_web_kit::{
     WKWindowFeatures,
 };
 
-const SIDEBAR_WIDTH: f64 = 240.0;
+/// The narrowest and widest sidebar a saved width may give.
+const SIDEBAR_WIDTHS: (f64, f64) = (200.0, 480.0);
 /// Room for the traffic lights above the sidebar's contents.
 const TITLEBAR_INSET: f64 = 38.0;
 const NEW_TAB_URL: &str = "about:blank";
@@ -43,6 +46,10 @@ struct Ivars {
     sidebar_path: RefCell<PathBuf>,
     doc: RefCell<Option<SidebarDocument>>,
     settings: RefCell<AppSettings>,
+    prefs: RefCell<WindowPrefs>,
+    archive: RefCell<Vec<ArchivedItem>>,
+    /// This window's entry in windows.json.
+    window_id: Cell<Option<Id>>,
     space: Cell<Option<Id>>,
     selected: Cell<Option<Id>>,
     window: RefCell<Option<Retained<NSWindow>>>,
@@ -77,10 +84,24 @@ define_class!(
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
             self.save();
+            self.save_windows();
+        }
+
+        /// Coming back to the app is when Arc's archive pass catches up with idle Today tabs.
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn did_become_active(&self, _notification: &NSNotification) {
+            if self.ivars().doc.borrow().is_some() && self.auto_archive() > 0 {
+                self.reload_sidebar();
+            }
         }
     }
 
-    unsafe impl NSWindowDelegate for AppDelegate {}
+    unsafe impl NSWindowDelegate for AppDelegate {
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, _notification: &NSNotification) {
+            self.save_windows();
+        }
+    }
 
     unsafe impl WKNavigationDelegate for AppDelegate {
         #[unsafe(method(webView:didCommitNavigation:))]
@@ -149,6 +170,12 @@ define_class!(
             }
         }
 
+        /// ⇧⌘T: the tab closed last, back at its place.
+        #[unsafe(method(reopenClosedTab:))]
+        fn reopen_closed_tab(&self, _sender: Option<&AnyObject>) {
+            self.reopen_last_closed();
+        }
+
         #[unsafe(method(focusAddress:))]
         fn focus_address_action(&self, _sender: Option<&AnyObject>) {
             self.focus_address();
@@ -201,14 +228,42 @@ impl AppDelegate {
             save_file(&settings_path, &settings);
         }
         *self.ivars().settings.borrow_mut() = settings;
-        let space = doc.space_order.first().copied().or_else(|| doc.spaces.first().map(|s| s.id));
+        let (prefs, _) = load_file(&data_folder().join("windows.json"), WindowPrefs::default);
+        let (archive, _) = load_file(&data_folder().join("archive.json"), Vec::new);
+
+        // One window for now: the first one saved, in the space it showed.
+        let window = prefs.windows.iter().find(|w| !w.is_incognito).cloned().unwrap_or_default();
+        let space = window
+            .focused_space_id
+            .filter(|s| doc.space(*s).is_some())
+            .or_else(|| doc.space_order.first().copied())
+            .or_else(|| doc.spaces.first().map(|s| s.id));
+        let remembered = space
+            .and_then(|s| window.selected_tab_per_space.get(&s).copied())
+            .filter(|t| doc.item(*t).is_some_and(|i| i.is_tab()));
         *self.ivars().sidebar_path.borrow_mut() = path;
         *self.ivars().doc.borrow_mut() = Some(doc);
+        *self.ivars().archive.borrow_mut() = archive;
+        self.ivars().window_id.set(Some(window.id));
         self.ivars().space.set(space);
+        let frame = window.frame.as_deref().and_then(FrameRect::parse);
+        let sidebar_width = prefs.sidebar_width.clamp(SIDEBAR_WIDTHS.0, SIDEBAR_WIDTHS.1);
+        if !prefs.windows.iter().any(|w| w.id == window.id) {
+            let mut prefs = prefs.clone();
+            prefs.windows.insert(0, window.clone());
+            *self.ivars().prefs.borrow_mut() = prefs;
+        } else {
+            *self.ivars().prefs.borrow_mut() = prefs;
+        }
+        // The remembered tab counts as selected, so the pass at launch keeps it.
+        let archived = self.auto_archive();
+        if archived > 0 {
+            eprintln!("ebrowser: {}", ebrowser_core::archive::AutoArchiveNotice::text(archived));
+        }
 
         self.build_menu();
-        self.build_window();
-        let first = self.today_tabs().first().copied();
+        self.build_window(frame, sidebar_width);
+        let first = remembered.filter(|t| self.with_doc(|d| d.item(*t).is_some())).or_else(|| self.today_tabs().first().copied());
         match first {
             Some(id) => self.select(id),
             None => {
@@ -224,6 +279,74 @@ impl AppDelegate {
         let path = self.ivars().sidebar_path.borrow().clone();
         if let Some(doc) = self.ivars().doc.borrow().as_ref() {
             save_file(&path, doc);
+        }
+    }
+
+    fn save_archive(&self) {
+        save_file(&data_folder().join("archive.json"), &*self.ivars().archive.borrow());
+    }
+
+    /// windows.json, with the window's frame as it is now.
+    fn save_windows(&self) {
+        let frame = self.ivars().window.borrow().as_ref().map(|w| w.frame());
+        let id = self.ivars().window_id.get();
+        let mut prefs = self.ivars().prefs.borrow_mut();
+        if let (Some(frame), Some(window)) = (frame, id.and_then(|id| prefs.window_mut(id))) {
+            window.frame = Some(
+                FrameRect { x: frame.origin.x, y: frame.origin.y, width: frame.size.width, height: frame.size.height }
+                    .to_ns_string(),
+            );
+        }
+        save_file(&data_folder().join("windows.json"), &prefs.without_incognito());
+    }
+
+    /// Archives the Today tabs idle past "Archive tabs after"; the tabs windows show stay.
+    /// Returns how many reached the Archive.
+    fn auto_archive(&self) -> usize {
+        let selected: BTreeSet<Id> = self
+            .ivars()
+            .prefs
+            .borrow()
+            .windows
+            .iter()
+            .flat_map(|w| w.selected_tab_per_space.values().copied())
+            .chain(self.ivars().selected.get())
+            .collect();
+        let settings = self.ivars().settings.borrow().clone();
+        let count = {
+            let mut archive = self.ivars().archive.borrow_mut();
+            let before = archive.len();
+            let mut doc = self.ivars().doc.borrow_mut();
+            let Some(doc) = doc.as_mut() else { return 0 };
+            let items_before = doc.items.len();
+            let count = doc.run_auto_archive(&mut archive, &settings, &selected, Timestamp::now());
+            if doc.items.len() == items_before && archive.len() == before {
+                return 0;
+            }
+            count
+        };
+        self.save();
+        self.save_archive();
+        count
+    }
+
+    fn reopen_last_closed(&self) {
+        let Some(space) = self.ivars().space.get() else { return };
+        let newest = self.ivars().archive.borrow().first().map(|a| a.id());
+        let Some(id) = newest else { return };
+        let restored = {
+            let mut archive = self.ivars().archive.borrow_mut();
+            self.with_doc(|d| d.restore_archived(&mut archive, id, space, true, Timestamp::now()))
+        };
+        if let Some(id) = restored {
+            self.save();
+            self.save_archive();
+            // Back in another space than this one: the sidebar shows only this space for now.
+            if self.today_tabs().contains(&id) {
+                self.select(id);
+            } else {
+                self.reload_sidebar();
+            }
         }
     }
 
@@ -267,7 +390,12 @@ impl AppDelegate {
     fn close(&self, id: Id) {
         let Some(today) = self.today_container() else { return };
         let next = self.with_doc(|d| d.close_successor(today, id));
-        self.with_doc(|d| d.remove_item(id));
+        // ⌘W on a Today tab sends it to the Archive, where ⇧⌘T finds it.
+        {
+            let mut archive = self.ivars().archive.borrow_mut();
+            self.with_doc(|d| d.archive_tab(&mut archive, id, ArchiveReason::Manual, Timestamp::now()));
+        }
+        self.save_archive();
         if let Some(page) = self.ivars().pages.borrow_mut().remove(&id) {
             page.removeFromSuperview();
         }
@@ -285,6 +413,12 @@ impl AppDelegate {
 
     fn select(&self, id: Id) {
         self.ivars().selected.set(Some(id));
+        if let (Some(space), Some(window)) = (self.ivars().space.get(), self.ivars().window_id.get()) {
+            if let Some(w) = self.ivars().prefs.borrow_mut().window_mut(window) {
+                w.focused_space_id = Some(space);
+                w.selected_tab_per_space.insert(space, id);
+            }
+        }
         self.with_doc(|d| {
             if let Some(tab) = d.tab_mut(id) {
                 tab.time_last_active_at = Some(Timestamp::now());
@@ -360,7 +494,7 @@ impl AppDelegate {
 
     // MARK: Views
 
-    fn build_window(&self) {
+    fn build_window(&self, saved_frame: Option<FrameRect>, sw: f64) {
         let mtm = self.mtm();
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
@@ -383,6 +517,9 @@ impl AppDelegate {
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setMinSize(NSSize::new(640.0, 400.0));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
+        if let Some(f) = saved_frame {
+            window.setFrame_display(NSRect::new(NSPoint::new(f.x, f.y), NSSize::new(f.width, f.height)), false);
+        }
 
         let content = window.contentView().expect("a window has a content view");
         let bounds = content.bounds();
@@ -391,7 +528,7 @@ impl AppDelegate {
         // The sidebar: the window's own material, as Arc's sits on the space's colour.
         let sidebar = NSVisualEffectView::initWithFrame(
             NSVisualEffectView::alloc(mtm),
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(SIDEBAR_WIDTH, height)),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(sw, height)),
         );
         sidebar.setMaterial(NSVisualEffectMaterial::Sidebar);
         sidebar.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
@@ -402,7 +539,7 @@ impl AppDelegate {
         let address = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
         address.setFrame(NSRect::new(
             NSPoint::new(10.0, height - TITLEBAR_INSET - 28.0),
-            NSSize::new(SIDEBAR_WIDTH - 20.0, 26.0),
+            NSSize::new(sw - 20.0, 26.0),
         ));
         address.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         address.setPlaceholderString(Some(&NSString::from_str("Search or Enter URL…")));
@@ -416,7 +553,7 @@ impl AppDelegate {
         let new_tab = row_button(mtm, "+  New Tab", self, sel!(newTab:));
         new_tab.setFrame(NSRect::new(
             NSPoint::new(8.0, height - TITLEBAR_INSET - 64.0),
-            NSSize::new(SIDEBAR_WIDTH - 16.0, 28.0),
+            NSSize::new(sw - 16.0, 28.0),
         ));
         new_tab.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         sidebar.addSubview(&new_tab);
@@ -427,14 +564,14 @@ impl AppDelegate {
         list.setSpacing(2.0);
         list.setFrame(NSRect::new(
             NSPoint::new(8.0, 8.0),
-            NSSize::new(SIDEBAR_WIDTH - 16.0, height - TITLEBAR_INSET - 72.0),
+            NSSize::new(sw - 16.0, height - TITLEBAR_INSET - 72.0),
         ));
         list.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
         sidebar.addSubview(&list);
 
         let page_area = NSView::initWithFrame(
             NSView::alloc(mtm),
-            NSRect::new(NSPoint::new(SIDEBAR_WIDTH, 0.0), NSSize::new(bounds.size.width - SIDEBAR_WIDTH, height)),
+            NSRect::new(NSPoint::new(sw, 0.0), NSSize::new(bounds.size.width - sw, height)),
         );
         page_area.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         content.addSubview(&page_area);
@@ -497,6 +634,14 @@ impl AppDelegate {
         add_item(mtm, &file, "New Tab", Some(sel!(newTab:)), "t", NSEventModifierFlags::Command);
         add_item(mtm, &file, "Open Location", Some(sel!(focusAddress:)), "l", NSEventModifierFlags::Command);
         add_item(mtm, &file, "Close Tab", Some(sel!(closeTab:)), "w", NSEventModifierFlags::Command);
+        add_item(
+            mtm,
+            &file,
+            "Reopen Closed Tab",
+            Some(sel!(reopenClosedTab:)),
+            "t",
+            NSEventModifierFlags::Command | NSEventModifierFlags::Shift,
+        );
 
         // Without an Edit menu, ⌘C, ⌘V and the rest don't reach text fields.
         let edit = submenu(mtm, &bar, "Edit");

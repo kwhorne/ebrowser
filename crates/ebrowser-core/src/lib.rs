@@ -2,6 +2,7 @@
 //! page. A port of Cra's CraCore (https://github.com/VictorKildahl/cra, MIT). Like CraCore, it
 //! never touches AppKit or WebKit, so its tests run anywhere.
 
+pub mod archive;
 pub mod codec;
 pub mod filter_lists;
 pub mod live_folder;
@@ -11,8 +12,10 @@ pub mod store;
 pub mod theme;
 pub mod typed;
 pub mod url;
+pub mod windows;
 
 pub use codec::{Id, Timestamp, to_cra_json};
 pub use sidebar::{ContainerKind, ItemData, SidebarDocument, SidebarItem, Space, TabData};
 pub use settings::AppSettings;
 pub use theme::SpaceTheme;
+pub use windows::WindowPrefs;

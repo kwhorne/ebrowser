@@ -433,8 +433,8 @@ impl AppDelegate {
         if p.x < 0.0 || p.x > size.width || p.y < 0.0 || p.y > size.height {
             return;
         }
-        // The scroll view itself is not flipped: y counts from its bottom.
-        let (from_bottom, from_top) = (p.y, size.height - p.y);
+        // NSScrollView is flipped (y counts down from its top); asked, not assumed.
+        let (from_top, from_bottom) = if scroll.isFlipped() { (p.y, size.height - p.y) } else { (size.height - p.y, p.y) };
         let speed = if from_top < SCROLL_BAND {
             -SCROLL_SPEED * (1.0 - from_top / SCROLL_BAND)
         } else if from_bottom < SCROLL_BAND {

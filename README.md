@@ -37,7 +37,7 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
 - [x] `settings.json`: all 165 of Cra's settings, with its migrations and its strict and lenient keys
       (all 5 settings fixtures), Air Traffic Control routes, Developer Mode hosts, filter list catalog
 - [x] Address versus search (`TypedURL`) and search engines
-- [x] Minimal app: sidebar with Today tabs, address field, one WKWebView per tab, ⌘T/⌘W/⌘L/⌘R/⌘[/⌘];
+- [x] Minimal app: sidebar with Today tabs, address field, one WKWebView per tab, ⌘W/⌘R/⌘[/⌘];
       reads settings.json for the search engine and where new tabs go
 - [x] `windows.json` (windows, frames, selected tab per space, sidebar width, Little Window site
       profiles, legacy single-window files) and `archive.json`, `history.json`, `commandbar.json`
@@ -56,5 +56,10 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       New Folder, rename, delete), right-click menus on rows and spaces
 - [ ] Theme editor, space emoji/icon picker, favicons, drag and drop, sidebar resizing, hover fills,
       grain texture, Peek of closed folders
-- [ ] Command bar, Library (archive and history view), auto-archive toast, split view, Peek, Little Windows, ...
+- [x] Command bar (⌘T new tab, ⌘L current tab, "New Tab" row): Cra's scoring, ranking, dedupe,
+      inline and typed-site completion, learned picks; open tabs, archive, history, popular sites,
+      commands, "Focus on <space>", "Move Tab to <space>"; history.json and commandbar.json kept
+- [ ] Command bar: search engine suggestions, site search scopes (`yt cats`), tab scope (`%`),
+      Ask ChatGPT, folder rows, favicons, NFC normalisation
+- [ ] Library (archive and history view), auto-archive toast, split view, Peek, Little Windows, ...
 - [ ] App bundle (`.app`), signing

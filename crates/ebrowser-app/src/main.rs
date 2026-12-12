@@ -1,6 +1,7 @@
 //! ebrowser's macOS app: an AppKit window with Arc's sidebar on the left and a WKWebView page.
 //! Decisions live in ebrowser-core; this crate only wires them to AppKit and WebKit.
 
+mod command_bar;
 mod sidebar;
 mod ui;
 
@@ -8,18 +9,20 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use ebrowser_core::archive::{ArchiveReason, ArchivedItem, AutoArchiveNotice};
+use ebrowser_core::archive::{ArchiveReason, ArchivedItem, AutoArchiveNotice, HistoryEntry, RankingData};
+use ebrowser_core::command_bar::History;
 use ebrowser_core::spaces::renamed_title;
 use ebrowser_core::store::{self, Loaded};
 use ebrowser_core::typed;
 use ebrowser_core::windows::{FrameRect, WindowPrefs};
 use ebrowser_core::{AppSettings, Id, SidebarDocument, SpaceTheme, Timestamp};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBackingStoreType,
-    NSBox, NSButton, NSEventModifierFlags, NSFocusRingType, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSView,
+    NSBox, NSButton, NSControl, NSControlTextEditingDelegate, NSEventModifierFlags, NSPasteboard, NSPasteboardTypeString,
+    NSTextFieldDelegate, NSTextView, NSFocusRingType, NSMenu, NSMenuItem, NSScrollView, NSTextField, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate,
     NSWindowStyleMask, NSWindowTitleVisibility,
 };
@@ -28,8 +31,9 @@ use objc2_web_kit::{
     WKNavigation, WKNavigationAction, WKNavigationDelegate, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
 
+use command_bar::{BarMode, BarState};
 use sidebar::{DOCK_HEIGHT, RowTarget};
-use ui::{FlippedView, GradientView, add_item, rect, submenu};
+use ui::{FlippedView, GradientView, ScrimView, add_item, rect, submenu};
 
 /// The narrowest and widest sidebar a saved width may give.
 const SIDEBAR_WIDTHS: (f64, f64) = (200.0, 480.0);
@@ -75,6 +79,14 @@ struct Ivars {
     /// The dock's spaces by button tag.
     dock_spaces: RefCell<Vec<Id>>,
     pages: RefCell<HashMap<Id, Retained<WKWebView>>>,
+    history: RefCell<History>,
+    ranking: RefCell<RankingData>,
+    /// The command bar while it is open: the dimmed window, the panel, its field and rows.
+    bar: RefCell<Option<Retained<ScrimView>>>,
+    bar_panel: RefCell<Option<Retained<FlippedView>>>,
+    bar_field: RefCell<Option<Retained<NSTextField>>>,
+    bar_rows: RefCell<Option<Retained<FlippedView>>>,
+    bar_state: RefCell<BarState>,
 }
 
 define_class!(
@@ -119,6 +131,41 @@ define_class!(
         }
     }
 
+    unsafe impl NSControlTextEditingDelegate for AppDelegate {
+        /// The command bar's text changed.
+        #[unsafe(method(controlTextDidChange:))]
+        fn control_text_did_change(&self, _notification: &NSNotification) {
+            self.command_bar_typed();
+        }
+
+        /// The command bar's keys: ↑ ↓ move, Return opens, Esc closes, Tab takes the completion.
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        fn do_command(&self, _control: &NSControl, text_view: &NSTextView, command: Sel) -> bool {
+            if command == sel!(moveUp:) {
+                self.move_bar_selection(-1);
+                true
+            } else if command == sel!(moveDown:) {
+                self.move_bar_selection(1);
+                true
+            } else if command == sel!(insertNewline:) {
+                let selected = self.ivars().bar_state.borrow().selected;
+                self.run_bar_row(selected);
+                true
+            } else if command == sel!(cancelOperation:) {
+                self.close_command_bar();
+                true
+            } else if command == sel!(insertTab:) {
+                let end = text_view.string().length();
+                text_view.setSelectedRange(objc2_foundation::NSRange::new(end, 0));
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    unsafe impl NSTextFieldDelegate for AppDelegate {}
+
     unsafe impl WKNavigationDelegate for AppDelegate {
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
@@ -128,6 +175,7 @@ define_class!(
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
             self.page_changed(web_view);
+            self.record_visit(web_view);
         }
     }
 
@@ -156,10 +204,7 @@ define_class!(
             if text.trim().is_empty() {
                 return;
             }
-            let space_engine = self.ivars().space.get().and_then(|s| self.with_doc(|d| d.space(s).and_then(|s| s.search_engine.clone())));
-            let engine = space_engine
-                .and_then(|e| serde_json::from_value(serde_json::Value::String(e)).ok())
-                .unwrap_or(self.ivars().settings.borrow().search_engine);
+            let engine = self.search_engine();
             let url = typed::destination(&text, engine, &home_directory());
             match self.ivars().selected.get() {
                 Some(id) => self.navigate(id, &url),
@@ -170,7 +215,7 @@ define_class!(
         #[unsafe(method(rowClicked:))]
         fn row_clicked(&self, sender: &NSButton) {
             match self.row_target(sender.tag()) {
-                Some(RowTarget::NewTab) => self.new_tab_and_focus(),
+                Some(RowTarget::NewTab) => self.open_command_bar(BarMode::NewTab),
                 Some(RowTarget::Item(id)) => self.open_row(id),
                 None => {}
             }
@@ -270,9 +315,37 @@ define_class!(
             self.reload_sidebar();
         }
 
+        /// ⌘T: the command bar, for a new tab.
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _sender: Option<&AnyObject>) {
-            self.new_tab_and_focus();
+            self.open_command_bar(BarMode::NewTab);
+        }
+
+        /// ⌘L: the command bar, on the tab shown.
+        #[unsafe(method(openLocation:))]
+        fn open_location(&self, _sender: Option<&AnyObject>) {
+            self.open_command_bar(BarMode::CurrentTab);
+        }
+
+        #[unsafe(method(commandRowClicked:))]
+        fn command_row_clicked(&self, sender: &NSButton) {
+            self.run_bar_row(sender.tag().max(0) as usize);
+        }
+
+        #[unsafe(method(closeCommandBar:))]
+        fn close_command_bar_action(&self, _sender: Option<&AnyObject>) {
+            self.close_command_bar();
+        }
+
+        /// ⇧⌘C: the page's address on the clipboard.
+        #[unsafe(method(copyURL:))]
+        fn copy_url(&self, _sender: Option<&AnyObject>) {
+            let url = self.ivars().selected.get().and_then(|id| self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone())));
+            if let Some(url) = url {
+                let board = NSPasteboard::generalPasteboard();
+                board.clearContents();
+                unsafe { board.setString_forType(&NSString::from_str(&url), NSPasteboardTypeString) };
+            }
         }
 
         #[unsafe(method(closeTab:))]
@@ -439,6 +512,10 @@ impl AppDelegate {
         *self.ivars().settings.borrow_mut() = settings;
         let (mut prefs, _) = load_file(&data_folder().join("windows.json"), WindowPrefs::default);
         let (archive, _) = load_file(&data_folder().join("archive.json"), Vec::new);
+        let (history, _) = load_file::<Vec<HistoryEntry>>(&data_folder().join("history.json"), Vec::new);
+        let (ranking, _) = load_file(&data_folder().join("commandbar.json"), RankingData::default);
+        *self.ivars().history.borrow_mut() = History::from_entries(history);
+        *self.ivars().ranking.borrow_mut() = ranking;
 
         // One window for now: the first one saved, in the space it showed.
         let window = prefs.windows.iter().find(|w| !w.is_incognito).cloned().unwrap_or_default();
@@ -480,6 +557,36 @@ impl AppDelegate {
         if let Some(doc) = self.ivars().doc.borrow().as_ref() {
             save_file(&path, doc);
         }
+    }
+
+    fn save_history(&self) {
+        save_file(&data_folder().join("history.json"), &self.ivars().history.borrow().entries());
+    }
+
+    fn save_ranking(&self) {
+        save_file(&data_folder().join("commandbar.json"), &*self.ivars().ranking.borrow());
+    }
+
+    /// The focused space's profile; None is the Default profile.
+    fn current_profile(&self) -> Option<Id> {
+        let space = self.ivars().space.get()?;
+        self.with_doc(|d| d.space(space).and_then(|s| s.profile_id))
+    }
+
+    /// The space's own search engine, else Settings'.
+    fn search_engine(&self) -> ebrowser_core::typed::SearchEngine {
+        let own = self.ivars().space.get().and_then(|s| self.with_doc(|d| d.space(s).and_then(|s| s.search_engine.clone())));
+        own.and_then(|e| serde_json::from_value(serde_json::Value::String(e)).ok()).unwrap_or(self.ivars().settings.borrow().search_engine)
+    }
+
+    /// A page finished loading: history counts the visit.
+    fn record_visit(&self, web_view: &WKWebView) {
+        let url = unsafe { web_view.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string());
+        let Some(url) = url else { return };
+        let title = unsafe { web_view.title() }.map(|s| s.to_string()).unwrap_or_default();
+        let profile = self.current_profile();
+        self.ivars().history.borrow_mut().record_visit(&url, &title, profile, Timestamp::now());
+        self.save_history();
     }
 
     fn save_archive(&self) {
@@ -579,11 +686,6 @@ impl AppDelegate {
         } else if let Some(tab) = self.with_doc(|d| d.tab_for_row(id)) {
             self.select(tab);
         }
-    }
-
-    fn new_tab_and_focus(&self) {
-        self.open_tab(NEW_TAB_URL);
-        self.focus_address();
     }
 
     fn open_tab(&self, url: &str) {
@@ -1002,7 +1104,7 @@ impl AppDelegate {
         add_item(mtm, &file, "New Tab", Some(sel!(newTab:)), "t", cmd);
         add_item(mtm, &file, "New Space…", Some(sel!(newSpace:)), "", NSEventModifierFlags::empty());
         add_item(mtm, &file, "New Folder", Some(sel!(newFolder:)), "", NSEventModifierFlags::empty());
-        add_item(mtm, &file, "Open Location", Some(sel!(focusAddress:)), "l", cmd);
+        add_item(mtm, &file, "Open Location", Some(sel!(openLocation:)), "l", cmd);
         add_item(mtm, &file, "Close Tab", Some(sel!(closeTab:)), "w", cmd);
         add_item(mtm, &file, "Reopen Closed Tab", Some(sel!(reopenClosedTab:)), "t", shift_cmd);
 
@@ -1023,6 +1125,7 @@ impl AppDelegate {
         let tabs = submenu(mtm, &bar, "Tabs");
         add_item(mtm, &tabs, "Pin/Unpin Tab", Some(sel!(togglePin:)), "d", cmd);
         add_item(mtm, &tabs, "Add to Favorites", Some(sel!(addFavorite:)), "", NSEventModifierFlags::empty());
+        add_item(mtm, &tabs, "Copy URL", Some(sel!(copyURL:)), "c", shift_cmd);
 
         // Cra's keys: ⌘⌥→ and ⌘⌥← step through spaces, ⌃1–⌃9 go to one.
         let spaces = submenu(mtm, &bar, "Spaces");

@@ -198,6 +198,13 @@ impl SidebarDocument {
         }
     }
 
+    /// Moves a tab (or its split) to the top of another space's Today (the bar's "Move Tab to …").
+    pub fn move_to_space(&mut self, id: Id, space: Id) -> bool {
+        let id = self.movable(id);
+        let Some(today) = self.space(space).map(|s| s.today_container_id) else { return false };
+        self.move_item(id, today, Some(0), true)
+    }
+
     /// Adds a tab to its space's Favorites. A new favorite takes the tile colour when every
     /// existing one shares it.
     pub fn add_to_favorites(&mut self, id: Id) -> bool {

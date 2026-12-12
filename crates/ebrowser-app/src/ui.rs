@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSBox,
+    NSAlert, NSAlertFirstButtonReturn, NSEvent, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSBox,
     NSBoxType, NSButton, NSColor, NSEventModifierFlags, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
     NSGradient, NSGradientDrawingOptions, NSImage, NSCellImagePosition, NSLineBreakMode, NSMenu, NSMenuItem, NSTextAlignment,
     NSTextField, NSTitlePosition, NSView,
@@ -160,6 +160,51 @@ define_class!(
 );
 
 impl FlippedView {
+    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+}
+
+/// A one-line label, cut with … when too long.
+pub fn label(mtm: MainThreadMarker, text: &str, font: &NSFont, color: &NSColor) -> Retained<NSTextField> {
+    let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    l.setFont(Some(font));
+    l.setTextColor(Some(color));
+    l.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    l.setMaximumNumberOfLines(1);
+    l
+}
+
+define_class!(
+    /// The window dimmed behind the command bar: a click outside the bar closes it.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EBScrimView"]
+    pub struct ScrimView;
+
+    impl ScrimView {
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            let inside = self.subviews().iter().any(|v| {
+                let f = v.frame();
+                point.x >= f.origin.x && point.x <= f.origin.x + f.size.width && point.y >= f.origin.y && point.y <= f.origin.y + f.size.height
+            });
+            if !inside {
+                let app = NSApplication::sharedApplication(self.mtm());
+                unsafe { app.sendAction_to_from(objc2::sel!(closeCommandBar:), None, None) };
+            }
+        }
+
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+    }
+);
+
+impl ScrimView {
     pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(());
         unsafe { msg_send![super(this), initWithFrame: frame] }

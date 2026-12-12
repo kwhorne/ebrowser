@@ -156,7 +156,7 @@ impl SidebarDocument {
             for child in item.children {
                 let before = self.item(new_parent).map_or(0, |p| p.children.len());
                 if self.move_item(child, new_parent, at, folder_cards) {
-                    let added = self.item(new_parent).map_or(0, |p| p.children.len()) - before;
+                    let added = self.item(new_parent).map_or(0, |p| p.children.len()).saturating_sub(before);
                     if let Some(a) = at.as_mut() {
                         *a += added;
                     }
@@ -164,7 +164,7 @@ impl SidebarDocument {
             }
             // Anything that couldn't come out stays in the folder, which takes the slot.
             if self.item(id).is_some_and(|f| f.children.is_empty()) {
-                self.items.retain(|i| i.id != id);
+                self.take_item(id);
             } else if let Some(parent) = self.item_mut(new_parent) {
                 let slot = at.unwrap_or(parent.children.len()).min(parent.children.len());
                 parent.children.insert(slot, id);
@@ -178,8 +178,9 @@ impl SidebarDocument {
         let old_index = from.and_then(|p| self.item(p)).and_then(|p| p.children.iter().position(|c| *c == id));
         self.detach(id);
         let parent = self.item_mut(new_parent).expect("checked above");
+        // A slot named counted the item in its old place; the end is the end without it.
         let mut at = index.unwrap_or(parent.children.len());
-        if from == Some(new_parent) && old_index.is_some_and(|old| old < at) {
+        if index.is_some() && from == Some(new_parent) && old_index.is_some_and(|old| old < at) {
             at -= 1;
         }
         at = at.min(parent.children.len());
@@ -266,7 +267,7 @@ impl SidebarDocument {
         let p = self.item_mut(parent)?;
         let at = index.unwrap_or(p.children.len()).min(p.children.len());
         p.children.insert(at, id);
-        self.items.push(folder);
+        self.push_item(folder);
         Some(id)
     }
 
@@ -512,6 +513,9 @@ mod tests {
         let a = doc.add_tab(today, "https://a.example/", true).unwrap();
         assert!(doc.move_item(a, today, Some(2), true));
         assert_eq!(doc.item(today).unwrap().children, vec![b, a, c]);
+        // No slot: the end, whatever its place before.
+        assert!(doc.move_item(b, today, None, true));
+        assert_eq!(doc.item(today).unwrap().children, vec![a, c, b]);
     }
 
     #[test]

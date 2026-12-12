@@ -384,7 +384,7 @@ fn space_icon(icon: Option<&Map<String, Value>>) -> (String, Option<String>) {
     if let Some(e) = icon.get("emoji_v2").and_then(Value::as_str) {
         return (e.to_string(), None);
     }
-    if let Some(c) = icon.get("emoji").and_then(Value::as_u64).and_then(|c| char::from_u32(c as u32)) {
+    if let Some(c) = icon.get("emoji").and_then(Value::as_u64).and_then(|c| u32::try_from(c).ok()).and_then(char::from_u32) {
         return (c.to_string(), None);
     }
     if let Some(s) = icon.get("icon").and_then(Value::as_str).and_then(|n| ARC_ICONS.iter().find(|(a, _)| *a == n)) {
@@ -668,7 +668,7 @@ fn insert_tab(doc: &mut SidebarDocument, it: &ImportedItem, parent: Id, pinned: 
     if let Some(p) = doc.item_mut(parent) {
         p.children.push(id);
     }
-    doc.items.push(tab);
+    doc.push_item(tab);
     result.tabs += 1;
     id
 }

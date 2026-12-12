@@ -244,7 +244,16 @@ pub fn fetch_host(url: &str) -> Option<String> {
         return None;
     }
     let whatwg = parsed.host_str()?.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
-    let foundation = url::host(url)?.to_ascii_lowercase();
+    let raw = url::host(url)?;
+    // A name with letters past ASCII (bær.no) is compared as it goes on the wire, in punycode.
+    let foundation = if raw.is_ascii() {
+        raw.to_ascii_lowercase()
+    } else {
+        match ::url::Host::parse(raw).ok()? {
+            ::url::Host::Domain(d) => d.to_ascii_lowercase(),
+            _ => return None,
+        }
+    };
     (!whatwg.is_empty() && whatwg == foundation).then_some(whatwg)
 }
 
@@ -667,6 +676,10 @@ mod tests {
         // WHATWG reads the backslash as a slash: the host would be 127.0.0.1.
         assert!(!may_fetch("http://127.0.0.1\\@example.com/favicon.ico", "https://example.com/"));
         assert!(fetch_host("http://127.0.0.1\\@example.com/").is_none());
+        // Names past ASCII are fine, compared in punycode; a raw one that isn't a name is not.
+        assert_eq!(fetch_host("https://bær.no/favicon.ico").as_deref(), Some("xn--br-1ia.no"));
+        assert_eq!(fetch_host("https://MÜNCHEN.de/").as_deref(), Some("xn--mnchen-3ya.de"));
+        assert!(may_fetch("https://bær.no/favicon.ico", "https://bær.no/"));
         // A page without a host is not local, so it can't reach this machine.
         for origin in ["", "about:blank", "data:text/html,x", "file:///Users/me/a.html"] {
             assert!(!may_fetch("http://127.0.0.1/x.ico", origin), "{origin}");

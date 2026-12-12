@@ -1033,6 +1033,22 @@ impl SidebarDocument {
         }
     }
 
+    /// Adds `item` to the list, and to the index: looked up next (as a new tab is at once), it
+    /// is found without the index being made again, which for a long list in a loop is slow.
+    pub fn push_item(&mut self, item: SidebarItem) {
+        let at = self.items.len();
+        // A repeated id: the first stays the one found, as the walk would find it.
+        self.index.0.get_mut().entry(item.id).or_insert(at);
+        self.items.push(item);
+    }
+
+    /// Takes the item with `id` out of the list (not out of its parent's children), keeping the
+    /// index in step.
+    pub fn take_item(&mut self, id: Id) -> Option<SidebarItem> {
+        let pos = ItemIndex::find(self.index.0.get_mut(), &self.items, id)?;
+        Some(self.index.swap_remove(&mut self.items, pos))
+    }
+
     pub fn item(&self, id: Id) -> Option<&SidebarItem> {
         let at = ItemIndex::find(&mut self.index.0.borrow_mut(), &self.items, id)?;
         self.items.get(at)
@@ -1069,7 +1085,7 @@ impl SidebarDocument {
         let id = item.id;
         let p = self.item_mut(parent)?;
         if at_top { p.children.insert(0, id) } else { p.children.push(id) }
-        self.items.push(item);
+        self.push_item(item);
         Some(id)
     }
 

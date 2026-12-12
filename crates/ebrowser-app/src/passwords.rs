@@ -53,15 +53,20 @@ const SCRIPT: &str = r#"
     return { pw, user };
   }
   let asked = null;
+  let askedTyped = '';
   document.addEventListener('focusin', (e) => {
     const t = e.target;
     if (!e.isTrusted || !(t instanceof HTMLInputElement)) return;
     const f = find(t);
-    if (!f || (t !== f.pw && t !== f.user) || f.pw.value || asked === f.pw) return;
-    // Asked once per field: the user said no, or it was filled.
+    if (!f || (t !== f.pw && t !== f.user) || f.pw.value) return;
+    const typed = f.user ? f.user.value : '';
+    // Asked once per field and user name: the user said no, or it was filled. Another name
+    // typed since (a second account) is asked about again.
+    if (asked === f.pw && askedTyped === typed) return;
     asked = f.pw;
+    askedTyped = typed;
     pair = f;
-    window.webkit.messageHandlers.ebrowserLogins.postMessage({ kind: 'fill', typed: f.user ? f.user.value : '' });
+    window.webkit.messageHandlers.ebrowserLogins.postMessage({ kind: 'fill', typed });
   }, true);
   // A sign-in, by the user's own hand: the form sent, a button that sends it clicked, or Enter
   // in it. Nothing is offered until the page moves on or its form goes. A form with three
@@ -128,7 +133,7 @@ const SCRIPT: &str = r#"
 "#;
 
 /// A sign-in seen in a page, waiting for the page to move on before it is offered. Its password
-/// stays in memory only, until the offer is answered.
+/// stays in memory only, until the offer is answered; then it is wiped (Drop).
 pub struct PendingLogin {
     page: Retained<WKWebView>,
     realm: String,
@@ -137,6 +142,13 @@ pub struct PendingLogin {
     password: String,
     offer: SaveOffer,
     at: std::time::Instant,
+}
+
+impl Drop for PendingLogin {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+    }
 }
 
 /// A sign-in the page hasn't moved on from by then is forgotten.
@@ -151,8 +163,9 @@ pub struct LoginIvars {
     controller: OnceCell<Retained<WKUserContentController>>,
     /// ebrowser's key, read from the Keychain once it can be: a refusal is asked again next time.
     key: RefCell<Option<LoginKey>>,
-    /// The page a fill is being asked for, so one question shows at a time.
-    asking: RefCell<Option<Retained<WKWebView>>>,
+    /// The page a fill is being asked for and the question, so one shows at a time and it goes
+    /// with its page.
+    asking: RefCell<Option<(Retained<WKWebView>, Retained<NSAlert>)>>,
 }
 
 define_class!(
@@ -199,6 +212,11 @@ fn own_secret() -> Option<String> {
     if let Some(s) = test_secret("EBROWSER_TEST_SECRET") {
         return Some(s);
     }
+    // One reader at a time (the import's thread and the main thread may both ask): two first
+    // times would each make a secret, and the second would replace the first in the Keychain
+    // after logins were encrypted with it.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     match security_framework::passwords::get_generic_password(OWN_SERVICE, OWN_ACCOUNT) {
         Ok(b) => String::from_utf8(b).ok(),
         // errSecItemNotFound: the first time.
@@ -221,6 +239,13 @@ fn own_secret() -> Option<String> {
 /// may wait on macOS asking the user, and the key takes 10 000 PBKDF2 rounds.
 pub(crate) fn read_own_key() -> Option<LoginKey> {
     own_secret().and_then(|s| LoginKey::from_secret(&s))
+}
+
+/// The site a page is on now, as `passwords::realm` names it.
+fn page_realm(page: &WKWebView) -> Option<String> {
+    let url = unsafe { page.URL() }?.absoluteString()?.to_string();
+    let url = ::url::Url::parse(&url).ok()?;
+    Some(passwords::realm(url.scheme(), url.host_str()?, url.port()))
 }
 
 impl AppDelegate {
@@ -267,6 +292,15 @@ impl AppDelegate {
         let shown = logins.prompt.borrow().as_ref().is_some_and(|(_, p)| &*p.page == page);
         if shown {
             self.dismiss_save_prompt();
+        }
+        // A fill asked for on it: the question goes too (its answer then fills nothing).
+        let asked = logins.asking.borrow().as_ref().filter(|(p, _)| &**p == page).map(|(_, a)| a.clone());
+        if let Some(alert) = asked {
+            logins.asking.borrow_mut().take();
+            let sheet = alert.window();
+            if let Some(parent) = sheet.sheetParent() {
+                parent.endSheet(&sheet);
+            }
         }
     }
 
@@ -415,14 +449,22 @@ impl AppDelegate {
         alert.setInformativeText(&NSString::from_str("ebrowser fills a saved password only when you ask it to."));
         alert.addButtonWithTitle(&NSString::from_str("Fill"));
         alert.addButtonWithTitle(&NSString::from_str("Not Now"));
-        *self.ivars().logins.asking.borrow_mut() = Some(page.retain());
+        *self.ivars().logins.asking.borrow_mut() = Some((page.retain(), alert.clone()));
         let weak = objc2::rc::Weak::from(self);
         let page = page.retain();
         let frame = frame.retain();
+        let realm = realm.to_string();
         let handler = block2::RcBlock::new(move |answer: objc2_app_kit::NSModalResponse| {
             let Some(app) = weak.load() else { return };
+            // Ended because its page went: that took it off already, and nothing is filled.
+            let ours = app.ivars().logins.asking.borrow().as_ref().is_some_and(|(p, _)| *p == page);
+            if !ours {
+                return;
+            }
             app.ivars().logins.asking.borrow_mut().take();
-            if answer == NSAlertFirstButtonReturn {
+            // Still in a window and on the site it was asked for: the page may have moved on
+            // while the question was open.
+            if answer == NSAlertFirstButtonReturn && page.window().is_some() && page_realm(&page).as_deref() == Some(realm.as_str()) {
                 app.put_login(&page, &frame, &username, &password);
             }
         });

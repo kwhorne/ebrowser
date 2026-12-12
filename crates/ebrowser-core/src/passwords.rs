@@ -86,6 +86,15 @@ pub struct LoginKey {
     gcm: [u8; 32],
 }
 
+/// Keys don't outlive their use in memory that is let go: a copy is wiped when dropped.
+impl Drop for LoginKey {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.cbc.zeroize();
+        self.gcm.zeroize();
+    }
+}
+
 impl std::fmt::Debug for LoginKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("LoginKey(…)")
@@ -188,6 +197,14 @@ pub struct PlainLogin {
     pub created: i64,
 }
 
+/// Its password is wiped when it is dropped.
+impl Drop for PlainLogin {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+    }
+}
+
 impl std::fmt::Debug for PlainLogin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The password never goes into a log.
@@ -251,7 +268,11 @@ pub fn read_chromium_logins(user_data: &Path, key: &Key) -> Result<Vec<PlainLogi
 
 fn read_login_data(db: &Path, key: &Key) -> Result<Vec<PlainLogin>, ReadError> {
     let copy = std::env::temp_dir().join(format!("ebrowser-import-{}", Id::new()));
-    std::fs::create_dir_all(&copy).map_err(|e| ReadError::Unreadable(e.to_string()))?;
+    // Ours alone, and new: not one made (or linked) there before us.
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(&copy).map_err(|e| ReadError::Unreadable(e.to_string()))?;
+    }
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {

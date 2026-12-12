@@ -373,14 +373,31 @@ impl AppDelegate {
         self.refresh_import_status();
         let home = home_directory();
         let key = self.cached_own_key();
-        crate::work::alone("arc-import", move || {
-            let dir = import::arc_support_dir(std::path::Path::new(&home));
-            let read = ArcRead {
-                plan: (spaces || archive).then(|| import::arc_plan_from(&dir).map_err(|e| e.to_string())),
-                logins: logins.then(|| read_arc_logins(&dir, key)),
-            };
-            crate::work::on_main(move |app| app.arc_read(read, spaces, today, archive));
+        let started = crate::work::alone("arc-import", move || {
+            // Whatever happens here, the main thread hears back, so the Import button comes back.
+            let read = std::panic::catch_unwind(move || {
+                let dir = import::arc_support_dir(std::path::Path::new(&home));
+                ArcRead {
+                    plan: (spaces || archive).then(|| import::arc_plan_from(&dir).map_err(|e| e.to_string())),
+                    logins: logins.then(|| read_arc_logins(&dir, key)),
+                }
+            });
+            crate::work::on_main(move |app| match read {
+                Ok(read) => app.arc_read(read, spaces, today, archive),
+                Err(_) => app.import_failed("The import stopped on an error. Nothing was imported."),
+            });
         });
+        if !started {
+            self.import_failed("The import could not start.");
+        }
+    }
+
+    fn import_failed(&self, why: &str) {
+        self.ivars().settings_ui.importing.set(false);
+        if let Some(v) = self.ivars().settings_ui.views.borrow().as_ref() {
+            v.import_result.setStringValue(&NSString::from_str(why));
+        }
+        self.refresh_import_status();
     }
 
     /// The import thread is back with what it read.

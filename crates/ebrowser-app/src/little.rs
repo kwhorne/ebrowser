@@ -63,6 +63,14 @@ impl AppDelegate {
     }
 
     /// The Little Window with the keys, if one has them.
+    /// What an "Open in" item names: its space, and the Little Window it is for, by place now.
+    pub(crate) fn little_menu_target(&self, mark: &str) -> Option<(ebrowser_core::Id, usize)> {
+        let (space, window) = mark.split_once('|')?;
+        let (space, window) = (space.parse().ok()?, window.parse::<isize>().ok()?);
+        let index = self.ivars().little.windows.borrow().iter().position(|l| l.window.windowNumber() == window)?;
+        Some((space, index))
+    }
+
     pub(crate) fn key_little(&self) -> Option<usize> {
         let mtm = self.mtm();
         let key = objc2_app_kit::NSApplication::sharedApplication(mtm).keyWindow()?;
@@ -122,7 +130,7 @@ impl AppDelegate {
         let open_in = ui::row_button(mtm, "Open in Space", Some("arrow.up.forward.app"), self.palette().text_primary, &NSFont::systemFontOfSize(12.0), self.as_any(), sel!(promoteLittleWindow:));
         open_in.setFrame(rect(b.size.width - RIGHT_MARGIN - OPEN_BUTTON_WIDTH, 8.0, OPEN_BUTTON_WIDTH, CONTROL_HEIGHT));
         open_in.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
-        unsafe { open_in.setMenu(Some(&self.little_space_menu())) };
+        unsafe { open_in.setMenu(Some(&self.little_space_menu(window.windowNumber()))) };
         bar.addSubview(&open_in);
 
         let target = LittleWindowTarget::new(None, None);
@@ -214,24 +222,25 @@ impl AppDelegate {
         }
     }
 
-    /// The "Open in" button's menu: the spaces to move the page to, in the sidebar's order. Each
-    /// item names its space by id, so a menu made before a space moved still opens the right one.
-    fn little_space_menu(&self) -> Retained<NSMenu> {
+    /// The "Open in" button's menu, for the Little Window numbered `window`: the spaces to move
+    /// the page to, in the sidebar's order. Each item names its space by id and its window by
+    /// number (`little_menu_mark`): a menu made before a space moved still opens the right one,
+    /// and the shown menu, which AppKit may copy, still names its window.
+    fn little_space_menu(&self, window: isize) -> Retained<NSMenu> {
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
         let spaces = self.with_doc(|d| d.ordered_spaces().iter().map(|s| (s.id, s.title.clone())).collect::<Vec<_>>());
         for (id, title) in spaces {
-            let item = ui::context_item(mtm, &menu, &format!("Open in {title}"), sel!(promoteLittleWindowTo:), self.as_any(), 0);
-            unsafe { item.setRepresentedObject(Some(&NSString::from_str(&id.to_string()))) };
+            ui::marked_item(mtm, &menu, &format!("Open in {title}"), sel!(promoteLittleWindowTo:), self.as_any(), &format!("{id}|{window}"));
         }
         menu
     }
 
     /// The spaces changed: every Little Window's "Open in" menu lists them again.
     pub(crate) fn refresh_little_menus(&self) {
-        let buttons: Vec<_> = self.ivars().little.windows.borrow().iter().map(|l| l.open_in.clone()).collect();
-        for b in buttons {
-            unsafe { b.setMenu(Some(&self.little_space_menu())) };
+        let buttons: Vec<_> = self.ivars().little.windows.borrow().iter().map(|l| (l.open_in.clone(), l.window.windowNumber())).collect();
+        for (b, n) in buttons {
+            unsafe { b.setMenu(Some(&self.little_space_menu(n))) };
         }
     }
 

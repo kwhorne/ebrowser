@@ -285,7 +285,16 @@ impl SidebarDocument {
                 }
             }
             Some(DropTarget::Into(folder)) if inside(folder, dragged) => target = None,
+            // A pane onto its own split's row stays where it is.
+            Some(DropTarget::Into(split)) if self.item(dragged).and_then(|i| i.parent_id) == Some(split) => target = None,
             _ => {}
+        }
+        // A tab group lives in Today only (move_item holds it to that): elsewhere is no place.
+        if self.item(dragged).is_some_and(|i| i.is_tab_group()) {
+            let in_today = |p: Id| self.item(p).and_then(|p| p.container()).is_some_and(|k| matches!(k, crate::sidebar::ContainerKind::Today { .. }));
+            if !matches!(target, Some(DropTarget::Insert { parent, .. }) if in_today(parent)) {
+                target = None;
+            }
         }
         // Favorites hold tabs and splits only.
         if let Some(DropTarget::Insert { parent, .. }) = target {
@@ -547,5 +556,31 @@ mod tests {
         assert_eq!(f.doc.resolve_drop(f.b, p(2.0, true), &rows, &full, &mut hold).target, None);
         assert!(f.doc.apply_drop(f.b, DropTarget::Into(split), false, 4, now()));
         assert_eq!(f.doc.item(split).unwrap().children, vec![f.a, f.c, f.b]);
+        // A pane over its own split's row: nowhere to go.
+        assert_eq!(f.doc.resolve_drop(f.c, p(3.0, true), &rows, &sections, &mut hold).target, None);
+    }
+
+    #[test]
+    fn a_tab_group_drops_in_today_only() {
+        let mut f = fixture();
+        let group = tab_group_in_today(&mut f);
+        let (rows, sections) = layout(&f, true);
+        let in_folder_top = rows.iter().find(|r| r.item == f.in_folder).unwrap().top;
+        let mut hold = SplitHold::default();
+        // In the open folder, in Pinned: no place for it.
+        assert_eq!(f.doc.resolve_drop(group, at(in_folder_top + 2.0), &rows, &sections, &mut hold).target, None);
+        assert_eq!(f.doc.resolve_drop(group, at(1.0), &rows, &sections, &mut hold).target, None);
+        // Between Today's rows: fine.
+        let b_top = rows.iter().find(|r| r.item == f.b).unwrap().top;
+        assert_eq!(f.doc.resolve_drop(group, at(b_top + 30.0), &rows, &sections, &mut hold).target, Some(DropTarget::Insert { parent: f.today, index: 2 }));
+    }
+
+    /// A tab group at the end of Today.
+    fn tab_group_in_today(f: &mut Fixture) -> Id {
+        let group = crate::sidebar::SidebarItem::new_tab_group("Group", Some(f.today));
+        let id = group.id;
+        f.doc.push_item(group);
+        f.doc.item_mut(f.today).unwrap().children.push(id);
+        id
     }
 }

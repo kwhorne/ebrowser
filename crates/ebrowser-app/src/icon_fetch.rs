@@ -62,10 +62,23 @@ impl std::fmt::Debug for CheckedResolver {
 }
 
 impl CheckedResolver {
-    /// The addresses `host` may be reached at, or why not.
-    fn checked(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, ureq::Error> {
-        let host = host.trim_start_matches('[').trim_end_matches(']');
-        let found = (self.lookup)(host, port).map_err(|_| ureq::Error::HostNotFound)?;
+    /// The addresses `host` may be reached at, or why not. The lookup gets `limit`: a name
+    /// server that doesn't answer must not hold a pool thread for as long as macOS would wait.
+    fn checked(&self, host: &str, port: u16, limit: Duration) -> Result<Vec<SocketAddr>, ureq::Error> {
+        let host = host.trim_start_matches('[').trim_end_matches(']').to_string();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let lookup = self.lookup.clone();
+        // On a thread of its own, which ends when the system gives up if we stopped waiting.
+        std::thread::Builder::new()
+            .name("ebrowser-lookup".into())
+            .spawn(move || {
+                let _ = tx.send(lookup(&host, port));
+            })
+            .map_err(ureq::Error::Io)?;
+        let found = match rx.recv_timeout(limit) {
+            Ok(found) => found.map_err(|_| ureq::Error::HostNotFound)?,
+            Err(_) => return Err(ureq::Error::Timeout(ureq::Timeout::Resolve)),
+        };
         if found.is_empty() {
             return Err(ureq::Error::HostNotFound);
         }
@@ -78,7 +91,7 @@ impl CheckedResolver {
 }
 
 impl Resolver for CheckedResolver {
-    fn resolve(&self, uri: &Uri, _config: &Config, _timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
+    fn resolve(&self, uri: &Uri, _config: &Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let host = uri.host().ok_or(ureq::Error::HostNotFound)?;
         let port = match uri.port_u16() {
             Some(p) => p,
@@ -86,7 +99,8 @@ impl Resolver for CheckedResolver {
             None => 80,
         };
         let mut out = self.empty();
-        for a in self.checked(host, port)?.into_iter().take(16) {
+        let limit = if timeout.after.is_not_happening() { REQUEST_TIMEOUT } else { (*timeout.after).min(REQUEST_TIMEOUT) };
+        for a in self.checked(host, port, limit)?.into_iter().take(16) {
             out.push(a);
         }
         Ok(out)
@@ -268,6 +282,19 @@ mod tests {
         assert_eq!(got, Ok(Some((b"icon".to_vec(), format!("http://cdn.example.net:{second}/i.png")))));
         // Not to a file.
         assert_eq!(get_with(&agent, &format!("http://site.example.net:{first}/favicon.ico"), PAGE, 100, soon()), Err(()));
+    }
+
+    #[test]
+    fn a_name_server_that_doesnt_answer_is_given_up_on() {
+        let lookup: Lookup = Arc::new(|_, port| {
+            std::thread::sleep(Duration::from_secs(3));
+            Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
+        });
+        let agent = agent(lookup, Arc::new(|_| true));
+        let started = Instant::now();
+        let got = get_with(&agent, "http://slow.example.net/favicon.ico", PAGE, 100, Instant::now() + Duration::from_millis(300));
+        assert_eq!(got, Err(()));
+        assert!(started.elapsed() < Duration::from_secs(2), "waited {:?}", started.elapsed());
     }
 
     #[test]

@@ -282,7 +282,7 @@ impl SidebarDocument {
         let mut item = SidebarItem::new_tab(&data.url, &data.saved_title, Some(parent));
         item.data = crate::sidebar::ItemData::Tab(copy);
         let id = item.id;
-        self.items.push(item);
+        self.push_item(item);
         Some(id)
     }
 
@@ -301,6 +301,11 @@ impl SidebarDocument {
             }
             return Some(existing);
         }
+        // Room for two panes, or it would stay a split of one (add_pane makes one with a single
+        // tab, and puts the second in at once).
+        if limit < 2 {
+            return None;
+        }
         let space = self.space_of_item(first).and_then(|s| self.space(s)).cloned()?;
         let mut parent = self.item(first)?.parent_id.unwrap_or(space.today_container_id);
         let mut at = self.item(parent).and_then(|p| p.children.iter().position(|c| *c == first)).unwrap_or(0);
@@ -313,7 +318,7 @@ impl SidebarDocument {
             s.time_last_active_at = Some(now);
         }
         let split_id = split.id;
-        self.items.push(split);
+        self.push_item(split);
         let p = self.item_mut(parent)?;
         let at = at.min(p.children.len());
         p.children.insert(at, split_id);
@@ -460,7 +465,7 @@ impl SidebarDocument {
             t.active_tab_before_creation_id = Some(next_to);
         }
         let id = item.id;
-        self.items.push(item);
+        self.push_item(item);
         let sp = self.item_mut(split)?;
         sp.children.insert((anchor + 1).min(sp.children.len()), id);
         Some(id)
@@ -552,7 +557,7 @@ impl SidebarDocument {
                 }
             }
         }
-        self.items.retain(|i| i.id != split);
+        self.take_item(split);
     }
 }
 

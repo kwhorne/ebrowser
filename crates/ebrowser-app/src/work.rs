@@ -42,10 +42,7 @@ impl Pool {
                             Err(_) => return,
                         };
                         match job {
-                            // A job that panics takes only itself down, not the worker.
-                            Ok(job) => {
-                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-                            }
+                            Ok(job) => run_job(job),
                             Err(_) => return,
                         }
                     }
@@ -64,6 +61,15 @@ impl Pool {
             let _ = jobs.send(job);
         }
     }
+}
+
+/// One job on a thread of ours. A job that panics takes only itself down, not the thread; and
+/// what AppKit and Foundation autorelease in it (icons are drawn here) is let go when it ends,
+/// as a thread of our own has no pool that would drain.
+fn run_job(job: Job) {
+    objc2::rc::autoreleasepool(|_| {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+    });
 }
 
 /// Runs `job` on one of the pool's threads, after the ones queued before it.
@@ -86,24 +92,29 @@ pub fn on_disk(job: impl FnOnce() + Send + 'static) {
 
 /// At quit: waits, up to `limit`, for the files handed to `on_disk` so far to be written, and
 /// from then on has `on_disk` write in place (a window closing after the app's last save still
-/// saves). Returns whether the queue finished in time.
+/// saves). Returns whether the queue finished in time; when it didn't, writes stay queued behind
+/// the ones still going, as one in place could be overwritten by an older one after it.
 pub fn finish_disk(limit: std::time::Duration) -> bool {
     let (tx, rx) = mpsc::channel();
     on_disk(move || {
         let _ = tx.send(());
     });
     let done = rx.recv_timeout(limit).is_ok();
-    FINISHED.store(true, std::sync::atomic::Ordering::SeqCst);
+    if done {
+        FINISHED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     done
 }
 
-/// Runs `job` on a thread of its own: for long work that would hold a pool thread up.
-pub fn alone(name: &str, job: impl FnOnce() + Send + 'static) {
-    if let Err(e) = std::thread::Builder::new()
-        .name(format!("ebrowser-{name}"))
-        .spawn(job)
-    {
-        eprintln!("ebrowser: could not start the {name} thread: {e}");
+/// Runs `job` on a thread of its own: for long work that would hold a pool thread up. False
+/// when no thread could be started; the job is then dropped, not run.
+pub fn alone(name: &str, job: impl FnOnce() + Send + 'static) -> bool {
+    match std::thread::Builder::new().name(format!("ebrowser-{name}")).spawn(move || run_job(Box::new(job))) {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("ebrowser: could not start the {name} thread: {e}");
+            false
+        }
     }
 }
 

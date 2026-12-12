@@ -115,8 +115,6 @@ impl AppDelegate {
             self.close_command_bar();
         }
         let opening = self.library_page().is_none();
-        // A hidden sidebar comes out for it: the Library lives in the sidebar.
-        self.bring_sidebar_out();
         {
             let mut state = self.ivars().library.borrow_mut();
             if state.page != Some(page) {
@@ -128,6 +126,9 @@ impl AppDelegate {
         if opening {
             self.build_library();
         }
+        // A hidden sidebar comes out for it: the Library lives in the sidebar. After it is built,
+        // so the sidebar slides out at the Library's width, not its own.
+        self.bring_sidebar_out();
         if let Some(v) = self.ivars().library_views.borrow().as_ref() {
             v.search.setStringValue(&NSString::from_str(""));
             v.search.setPlaceholderString(Some(&NSString::from_str(page.search_prompt())));

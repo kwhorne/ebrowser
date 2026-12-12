@@ -108,7 +108,13 @@ impl AppDelegate {
         }
         let mut planned: Vec<PlannedRow> = Vec::new();
         let mut places = Places::default();
-        self.ivars().sidebar_rows.borrow_mut().built.clear();
+        {
+            // Both at once: a scroll while the list is made (setFrame below can cause one) must
+            // not make views for the rows of before.
+            let mut rows = self.ivars().sidebar_rows.borrow_mut();
+            rows.built.clear();
+            rows.planned.clear();
+        }
         let mtm = self.mtm();
         let width = list.frame().size.width;
         let selected = self.ivars().selected.get();
@@ -192,10 +198,12 @@ impl AppDelegate {
         }
 
         let visible = self.ivars().sidebar_scroll.borrow().as_ref().map_or(0.0, |s| s.contentSize().height);
+        // The rows are known before the list's size changes: a shorter list scrolls the clip view,
+        // and that fills rows from what is planned.
+        self.ivars().sidebar_rows.borrow_mut().planned = planned;
         let mut frame = list.frame();
         frame.size.height = (y + 8.0).max(visible);
         list.setFrame(frame);
-        self.ivars().sidebar_rows.borrow_mut().planned = planned;
         self.fill_sidebar_rows();
         {
             let mut layout = self.ivars().drag.layout.borrow_mut();

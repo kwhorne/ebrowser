@@ -228,7 +228,8 @@ define_class!(
             } else if command == sel!(insertTab:) {
                 let end = text_view.string().length();
                 text_view.setSelectedRange(objc2_foundation::NSRange::new(end, 0));
-                // The completion taken is what is typed now: list for it.
+                // The completion taken is what is typed now: list for it, not for the address shown.
+                self.ivars().bar_state.borrow_mut().showing_address = false;
                 let text = text_view.string().to_string();
                 self.refresh_command_bar(&text);
                 true
@@ -618,10 +619,11 @@ define_class!(
         /// The "Open in" menu: the space picked by its place.
         #[unsafe(method(promoteLittleWindowTo:))]
         fn promote_little_to(&self, sender: &NSMenuItem) {
-            let named = sender.representedObject().and_then(|o| o.downcast::<NSString>().ok()).and_then(|s| s.to_string().parse::<Id>().ok());
-            let space = named.filter(|id| self.with_doc(|d| d.space(*id).is_some()));
-            if let Some(i) = self.key_little() {
-                self.promote_little(i, space);
+            // The Little Window whose button the menu is on, which need not be the one with the
+            // keys, and the space it names; either gone since the menu was made, nothing moves.
+            let Some((space, i)) = ui::mark_of(sender).and_then(|m| self.little_menu_target(&m)) else { return };
+            if self.with_doc(|d| d.space(space).is_some()) {
+                self.promote_little(i, Some(space));
             }
         }
 
@@ -701,8 +703,11 @@ define_class!(
         /// A split row's "Add Tab…": the command bar, for a new pane in that split.
         #[unsafe(method(addTabToSplitRow:))]
         fn add_tab_to_split_row(&self, sender: &NSMenuItem) {
-            // The menu's tag is its row's first pane.
+            // The menu is marked with its row's first pane, gone if the row was archived meanwhile.
             let Some(pane) = ui::marked_id(sender) else { return };
+            if !self.with_doc(|d| d.item(pane).is_some_and(|i| i.tab().is_some())) {
+                return;
+            }
             let panes = self.with_doc(|d| d.pane_tabs(pane));
             if !self.ivars().selected.get().is_some_and(|t| panes.contains(&t)) {
                 if let Some(first) = panes.first() {
@@ -1069,7 +1074,8 @@ impl AppDelegate {
         }
         self.place_resize_handle(width);
         if let Some(handle) = self.ivars().drag.handle.borrow().as_ref() {
-            handle.setHidden(self.library_page().is_some());
+            // Only on a docked sidebar, as apply_sidebar_layout has it.
+            handle.setHidden(!self.sidebar_visible() || self.library_page().is_some());
         }
     }
 
@@ -1374,6 +1380,11 @@ impl AppDelegate {
 
     /// Shows tab `id`, bringing its space forward.
     fn select(&self, id: Id) {
+        // Only a tab there is: an id from a menu or a row may name one archived meanwhile, and
+        // selecting it would make a blank page for nothing.
+        if !self.with_doc(|d| d.item(id).is_some_and(|i| i.tab().is_some())) {
+            return;
+        }
         // Another tab: the Peek over this one goes.
         if self.peek_is_open() && self.ivars().selected.get() != Some(id) {
             self.close_peek(false);

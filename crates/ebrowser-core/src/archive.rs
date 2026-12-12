@@ -359,7 +359,7 @@ impl SidebarDocument {
         };
         p.children.insert(index, item.id);
         let restored = item.id;
-        self.items.push(item);
+        self.push_item(item);
         Some(restored)
     }
 }

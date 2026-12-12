@@ -207,3 +207,17 @@ fn a_kept_index_lists_the_same() {
     assert!(ctx.suggestions_in(&url, &index).items.iter().all(|s| s.id != format!("tab:{first}")));
     assert!(ctx.suggestions_in(&back_url, &index).items.iter().all(|s| s.id != format!("arch:{back}")));
 }
+
+#[test]
+#[ignore = "timing: cargo test --release --test scale -- --ignored --nocapture"]
+fn adding_many_tabs() {
+    let mut doc = ebrowser_core::sidebar::SidebarDocument::fresh();
+    let today = doc.spaces[0].today_container_id;
+    let started = std::time::Instant::now();
+    for i in 0..20_000 {
+        let id = doc.add_tab(today, &format!("https://example.com/{i}"), false).unwrap();
+        // As the app does: the new tab is looked up at once (its title, its selection).
+        assert!(doc.item(id).is_some());
+    }
+    println!("20 000 tabs added in {:?}", started.elapsed());
+}

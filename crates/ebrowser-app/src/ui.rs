@@ -143,6 +143,7 @@ define_class!(
         /// macOS turned light or dark: the app recolours (Auto themes follow).
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn appearance_changed(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
             let app = NSApplication::sharedApplication(self.mtm());
             if let Some(delegate) = app.delegate() {
                 let _: () = unsafe { msg_send![&*delegate, appearanceChanged: self] };

@@ -317,6 +317,7 @@ dependencies = [
  "serde_json",
  "ureq",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -333,6 +334,7 @@ dependencies = [
  "serde_json",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

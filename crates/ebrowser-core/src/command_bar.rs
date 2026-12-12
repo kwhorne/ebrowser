@@ -1002,7 +1002,7 @@ impl Context<'_> {
                 typed_completion::Page::new(&h.url, n).map(|p| (p, h))
             })
             .collect();
-        let mut completion = self.typed_completion(&q, &mut items, &typed_pages, &dedupe).or_else(|| inline_completion(&q, &items));
+        let mut completion = self.typed_completion(&q, &mut items, &typed_pages).or_else(|| inline_completion(&q, &items));
 
         let named_command = items.first().is_some_and(|t| matches!(t.kind, SuggestionKind::Command(_)) && t.score >= 68.0);
         let titles: Vec<Option<String>> = items
@@ -1048,7 +1048,6 @@ impl Context<'_> {
         q: &str,
         items: &mut Vec<Suggestion>,
         pages: &[(typed_completion::Page, &HistoryEntry)],
-        dedupe: &HashMap<String, Vec<String>>,
     ) -> Option<(String, String)> {
         if typed::looks_like_url(q, true) && q.contains('/') {
             return None;
@@ -1056,7 +1055,8 @@ impl Context<'_> {
         let only_pages: Vec<typed_completion::Page> = pages.iter().map(|(p, _)| p.clone()).collect();
         let (url, text) = typed_completion::lead(q, &only_pages)?;
         let page = comparable_url(&url);
-        let on = |s: &Suggestion| dedupe.get(&s.id).and_then(|k| k.first()) == Some(&page);
+        // A row is on the page by its own address: the dedupe keys are spent by then.
+        let on = |s: &Suggestion| s.url.as_deref().map(comparable_url).as_deref() == Some(page.as_str());
         if let Some(tab) = items.iter().find(|s| s.tab_id().is_some() && on(s)) {
             return Some((text, tab.id.clone()));
         }
@@ -1299,6 +1299,34 @@ mod tests {
 
         let empty = ctx.suggestions("");
         assert_eq!(empty.items.iter().map(|s| s.tab_id()).collect::<Vec<_>>(), vec![Some(tab)]);
+    }
+
+    #[test]
+    fn a_typed_page_completes_to_its_open_tab_or_stands_for_it() {
+        let now: Timestamp = "2026-12-12T10:00:00Z".parse().unwrap();
+        let mut history = History::default();
+        history.record_visit("https://github.com/", "GitHub", None, now);
+        history.record_typed("https://github.com/", None, now);
+        let ranking = RankingData::default();
+        let settings = AppSettings::default();
+
+        // Open in a tab: the completion picks the tab, and no history row is added for it.
+        let mut doc = SidebarDocument::fresh();
+        let today = doc.spaces[0].today_container_id;
+        let tab = doc.add_tab(today, "https://github.com/", true).unwrap();
+        let ctx = context(&doc, &history, &ranking, &settings, &[], now);
+        let r = ctx.suggestions("gith");
+        let picked = r.items.iter().find(|s| Some(&s.id) == r.completion_row_id.as_ref()).unwrap();
+        assert_eq!(picked.tab_id(), Some(tab));
+        assert!(!r.items.iter().any(|s| s.id == "hist:https://github.com/"));
+
+        // Not open: one history row stands for it, and the popular-site row for it goes.
+        let doc = SidebarDocument::fresh();
+        let ctx = context(&doc, &history, &ranking, &settings, &[], now);
+        let r = ctx.suggestions("gith");
+        assert_eq!(r.completion_row_id.as_deref(), Some("hist:https://github.com/"));
+        let on_page = r.items.iter().filter(|s| s.url.as_deref().map(comparable_url).as_deref() == Some(comparable_url("https://github.com/").as_str())).count();
+        assert_eq!(on_page, 1, "{:?}", r.items.iter().map(|s| (&s.id, &s.kind)).collect::<Vec<_>>());
     }
 
     #[test]

@@ -34,9 +34,13 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
 
 - [x] `sidebar.json`: spaces, containers, tabs, folders, splits, live folders and themes, loaded and
       saved as Cra does (all 8 sidebar fixtures)
+- [x] `settings.json`: all 165 of Cra's settings, with its migrations and its strict and lenient keys
+      (all 5 settings fixtures), Air Traffic Control routes, Developer Mode hosts, filter list catalog
 - [x] Address versus search (`TypedURL`) and search engines
-- [x] Minimal app: sidebar with Today tabs, address field, one WKWebView per tab, ⌘T/⌘W/⌘L/⌘R/⌘[/⌘]
-- [ ] `settings.json`, `windows.json`, `archive.json`, `keybindings.json` and the other fixtures
+- [x] Minimal app: sidebar with Today tabs, address field, one WKWebView per tab, ⌘T/⌘W/⌘L/⌘R/⌘[/⌘];
+      reads settings.json for the search engine and where new tabs go
+- [ ] `windows.json`, `archive.json`, `keybindings.json` and the other fixtures
+- [ ] Arc's own toolbar preference for the toolbar migration (needs Arc import)
 - [ ] Spaces (switching, themes), pinned tabs, favorites, folders in the sidebar
 - [ ] Command bar, auto-archive of Today, split view, Peek, Little Windows, ...
 - [ ] App bundle (`.app`), signing

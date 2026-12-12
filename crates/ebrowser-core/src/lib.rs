@@ -3,7 +3,9 @@
 //! never touches AppKit or WebKit, so its tests run anywhere.
 
 pub mod codec;
+pub mod filter_lists;
 pub mod live_folder;
+pub mod settings;
 pub mod sidebar;
 pub mod store;
 pub mod theme;
@@ -12,4 +14,5 @@ pub mod url;
 
 pub use codec::{Id, Timestamp, to_cra_json};
 pub use sidebar::{ContainerKind, ItemData, SidebarDocument, SidebarItem, Space, TabData};
+pub use settings::AppSettings;
 pub use theme::SpaceTheme;

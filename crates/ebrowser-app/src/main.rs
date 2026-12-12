@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use ebrowser_core::store::{self, Loaded};
-use ebrowser_core::typed::{self, SearchEngine};
-use ebrowser_core::{Id, SidebarDocument, Timestamp};
+use ebrowser_core::typed;
+use ebrowser_core::{AppSettings, Id, SidebarDocument, Timestamp};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -42,6 +42,7 @@ fn home_directory() -> String {
 struct Ivars {
     sidebar_path: RefCell<PathBuf>,
     doc: RefCell<Option<SidebarDocument>>,
+    settings: RefCell<AppSettings>,
     space: Cell<Option<Id>>,
     selected: Cell<Option<Id>>,
     window: RefCell<Option<Retained<NSWindow>>>,
@@ -118,7 +119,8 @@ define_class!(
             if text.trim().is_empty() {
                 return;
             }
-            let url = typed::destination(&text, SearchEngine::default(), &home_directory());
+            let engine = self.ivars().settings.borrow().search_engine;
+            let url = typed::destination(&text, engine, &home_directory());
             match self.ivars().selected.get() {
                 Some(id) => self.navigate(id, &url),
                 None => self.open_tab(&url),
@@ -189,17 +191,16 @@ impl AppDelegate {
 
     fn launch(&self) {
         let path = data_folder().join("sidebar.json");
-        let doc = match store::load(&path, SidebarDocument::fresh) {
-            Ok(Loaded::SetAside(doc, aside)) => {
-                eprintln!("ebrowser: sidebar.json couldn't be read; set aside as {}", aside.display());
-                doc
-            }
-            Ok(loaded) => loaded.into_value(),
-            Err(e) => {
-                eprintln!("ebrowser: reading {}: {e}", path.display());
-                SidebarDocument::fresh()
-            }
-        };
+        let (doc, _) = load_file(&path, SidebarDocument::fresh);
+        let settings_path = data_folder().join("settings.json");
+        let (mut settings, fresh) = load_file(&settings_path, AppSettings::default);
+        // Cra takes the toolbar from Arc's own preference here; until Arc import is ported, it starts off.
+        let unmarked = !settings.toolbar_default_migrated;
+        settings.migrate_toolbar_default(|| None);
+        if fresh || unmarked {
+            save_file(&settings_path, &settings);
+        }
+        *self.ivars().settings.borrow_mut() = settings;
         let space = doc.space_order.first().copied().or_else(|| doc.spaces.first().map(|s| s.id));
         *self.ivars().sidebar_path.borrow_mut() = path;
         *self.ivars().doc.borrow_mut() = Some(doc);
@@ -222,9 +223,7 @@ impl AppDelegate {
     fn save(&self) {
         let path = self.ivars().sidebar_path.borrow().clone();
         if let Some(doc) = self.ivars().doc.borrow().as_ref() {
-            if let Err(e) = store::save(&path, doc) {
-                eprintln!("ebrowser: saving {}: {e}", path.display());
-            }
+            save_file(&path, doc);
         }
     }
 
@@ -245,7 +244,8 @@ impl AppDelegate {
 
     fn open_tab(&self, url: &str) {
         let Some(today) = self.today_container() else { return };
-        let id = self.with_doc(|d| d.add_tab(today, url, true));
+        let at_top = self.ivars().settings.borrow().new_tabs_at_top;
+        let id = self.with_doc(|d| d.add_tab(today, url, at_top));
         if let Some(id) = id {
             self.save();
             self.select(id);
@@ -514,6 +514,30 @@ impl AppDelegate {
 
         let app = NSApplication::sharedApplication(mtm);
         app.setMainMenu(Some(&bar));
+    }
+}
+
+/// A data-folder file, or what `fresh` makes when there is none or it can't be read (it is then
+/// set aside, never overwritten). True when it was made fresh.
+fn load_file<T: serde::de::DeserializeOwned>(path: &std::path::Path, fresh: impl FnOnce() -> T) -> (T, bool) {
+    match store::load(path, fresh) {
+        Ok(Loaded::Read(v)) => (v, false),
+        Ok(Loaded::Fresh(v)) => (v, true),
+        Ok(Loaded::SetAside(v, aside)) => {
+            eprintln!("ebrowser: {} couldn't be read; set aside as {}", path.display(), aside.display());
+            (v, true)
+        }
+        Err(e) => {
+            // Starting fresh here could overwrite the file once it reads again: stop instead.
+            eprintln!("ebrowser: reading {}: {e}", path.display());
+            std::process::exit(1);
+        }
+    }
+}
+
+fn save_file<T: serde::Serialize>(path: &std::path::Path, value: &T) {
+    if let Err(e) = store::save(path, value) {
+        eprintln!("ebrowser: saving {}: {e}", path.display());
     }
 }
 

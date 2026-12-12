@@ -250,7 +250,7 @@ pub fn fetch_host(url: &str) -> Option<String> {
 
 /// A page that is on this machine or its network itself, by its own address. A page without a
 /// host (about:blank, data:, file:) is not.
-fn origin_is_local(origin: &str) -> bool {
+pub fn origin_is_local(origin: &str) -> bool {
     ::url::Url::parse(origin).ok().filter(|u| matches!(u.scheme(), "http" | "https")).and_then(|u| u.host_str().map(str::to_string)).is_some_and(|h| is_local(&h))
 }
 

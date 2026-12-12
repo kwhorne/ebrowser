@@ -54,8 +54,9 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       gradient over the whole window
 - [x] Favorites (tiles), Pinned (⌘D, folded by clicking the space's name), folders (open/close,
       New Folder, rename, delete), right-click menus on rows and spaces
-- [x] Favicons: the page's own icon per tab, site icons fetched for rows not loaded (cookieless
-      NSURLSession, no local addresses from public pages), Cra's keys and `Favicons/` PNG cache,
+- [x] Favicons: the page's own icon per tab, site icons fetched for rows not loaded (no cookies;
+      no local addresses from public pages, checked on the one lookup the connection uses, so
+      DNS rebinding can't get past it; no proxy), Cra's keys and `Favicons/` PNG cache,
       one-gray glyphs (GitHub) drawn in the sidebar's ink; in rows, tiles and the command bar
 - [ ] Custom tab icons, folder icons, favicon colours for tiles and selection tint
 - [x] Drag and drop in the sidebar with Cra's rules: rows and tiles reorder (quarters and halves

@@ -19,3 +19,5 @@ percent-encoding = "2"
 serde.workspace = true
 serde_json.workspace = true
 security-framework = "3.7.0"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
+url = "2"

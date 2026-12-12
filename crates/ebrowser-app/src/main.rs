@@ -4,6 +4,7 @@
 mod command_bar;
 mod favicons;
 mod floating;
+mod icon_fetch;
 mod drag;
 mod library;
 mod little;

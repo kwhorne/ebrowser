@@ -5,27 +5,20 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::net::ToSocketAddrs;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Sender};
-use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use block2::{DynBlock, RcBlock};
+use block2::RcBlock;
 use ebrowser_core::Id;
 use ebrowser_core::favicon::{self, IconRow, key};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{AnyThread, DefinedClass, define_class, msg_send};
+use objc2::runtime::AnyObject;
+use objc2::{AnyThread, DefinedClass};
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSCompositingOperation, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
     NSImageInterpolation,
 };
-use objc2_foundation::{
-    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSOperationQueue, NSRect, NSSize, NSString, NSURL, NSURLRequest,
-    NSURLSession, NSURLSessionConfiguration, NSURLSessionDataDelegate, NSURLSessionDataTask, NSURLSessionDelegate,
-    NSURLSessionTask, NSURLSessionTaskDelegate,
-};
+use objc2_foundation::{NSData, NSDictionary, NSError, NSRect, NSSize, NSString};
 use objc2_web_kit::{WKContentWorld, WKWebView};
 
 use crate::AppDelegate;
@@ -37,7 +30,6 @@ const STORED_SIDE: f64 = 64.0;
 const LARGEST_SOURCE: isize = 1024;
 /// How long one site's icon may take, page and icons together.
 const SITE_DEADLINE: Duration = Duration::from_secs(30);
-const REQUEST_TIMEOUT: f64 = 10.0;
 
 /// The page's own icon: the largest it declares, bitmaps before SVG, else /favicon.ico.
 const PAGE_ICON_JS: &str = r#"(() => {
@@ -223,151 +215,7 @@ fn percent_decode(s: &str) -> Vec<u8> {
 
 // MARK: - Fetching
 
-/// A response's body and final address; None when it isn't 2xx, Err when refused or failed.
-type Fetched = Result<Option<(Vec<u8>, String)>, ()>;
-
-struct Pending {
-    origin: String,
-    limit: usize,
-    data: Vec<u8>,
-    full: bool,
-    done: Sender<Fetched>,
-}
-
-/// Requests under way, by their task's identifier in the one session.
-static PENDING: LazyLock<Mutex<HashMap<usize, Pending>>> = LazyLock::new(Mutex::default);
-
-define_class!(
-    /// The icon session's delegate: it refuses redirects to where an icon may not come from, and
-    /// stops reading past the limit.
-    #[unsafe(super(NSObject))]
-    #[name = "EBIconFetchDelegate"]
-    struct FetchDelegate;
-
-    unsafe impl NSObjectProtocol for FetchDelegate {}
-    unsafe impl NSURLSessionDelegate for FetchDelegate {}
-
-    unsafe impl NSURLSessionTaskDelegate for FetchDelegate {
-        #[unsafe(method(URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:))]
-        unsafe fn redirect(
-            &self,
-            _session: &NSURLSession,
-            task: &NSURLSessionTask,
-            _response: &NSHTTPURLResponse,
-            request: &NSURLRequest,
-            done: &DynBlock<dyn Fn(*mut NSURLRequest)>,
-        ) {
-            let origin = PENDING.lock().ok().and_then(|p| p.get(&task.taskIdentifier()).map(|p| p.origin.clone()));
-            let to = request.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string());
-            let allowed = match (origin, to) {
-                (Some(origin), Some(to)) => allowed(&to, &origin),
-                _ => false,
-            };
-            // Refused, the redirect itself is the response, and it is no 2xx.
-            done.call((if allowed { request as *const NSURLRequest as *mut NSURLRequest } else { std::ptr::null_mut() },));
-        }
-
-        #[unsafe(method(URLSession:task:didCompleteWithError:))]
-        fn complete(&self, _session: &NSURLSession, task: &NSURLSessionTask, error: Option<&NSError>) {
-            let Some(p) = PENDING.lock().ok().and_then(|mut p| p.remove(&task.taskIdentifier())) else { return };
-            let http = task.response().and_then(|r| r.downcast::<NSHTTPURLResponse>().ok());
-            let Some(http) = http.filter(|_| error.is_none() || p.full) else {
-                let _ = p.done.send(Err(()));
-                return;
-            };
-            let url = http.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string());
-            let result = match url {
-                Some(url) if (200..300).contains(&http.statusCode()) => Some((p.data, url)),
-                _ => None,
-            };
-            let _ = p.done.send(Ok(result));
-        }
-    }
-
-    unsafe impl NSURLSessionDataDelegate for FetchDelegate {
-        #[unsafe(method(URLSession:dataTask:didReceiveData:))]
-        fn received(&self, _session: &NSURLSession, task: &NSURLSessionDataTask, data: &NSData) {
-            let over = PENDING.lock().ok().is_some_and(|mut pending| {
-                let Some(p) = pending.get_mut(&task.taskIdentifier()) else { return false };
-                p.data.extend_from_slice(&data.to_vec());
-                p.full = p.data.len() > p.limit;
-                p.full
-            });
-            if over {
-                task.cancel();
-            }
-        }
-    }
-);
-
-impl FetchDelegate {
-    fn new() -> Retained<Self> {
-        let this = Self::alloc().set_ivars(());
-        unsafe { msg_send![super(this), init] }
-    }
-}
-
-struct Session(Retained<NSURLSession>);
-// NSURLSession is thread-safe; its delegate keeps its state behind a lock.
-unsafe impl Send for Session {}
-unsafe impl Sync for Session {}
-
-static SESSION: LazyLock<Session> = LazyLock::new(|| {
-    let config = NSURLSessionConfiguration::ephemeralSessionConfiguration();
-    config.setHTTPCookieStorage(None);
-    config.setHTTPShouldSetCookies(false);
-    config.setTimeoutIntervalForRequest(REQUEST_TIMEOUT);
-    let agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
-    let value = NSString::from_str(agent);
-    let headers: Retained<NSDictionary<AnyObject, AnyObject>> = unsafe {
-        Retained::cast_unchecked(NSDictionary::from_slices(&[&*NSString::from_str("User-Agent")], &[&*value]))
-    };
-    unsafe { config.setHTTPAdditionalHeaders(Some(&headers)) };
-    let delegate = FetchDelegate::new();
-    let queue = NSOperationQueue::new();
-    let session = unsafe {
-        NSURLSession::sessionWithConfiguration_delegate_delegateQueue(&config, Some(ProtocolObject::from_ref(&*delegate)), Some(&queue))
-    };
-    Session(session)
-});
-
-/// Where `url` may be fetched from for a page of `origin`, its host's addresses included. Blocks
-/// on name resolution: never call it on the main thread.
-fn allowed(url: &str, origin: &str) -> bool {
-    if !favicon::may_fetch(url, origin) {
-        return false;
-    }
-    // The host both parsers agree on; a name that doesn't resolve is refused (may_connect).
-    let Some(host) = favicon::fetch_host(url) else { return false };
-    let addresses: Vec<String> =
-        (host.as_str(), 0u16).to_socket_addrs().map(|a| a.map(|a| a.ip().to_string()).collect()).unwrap_or_default();
-    favicon::may_connect(&addresses, origin)
-}
-
-/// GETs `url` for a page of `origin`, at most `limit` bytes. Err for a refused or failed request,
-/// Ok(None) for a response that isn't 2xx. Blocks: background threads only.
-fn get(url: &str, origin: &str, limit: usize, until: Instant) -> Fetched {
-    if !allowed(url, origin) {
-        return Err(());
-    }
-    let ns_url = NSURL::URLWithString(&NSString::from_str(url)).ok_or(())?;
-    let task = SESSION.0.dataTaskWithURL(&ns_url);
-    let (tx, rx) = mpsc::channel();
-    PENDING
-        .lock()
-        .map_err(|_| ())?
-        .insert(task.taskIdentifier(), Pending { origin: origin.to_string(), limit, data: Vec::new(), full: false, done: tx });
-    task.resume();
-    let wait = until.saturating_duration_since(Instant::now());
-    match rx.recv_timeout(wait) {
-        Ok(r) => r,
-        Err(_) => {
-            task.cancel();
-            PENDING.lock().map_err(|_| ())?.remove(&task.taskIdentifier());
-            Err(())
-        }
-    }
-}
+use crate::icon_fetch::get;
 
 /// A site's icon: the best its page names that is one, else /favicon.ico. Raw bytes.
 fn site_icon(origin: &str) -> Option<Vec<u8>> {

@@ -58,6 +58,12 @@ pub fn row_button(
     action: Sel,
 ) -> Retained<NSButton> {
     let button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(target), Some(action), mtm) };
+    style_row_button(&button, title, icon, color, font);
+    button
+}
+
+/// Gives `button` the look of `row_button`.
+pub fn style_row_button(button: &NSButton, title: &str, icon: Option<&str>, color: Rgba, font: &NSFont) {
     button.setBordered(false);
     button.setAlignment(NSTextAlignment::Left);
     button.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
@@ -67,7 +73,6 @@ pub fn row_button(
         button.setImagePosition(NSCellImagePosition::ImageLeading);
         button.setContentTintColor(Some(&ns_color(color)));
     }
-    button
 }
 
 /// A copy of `image` drawn `side` points square (the cache's own keeps its size).

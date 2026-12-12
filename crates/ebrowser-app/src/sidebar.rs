@@ -3,6 +3,7 @@
 //! from the focused space's palette.
 
 use ebrowser_core::Id;
+use ebrowser_core::drag::{HitRow, Sections};
 use ebrowser_core::favicon::IconRow;
 use ebrowser_core::palette::SidebarPalette;
 use ebrowser_core::spaces::{RowKind, SidebarRow};
@@ -13,13 +14,14 @@ use objc2_app_kit::{NSAppearanceCustomization, NSFont, NSFontWeightSemibold, NSM
 use objc2_foundation::NSString;
 
 use crate::AppDelegate;
+use crate::drag::drag_button;
 use crate::ui::{self, FlippedView, fill_box, rect, row_button};
 
 pub const ROW_HEIGHT: f64 = 32.0;
 const TILE_HEIGHT: f64 = 44.0;
 const TILE_GAP: f64 = 8.0;
 const MAX_TILE_COLUMNS: usize = 4;
-const INDENT: f64 = 16.0;
+pub const INDENT: f64 = 16.0;
 pub const DOCK_HEIGHT: f64 = 36.0;
 
 /// What a sidebar row or tile stands for, by its tag.
@@ -54,6 +56,8 @@ impl AppDelegate {
         let Some(space) = self.with_doc(|d| d.space(space_id).cloned()) else { return };
         let prefs = self.ivars().prefs.borrow().clone();
         let mut y = 0.0;
+        let mut tiles = Vec::new();
+        self.ivars().drag.layout.borrow_mut().rows.clear();
 
         // Favorites: tiles, up to four a row.
         let favorites: Vec<(Id, String, Option<String>)> = self.with_doc(|d| {
@@ -76,7 +80,7 @@ impl AppDelegate {
                 let font = NSFont::systemFontOfSize_weight(15.0, unsafe { NSFontWeightSemibold });
                 let icon = self.with_doc(|d| d.tab_for_row(*id)).and_then(|t| self.row_favicon(t, p.is_dark, 20.0));
                 let mark = if icon.is_some() { String::new() } else { tile_mark(title, url.as_deref()) };
-                let button = row_button(mtm, &mark, None, p.text_primary, &font, self.as_any(), sel!(rowClicked:));
+                let button = drag_button(mtm, &mark, None, p.text_primary, &font, self.as_any(), sel!(rowClicked:));
                 button.setAlignment(objc2_app_kit::NSTextAlignment::Center);
                 if let Some((image, ink)) = icon {
                     crate::ui::set_favicon(&button, &image, ink.as_deref());
@@ -88,6 +92,7 @@ impl AppDelegate {
                 unsafe { button.setMenu(Some(&self.row_menu(targets.len(), *id))) };
                 list.addSubview(&button);
                 targets.push(RowTarget::Item(*id));
+                tiles.push((*id, frame));
             }
             let rows = favorites.len().div_ceil(columns);
             y += rows as f64 * (TILE_HEIGHT + TILE_GAP) + 4.0;
@@ -101,6 +106,7 @@ impl AppDelegate {
         unsafe { button.setMenu(Some(&self.space_menu(space_id))) };
         list.addSubview(&button);
         y += 26.0;
+        let pinned_top = y;
 
         if !prefs.is_pinned_collapsed(space_id) {
             let rows = self.with_doc(|d| d.rows(space.pinned_container_id, &prefs));
@@ -109,10 +115,12 @@ impl AppDelegate {
             }
         }
 
+        let pinned_bottom = y;
         // The line between Pinned and Today, then New Tab.
         list.addSubview(&fill_box(mtm, rect(8.0, y + 6.0, width - 16.0, 1.0), Some(p.separator), 0.0));
         y += 13.0;
         let font = NSFont::systemFontOfSize(13.0);
+        let today_top = y;
         let new_tab = row_button(mtm, "New Tab", Some("plus"), p.text_secondary, &font, self.as_any(), sel!(rowClicked:));
         new_tab.setFrame(rect(8.0, y, width - 16.0, ROW_HEIGHT));
         new_tab.setTag(targets.len() as isize);
@@ -130,6 +138,19 @@ impl AppDelegate {
         frame.size.height = (y + 8.0).max(visible);
         list.setFrame(frame);
         *self.ivars().row_targets.borrow_mut() = targets;
+        {
+            let mut layout = self.ivars().drag.layout.borrow_mut();
+            layout.sections = Some(Sections {
+                pinned: space.pinned_container_id,
+                today: space.today_container_id,
+                pinned_top,
+                pinned_bottom,
+                today_top,
+                half_spacing: 0.0,
+            });
+            layout.favorites = Some(space.favorites_container_id);
+            layout.tiles = tiles;
+        }
         self.reload_dock(&p);
     }
 
@@ -159,7 +180,7 @@ impl AppDelegate {
             RowKind::Folder { expanded: false } => "chevron.right",
         };
         let font = if is_selected { NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold }) } else { NSFont::systemFontOfSize(13.0) };
-        let button = row_button(mtm, &format!(" {title}"), Some(icon), p.text_primary, &font, self.as_any(), sel!(rowClicked:));
+        let button = drag_button(mtm, &format!(" {title}"), Some(icon), p.text_primary, &font, self.as_any(), sel!(rowClicked:));
         if row.kind == RowKind::Tab {
             if let Some((image, ink)) = self.row_favicon(row.id, p.is_dark, 16.0) {
                 crate::ui::set_favicon(&button, &image, ink.as_deref());
@@ -170,6 +191,14 @@ impl AppDelegate {
         unsafe { button.setMenu(Some(&self.row_menu(targets.len(), row.id))) };
         list.addSubview(&button);
         targets.push(RowTarget::Item(row.id));
+        let place = self.with_doc(|d| {
+            let parent = d.item(row.id).and_then(|i| i.parent_id)?;
+            let index = d.item(parent)?.children.iter().position(|c| *c == row.id)?;
+            Some((parent, index))
+        });
+        if let Some((parent, index)) = place {
+            self.ivars().drag.layout.borrow_mut().rows.push(HitRow { item: row.id, parent, index, depth: row.depth, top: y, height: ROW_HEIGHT });
+        }
         y + ROW_HEIGHT
     }
 

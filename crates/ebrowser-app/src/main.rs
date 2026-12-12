@@ -3,6 +3,7 @@
 
 mod command_bar;
 mod favicons;
+mod drag;
 mod library;
 mod sidebar;
 mod ui;
@@ -38,8 +39,6 @@ use command_bar::{BarMode, BarState};
 use sidebar::{DOCK_HEIGHT, RowTarget};
 use ui::{FlippedView, GradientView, ScrimView, add_item, rect, submenu};
 
-/// The narrowest and widest sidebar a saved width may give.
-const SIDEBAR_WIDTHS: (f64, f64) = (200.0, 480.0);
 /// Room for the traffic lights above the sidebar's contents.
 const TITLEBAR_INSET: f64 = 38.0;
 /// The gap around the page, where the space's colour shows.
@@ -98,6 +97,8 @@ struct Ivars {
     toast: RefCell<Option<(Retained<NSButton>, Option<library::ToastAction>)>>,
     toast_generation: Cell<u64>,
     auto_archive_notice: RefCell<AutoArchiveNotice>,
+    /// Rows dragged in the sidebar and its edge dragged to resize it.
+    drag: drag::DragIvars,
 }
 
 define_class!(
@@ -686,7 +687,7 @@ impl AppDelegate {
             prefs.windows.insert(0, window.clone());
         }
         let frame = window.frame.as_deref().and_then(FrameRect::parse);
-        let sidebar_width = prefs.sidebar_width.clamp(SIDEBAR_WIDTHS.0, SIDEBAR_WIDTHS.1);
+        let sidebar_width = ebrowser_core::drag::width::clamped(prefs.sidebar_width);
         *self.ivars().sidebar_path.borrow_mut() = path;
         *self.ivars().doc.borrow_mut() = Some(doc);
         *self.ivars().archive.borrow_mut() = archive;
@@ -723,7 +724,7 @@ impl AppDelegate {
 
     /// The tab sidebar's own width, which the Library widens while it shows.
     fn tab_sidebar_width(&self) -> f64 {
-        self.ivars().prefs.borrow().sidebar_width.clamp(SIDEBAR_WIDTHS.0, SIDEBAR_WIDTHS.1)
+        ebrowser_core::drag::width::clamped(self.ivars().prefs.borrow().sidebar_width)
     }
 
     /// The sidebar `width` wide, and the page beside it.
@@ -738,6 +739,33 @@ impl AppDelegate {
         f.size.width = width;
         sidebar.setFrame(f);
         page_area.setFrame(rect(width, PAGE_INSET, (w - width - PAGE_INSET).max(0.0), (h - 2.0 * PAGE_INSET).max(0.0)));
+        // The sidebar's own parts span it.
+        let inner = width - 16.0;
+        let resize = |view: &NSView, x: f64, w: f64| {
+            let mut f = view.frame();
+            f.origin.x = x;
+            f.size.width = w.max(0.0);
+            view.setFrame(f);
+        };
+        if let Some(b) = self.ivars().address_box.borrow().as_ref() {
+            resize(b, 8.0, inner);
+        }
+        if let Some(a) = self.ivars().address.borrow().as_ref() {
+            resize(a, 18.0, width - 36.0);
+        }
+        if let Some(s) = self.ivars().sidebar_scroll.borrow().as_ref() {
+            resize(s, 8.0, inner);
+        }
+        if let Some(l) = self.ivars().sidebar_list.borrow().as_ref() {
+            resize(l, 0.0, inner);
+        }
+        if let Some(d) = self.ivars().dock.borrow().as_ref() {
+            resize(d, 8.0, inner);
+        }
+        self.place_resize_handle(width);
+        if let Some(handle) = self.ivars().drag.handle.borrow().as_ref() {
+            handle.setHidden(self.library_page().is_some());
+        }
     }
 
     fn save_ranking(&self) {
@@ -1255,6 +1283,8 @@ impl AppDelegate {
         *self.ivars().page_area.borrow_mut() = Some(page_area);
         *self.ivars().address_box.borrow_mut() = Some(address_box);
         *self.ivars().address.borrow_mut() = Some(address);
+        // Over the page's edge, so the sidebar's edge can be dragged.
+        self.add_resize_handle(sw);
     }
 
     fn show_address(&self, text: &str) {

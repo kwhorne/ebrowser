@@ -1,0 +1,595 @@
+//! Dragging in the sidebar: rows and tiles are picked up and dropped where Cra's rules say
+//! (`ebrowser_core::drag`), with the insertion line, a folder lit up to take the row, the row
+//! floating under the pointer, the list scrolling at its ends and the next space paged to at the
+//! sidebar's edge; a row dropped on a space in the dock goes to the top of its Today. And the
+//! sidebar's edge, dragged to resize it as Arc does.
+//!
+//! The drag is tracked in place (mouse down to mouse up), inside the window only: nothing is put
+//! on the pasteboard, so rows are not dragged out to other apps as Cra's are.
+
+use std::cell::RefCell;
+use std::time::Instant;
+
+use ebrowser_core::Id;
+use ebrowser_core::drag::{DropTarget, Frame, HitRow, ResizeOutcome, Sections, SidebarEdgeDrag, SidebarResize, width};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSButton, NSControl, NSCursor, NSEvent, NSEventMask, NSEventTrackingRunLoopMode, NSEventType, NSFont,
+    NSFontWeightSemibold, NSView, NSWindow,
+};
+use objc2_foundation::{NSDate, NSPoint, NSRect, NSString};
+
+use crate::AppDelegate;
+use crate::sidebar::{INDENT, ROW_HEIGHT};
+use crate::ui::{self, fill_box, rect};
+
+/// How far the pointer moves before a press becomes a drag.
+const DRAG_START: f64 = 4.0;
+/// The floating row's middle sits this far above the pointer (Cra's `SidebarDragGap.lift`).
+const LIFT: f64 = 9.0;
+/// The list scrolls while the pointer is this close to its top or bottom, up to this fast at the
+/// very edge (Cra's `DragAutoscroller`).
+const SCROLL_BAND: f64 = 48.0;
+const SCROLL_SPEED: f64 = 900.0;
+/// The resize handle's width, centred on the sidebar's edge.
+const HANDLE: f64 = 6.0;
+
+/// The sidebar as laid out for drops, rebuilt with it.
+#[derive(Default)]
+pub struct DragLayout {
+    pub rows: Vec<HitRow>,
+    pub sections: Option<Sections>,
+    /// The favorites container and each tile's item and frame, in the list's coordinates.
+    pub favorites: Option<Id>,
+    pub tiles: Vec<(Id, NSRect)>,
+}
+
+/// A row being dragged.
+struct Dragging {
+    item: Id,
+    title: String,
+    /// The row's tab was the one shown.
+    was_selected: bool,
+    edge: SidebarEdgeDrag,
+    started: Instant,
+    last_tick: Instant,
+    target: Option<DropTarget>,
+    /// A space in the dock it would go to.
+    to_space: Option<Id>,
+    /// The line, folder fill and floating row drawn for it.
+    marks: Vec<Retained<NSView>>,
+}
+
+/// A drag of the sidebar's edge.
+struct Resizing {
+    resize: SidebarResize,
+    start_x: f64,
+    last_x: f64,
+    last_time: Instant,
+    width: f64,
+}
+
+#[derive(Default)]
+pub struct DragIvars {
+    pub layout: RefCell<DragLayout>,
+    dragging: RefCell<Option<Dragging>>,
+    resizing: RefCell<Option<Resizing>>,
+    pub handle: RefCell<Option<Retained<ResizeHandle>>>,
+}
+
+fn app_delegate(mtm: MainThreadMarker) -> Option<Retained<AppDelegate>> {
+    let delegate = NSApplication::sharedApplication(mtm).delegate()?;
+    let any: &AnyObject = ProtocolObject::as_ref(&*delegate);
+    let app: &AppDelegate = any.downcast_ref::<AppDelegate>()?;
+    Some(app.retain())
+}
+
+/// The next mouse event of a press, or None after a 60th of a second without one.
+fn next_event(window: &NSWindow, mask: NSEventMask) -> Option<Retained<NSEvent>> {
+    let until = NSDate::dateWithTimeIntervalSinceNow(1.0 / 60.0);
+    unsafe { window.nextEventMatchingMask_untilDate_inMode_dequeue(mask, Some(&until), NSEventTrackingRunLoopMode, true) }
+}
+
+define_class!(
+    /// A sidebar row or tile: a click opens it, a press moved a few points picks it up.
+    #[unsafe(super(NSButton, NSControl, NSView, objc2_app_kit::NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EBDragButton"]
+    pub struct DragButton;
+
+    impl DragButton {
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let mtm = self.mtm();
+            let (Some(window), Some(app)) = (self.window(), app_delegate(mtm)) else {
+                unsafe { msg_send![super(self), mouseDown: event] }
+                return;
+            };
+            let start = event.locationInWindow();
+            let mask = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp | NSEventMask::KeyDown;
+            let mut dragging = false;
+            self.highlight(true);
+            loop {
+                let event = next_event(&window, mask);
+                let point = window.mouseLocationOutsideOfEventStream();
+                match event.as_ref().map(|e| e.r#type()) {
+                    Some(NSEventType::LeftMouseUp) => {
+                        self.highlight(false);
+                        if dragging {
+                            app.sidebar_drag_ended(point, false);
+                        } else if self.contains_window_point(point) {
+                            // A press that never moved: the button's click.
+                            if let (Some(action), target) = (self.action(), self.target()) {
+                                unsafe { self.sendAction_to(Some(action), target.as_deref()) };
+                            }
+                        }
+                        return;
+                    }
+                    Some(NSEventType::KeyDown) if event.as_ref().is_some_and(|e| e.keyCode() == 53) => {
+                        // Esc: the row goes back where it was.
+                        self.highlight(false);
+                        if dragging {
+                            app.sidebar_drag_ended(point, true);
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+                if !dragging && (point.x - start.x).hypot(point.y - start.y) > DRAG_START {
+                    self.highlight(false);
+                    dragging = app.sidebar_drag_began(self.tag());
+                }
+                if dragging {
+                    app.sidebar_drag_moved(point);
+                }
+            }
+        }
+    }
+);
+
+impl DragButton {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, 10.0, 10.0)] }
+    }
+
+    fn contains_window_point(&self, point: NSPoint) -> bool {
+        let p = self.convertPoint_fromView(point, None);
+        let b = self.bounds();
+        p.x >= 0.0 && p.y >= 0.0 && p.x <= b.size.width && p.y <= b.size.height
+    }
+}
+
+define_class!(
+    /// The sidebar's edge: dragged, it resizes the sidebar; a double click gives Arc's width.
+    #[unsafe(super(NSView, objc2_app_kit::NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EBResizeHandle"]
+    pub struct ResizeHandle;
+
+    impl ResizeHandle {
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            // The newer column cursor needs macOS 15; this one shows the same on every macOS.
+            #[allow(deprecated)]
+            let cursor = NSCursor::resizeLeftRightCursor();
+            self.addCursorRect_cursor(self.bounds(), &cursor);
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let mtm = self.mtm();
+            let (Some(window), Some(app)) = (self.window(), app_delegate(mtm)) else { return };
+            if event.clickCount() == 2 {
+                app.sidebar_resize_to(SidebarResize::DOUBLE_CLICK_WIDTH, true);
+                return;
+            }
+            if !app.sidebar_resize_began(event.locationInWindow().x) {
+                return;
+            }
+            let mask = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
+            loop {
+                let event = next_event(&window, mask);
+                let point = window.mouseLocationOutsideOfEventStream();
+                if event.as_ref().is_some_and(|e| e.r#type() == NSEventType::LeftMouseUp) {
+                    app.sidebar_resize_ended();
+                    return;
+                }
+                if event.is_some() {
+                    app.sidebar_resize_moved(point.x);
+                }
+            }
+        }
+    }
+);
+
+impl ResizeHandle {
+    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+}
+
+/// A sidebar row or tile button that can be dragged, styled as `ui::row_button`.
+pub fn drag_button(
+    mtm: MainThreadMarker,
+    title: &str,
+    icon: Option<&str>,
+    color: ebrowser_core::palette::Rgba,
+    font: &NSFont,
+    target: &AnyObject,
+    action: objc2::runtime::Sel,
+) -> Retained<NSButton> {
+    let button = DragButton::new(mtm);
+    let button: Retained<NSButton> = button.into_super();
+    button.setTitle(&NSString::from_str(title));
+    unsafe {
+        button.setTarget(Some(target));
+        button.setAction(Some(action));
+    }
+    ui::style_row_button(&button, title, icon, color, font);
+    button
+}
+
+impl AppDelegate {
+    /// The frame where the handle for a sidebar `width` wide goes, in the window's content.
+    fn handle_frame(&self, width: f64) -> Option<NSRect> {
+        let window = self.ivars().window.borrow().clone()?;
+        let h = window.contentView()?.bounds().size.height;
+        Some(rect(width - HANDLE / 2.0, 0.0, HANDLE, (h - crate::TITLEBAR_INSET).max(0.0)))
+    }
+
+    /// Puts the resize handle on the sidebar's edge.
+    pub(crate) fn add_resize_handle(&self, width: f64) {
+        let Some(window) = self.ivars().window.borrow().clone() else { return };
+        let (Some(content), Some(frame)) = (window.contentView(), self.handle_frame(width)) else { return };
+        let handle = ResizeHandle::new(self.mtm(), frame);
+        handle.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable);
+        content.addSubview(&handle);
+        *self.ivars().drag.handle.borrow_mut() = Some(handle);
+    }
+
+    pub(crate) fn place_resize_handle(&self, width: f64) {
+        let frame = self.handle_frame(width);
+        if let (Some(handle), Some(frame)) = (self.ivars().drag.handle.borrow().as_ref(), frame) {
+            handle.setFrame(frame);
+            if let Some(w) = handle.window() {
+                w.invalidateCursorRectsForView(handle);
+            }
+        }
+    }
+
+    // MARK: Resizing
+
+    fn sidebar_resize_began(&self, x: f64) -> bool {
+        // The Library keeps its own width.
+        if self.library_page().is_some() {
+            return false;
+        }
+        let width = self.tab_sidebar_width();
+        *self.ivars().drag.resizing.borrow_mut() =
+            Some(Resizing { resize: SidebarResize::new(width), start_x: x, last_x: x, last_time: Instant::now(), width });
+        true
+    }
+
+    fn sidebar_resize_moved(&self, x: f64) {
+        let width = {
+            let mut resizing = self.ivars().drag.resizing.borrow_mut();
+            let Some(r) = resizing.as_mut() else { return };
+            let now = Instant::now();
+            let dt = now.duration_since(r.last_time).as_secs_f64().max(1.0 / 240.0);
+            let speed = (x - r.last_x) / dt;
+            r.last_x = x;
+            r.last_time = now;
+            // ebrowser cannot hide its sidebar yet: under Arc's hiding width it stays at the narrowest.
+            r.width = match r.resize.update(x - r.start_x, speed) {
+                ResizeOutcome::Width(w) => w,
+                ResizeOutcome::Hidden => width::MINIMUM,
+            };
+            r.width
+        };
+        self.sidebar_resize_to(width, false);
+    }
+
+    fn sidebar_resize_ended(&self) {
+        let Some(r) = self.ivars().drag.resizing.borrow_mut().take() else { return };
+        self.sidebar_resize_to(r.width, true);
+    }
+
+    /// The sidebar `width` wide now; `keep` saves it to windows.json.
+    fn sidebar_resize_to(&self, width: f64, keep: bool) {
+        if self.library_page().is_some() {
+            return;
+        }
+        let width = width::clamped(width);
+        self.set_sidebar_width(width);
+        self.place_resize_handle(width);
+        self.reload_sidebar();
+        if keep {
+            self.ivars().prefs.borrow_mut().sidebar_width = width;
+            self.save_windows();
+        }
+    }
+
+    // MARK: Dragging rows
+
+    /// A press on the row or tile with `tag` moved: picks it up. False for what cannot move.
+    fn sidebar_drag_began(&self, tag: isize) -> bool {
+        let Some(crate::sidebar::RowTarget::Item(item)) = self.row_target(tag) else { return false };
+        let selected = self.ivars().selected.get();
+        let (title, was_selected) =
+            self.with_doc(|d| (d.item(item).map(|i| i.display_title()).unwrap_or_default(), selected.is_some() && d.tab_for_row(item) == selected));
+        let now = Instant::now();
+        *self.ivars().drag.dragging.borrow_mut() = Some(Dragging {
+            item,
+            title,
+            was_selected,
+            edge: SidebarEdgeDrag::default(),
+            started: now,
+            last_tick: now,
+            target: None,
+            to_space: None,
+            marks: Vec::new(),
+        });
+        self.dim_dragged_row();
+        true
+    }
+
+    /// The dragged row's own button, faded while it is away.
+    fn dim_dragged_row(&self) {
+        let Some(item) = self.ivars().drag.dragging.borrow().as_ref().map(|d| d.item) else { return };
+        let Some(list) = self.ivars().sidebar_list.borrow().clone() else { return };
+        let tag = self.ivars().row_targets.borrow().iter().position(|t| *t == crate::sidebar::RowTarget::Item(item));
+        for view in list.subviews().iter() {
+            if let Some(button) = view.downcast_ref::<NSButton>() {
+                if Some(button.tag() as usize) == tag && button.action() == Some(sel!(rowClicked:)) {
+                    button.setAlphaValue(0.35);
+                }
+            }
+        }
+    }
+
+    /// The pointer at `point` (window coordinates) while a row is dragged.
+    fn sidebar_drag_moved(&self, point: NSPoint) {
+        if self.ivars().drag.dragging.borrow().is_none() {
+            return;
+        }
+        self.autoscroll(point);
+        self.page_at_edge(point);
+        self.update_drop(point);
+    }
+
+    /// Scrolls the list while the pointer is near its top or bottom.
+    fn autoscroll(&self, point: NSPoint) {
+        let Some(scroll) = self.ivars().sidebar_scroll.borrow().clone() else { return };
+        let dt = {
+            let mut dragging = self.ivars().drag.dragging.borrow_mut();
+            let Some(d) = dragging.as_mut() else { return };
+            let now = Instant::now();
+            let dt = now.duration_since(d.last_tick).as_secs_f64().min(0.05);
+            d.last_tick = now;
+            dt
+        };
+        let p = scroll.convertPoint_fromView(point, None);
+        let size = scroll.frame().size;
+        if p.x < 0.0 || p.x > size.width || p.y < 0.0 || p.y > size.height {
+            return;
+        }
+        // The scroll view itself is not flipped: y counts from its bottom.
+        let (from_bottom, from_top) = (p.y, size.height - p.y);
+        let speed = if from_top < SCROLL_BAND {
+            -SCROLL_SPEED * (1.0 - from_top / SCROLL_BAND)
+        } else if from_bottom < SCROLL_BAND {
+            SCROLL_SPEED * (1.0 - from_bottom / SCROLL_BAND)
+        } else {
+            return;
+        };
+        let clip = scroll.contentView();
+        let mut bounds = clip.bounds();
+        bounds.origin.y += speed * dt;
+        let r = clip.constrainBoundsRect(bounds);
+        if r.origin.y != clip.bounds().origin.y {
+            clip.scrollToPoint(r.origin);
+            scroll.reflectScrolledClipView(&clip);
+        }
+    }
+
+    /// Held at the sidebar's edge, the drag pages to the space on that side.
+    fn page_at_edge(&self, point: NSPoint) {
+        let Some(sidebar) = self.ivars().sidebar.borrow().clone() else { return };
+        let f = sidebar.convertRect_toView(sidebar.bounds(), None);
+        let frame = Frame { x: f.origin.x, y: f.origin.y, width: f.size.width, height: f.size.height };
+        let direction = SidebarEdgeDrag::direction((point.x, point.y), frame);
+        let fire = {
+            let mut dragging = self.ivars().drag.dragging.borrow_mut();
+            let Some(d) = dragging.as_mut() else { return };
+            let time = d.started.elapsed().as_secs_f64();
+            d.edge.update(direction, time)
+        };
+        let Some(direction) = fire else { return };
+        let Some(current) = self.ivars().space.get() else { return };
+        let spaces: Vec<Id> = self.with_doc(|d| d.ordered_spaces().iter().map(|s| s.id).collect());
+        let Some(index) = spaces.iter().position(|s| *s == current) else { return };
+        if let Some(to) = SidebarEdgeDrag::target(index, spaces.len(), direction) {
+            self.clear_drag_marks();
+            self.focus_space(spaces[to]);
+            self.dim_dragged_row();
+        }
+    }
+
+    fn clear_drag_marks(&self) {
+        if let Some(d) = self.ivars().drag.dragging.borrow_mut().as_mut() {
+            for v in d.marks.drain(..) {
+                v.removeFromSuperview();
+            }
+        }
+    }
+
+    /// Finds where a drop at `point` goes and draws it.
+    fn update_drop(&self, point: NSPoint) {
+        self.clear_drag_marks();
+        let (Some(list), Some(sidebar), Some(dock)) =
+            (self.ivars().sidebar_list.borrow().clone(), self.ivars().sidebar.borrow().clone(), self.ivars().dock.borrow().clone())
+        else {
+            return;
+        };
+        let Some((item, title)) = self.ivars().drag.dragging.borrow().as_ref().map(|d| (d.item, d.title.clone())) else { return };
+        let p = self.palette();
+        let mtm = self.mtm();
+        let mut marks: Vec<Retained<NSView>> = Vec::new();
+        let ink = |alpha: f64| ebrowser_core::palette::Rgba { a: alpha, ..p.text_primary };
+
+        // Over a space in the dock: to the top of its Today.
+        let in_dock = dock.convertPoint_fromView(point, None);
+        let to_space = self.dock_space_at(&dock, in_dock);
+        let mut target = None;
+        if let Some((space, frame)) = to_space {
+            if self.with_doc(|d| d.space_of_item(item)) != Some(space) {
+                let ring = fill_box(mtm, frame, None, 8.0);
+                ring.setBorderWidth(2.0);
+                ring.setBorderColor(&ui::ns_color(ink(0.92)));
+                dock.addSubview(&ring);
+                marks.push(ring.into_super());
+            }
+        } else {
+            let at = list.convertPoint_fromView(point, None);
+            let width = list.frame().size.width;
+            let layout = self.ivars().drag.layout.borrow();
+            let in_sidebar = {
+                let s = sidebar.convertPoint_fromView(point, None);
+                s.x >= -SidebarEdgeDrag::OUTER && s.x <= sidebar.frame().size.width + SidebarEdgeDrag::OUTER
+            };
+            let tile = layout.tiles.iter().position(|(_, f)| {
+                at.x >= f.origin.x && at.x <= f.origin.x + f.size.width && at.y >= f.origin.y && at.y <= f.origin.y + f.size.height
+            });
+            if !in_sidebar {
+                // Out on the page: nowhere (Cra opens a split there).
+            } else if let (Some(i), Some(favorites)) = (tile, layout.favorites) {
+                let f = layout.tiles[i].1;
+                let leading = at.x < f.origin.x + f.size.width / 2.0;
+                target = self.with_doc(|d| d.tile_drop(item, favorites, i, leading));
+                if target.is_some() {
+                    let x = if leading { f.origin.x - 5.0 } else { f.origin.x + f.size.width + 3.0 };
+                    let line = fill_box(mtm, rect(x, f.origin.y + 4.0, 2.0, f.size.height - 8.0), Some(ink(0.92)), 1.0);
+                    list.addSubview(&line);
+                    marks.push(line.into_super());
+                }
+            } else if let Some(sections) = layout.sections {
+                let place = self.with_doc(|d| d.resolve_drop(item, at.y, &layout.rows, &sections));
+                target = place.target;
+                if let Some(DropTarget::Into(folder)) = target {
+                    if let Some(r) = layout.rows.iter().find(|r| r.item == folder) {
+                        let x = r.depth as f64 * INDENT;
+                        let fill = fill_box(mtm, rect(x, r.top, width - x, r.height), Some(p.hover_fill), 8.0);
+                        fill.setBorderWidth(1.5);
+                        fill.setBorderColor(&ui::ns_color(ink(0.35)));
+                        list.addSubview(&fill);
+                        marks.push(fill.into_super());
+                    }
+                }
+                if let Some((y, depth)) = place.line {
+                    let x = 4.0 + depth as f64 * INDENT;
+                    let ring = fill_box(mtm, rect(x, y - 4.0, 8.0, 8.0), None, 4.0);
+                    ring.setBorderWidth(2.0);
+                    ring.setBorderColor(&ui::ns_color(ink(0.92)));
+                    let line = fill_box(mtm, rect(x + 7.0, y - 1.0, (width - 3.0 - x - 7.0).max(0.0), 2.0), Some(ink(0.92)), 1.0);
+                    list.addSubview(&line);
+                    list.addSubview(&ring);
+                    marks.push(line.into_super());
+                    marks.push(ring.into_super());
+                }
+            }
+        }
+
+        // The row, floating over the list just above the pointer (Cra's `floatingFrame`): the
+        // sidebar's ground under the selected fill, so it reads over any row.
+        let s = sidebar.convertPoint_fromView(point, None);
+        let float_w = (sidebar.frame().size.width - 16.0).max(60.0);
+        let h = ROW_HEIGHT - 2.0;
+        let card = fill_box(mtm, rect(8.0, s.y - LIFT - h / 2.0, float_w, h), Some(p.ground), 8.0);
+        card.setAlphaValue(0.83);
+        card.setWantsLayer(true);
+        if let Some(layer) = card.layer() {
+            layer.setShadowOpacity(if p.is_dark { 0.35 } else { 0.15 });
+            layer.setShadowRadius(6.0);
+        }
+        let fill = fill_box(mtm, rect(0.0, 0.0, float_w, h), Some(p.selected_fill), 8.0);
+        card.addSubview(&fill);
+        let font = NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold });
+        let label = ui::label(mtm, &title, &font, &ui::ns_color(p.text_primary));
+        label.setFrame(rect(12.0, (h - 17.0) / 2.0, float_w - 24.0, 17.0));
+        card.addSubview(&label);
+        sidebar.addSubview(&card);
+        marks.push(card.into_super());
+
+        if let Some(d) = self.ivars().drag.dragging.borrow_mut().as_mut() {
+            d.marks = marks;
+            d.target = target;
+            d.to_space = to_space.map(|(s, _)| s);
+        }
+    }
+
+    /// The space whose dock button is at `point` (dock coordinates), with its frame.
+    fn dock_space_at(&self, dock: &NSView, point: NSPoint) -> Option<(Id, NSRect)> {
+        for view in dock.subviews().iter() {
+            let Some(button) = view.downcast_ref::<NSButton>() else { continue };
+            if button.action() != Some(sel!(spaceClicked:)) {
+                continue;
+            }
+            let f = button.frame();
+            if point.x >= f.origin.x && point.x <= f.origin.x + f.size.width && point.y >= f.origin.y && point.y <= f.origin.y + f.size.height {
+                let space = self.ivars().dock_spaces.borrow().get(button.tag() as usize).copied()?;
+                return Some((space, f));
+            }
+        }
+        None
+    }
+
+    /// The drag ends at `point`: the row goes where it was shown, unless `cancelled`.
+    fn sidebar_drag_ended(&self, point: NSPoint, cancelled: bool) {
+        if !cancelled {
+            self.update_drop(point);
+        }
+        self.clear_drag_marks();
+        let Some(d) = self.ivars().drag.dragging.borrow_mut().take() else { return };
+        let mut moved = false;
+        if !cancelled {
+            let folder_cards = self.ivars().settings.borrow().folder_cards;
+            let target = match d.to_space {
+                Some(space) => self.with_doc(|doc| {
+                    let today = doc.space(space).map(|s| s.today_container_id)?;
+                    (doc.space_of_item(d.item) != Some(space)).then_some(DropTarget::Insert { parent: today, index: 0 })
+                }),
+                None => d.target,
+            };
+            if let Some(target) = target {
+                moved = self.with_doc(|doc| doc.apply_drop(d.item, target, folder_cards));
+            }
+        }
+        if moved {
+            self.save();
+            let space = self.with_doc(|doc| doc.space_of_item(d.item));
+            if let (Some(space), Some(window)) = (space, self.ivars().window_id.get()) {
+                // The space it left no longer shows it.
+                if let Some(w) = self.ivars().prefs.borrow_mut().window_mut(window) {
+                    w.selected_tab_per_space.retain(|s, t| *s == space || *t != d.item);
+                }
+            }
+            // The tab shown goes on showing where it went: in another space, or after paging
+            // through spaces on the way.
+            let tab = self.with_doc(|doc| doc.tab_for_row(d.item));
+            let elsewhere = space != self.ivars().space.get();
+            if d.was_selected && tab.is_some() && (elsewhere || tab != self.ivars().selected.get()) {
+                if let Some(tab) = tab {
+                    self.select(tab);
+                }
+                self.save_windows();
+                return;
+            }
+            self.save_windows();
+        }
+        self.reload_sidebar();
+    }
+}

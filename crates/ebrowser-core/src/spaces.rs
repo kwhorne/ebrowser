@@ -116,7 +116,7 @@ impl SidebarDocument {
         self.root_container(id)
     }
 
-    fn is_under(&self, id: Id, ancestor: Id) -> bool {
+    pub fn is_under(&self, id: Id, ancestor: Id) -> bool {
         let mut current = self.item(id).and_then(|i| i.parent_id);
         for _ in 0..self.items.len() {
             match current {

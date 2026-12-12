@@ -58,8 +58,17 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       NSURLSession, no local addresses from public pages), Cra's keys and `Favicons/` PNG cache,
       one-gray glyphs (GitHub) drawn in the sidebar's ink; in rows, tiles and the command bar
 - [ ] Custom tab icons, folder icons, favicon colours for tiles and selection tint
-- [ ] Theme editor, space emoji/icon picker, drag and drop, sidebar resizing, hover fills,
-      grain texture, Peek of closed folders
+- [x] Drag and drop in the sidebar with Cra's rules: rows and tiles reorder (quarters and halves
+      of a row), a folder's middle takes a row, the gap between Pinned and Today splits them,
+      Favorites take tabs by the tile's half, a space in the dock takes a row to the top of its
+      Today; insertion line, folder fill, floating row, autoscroll, paging spaces at the sidebar's
+      edge, Esc to cancel
+- [x] Sidebar resizing as Arc: 164–500 pt, a slow drag snaps to 228, double click gives 228;
+      saved to windows.json
+- [ ] Drag: rows out to other apps or in from them (links), Option-drag to copy, splits by
+      dropping a tab on a tab, picked (multi-selected) rows, the gap opening under the line;
+      hiding the sidebar when its edge is dragged under 82 pt (it stops at 164)
+- [ ] Theme editor, space emoji/icon picker, hover fills, grain texture, Peek of closed folders
 - [x] Command bar (⌘T new tab, ⌘L current tab, "New Tab" row): Cra's scoring, ranking, dedupe,
       inline and typed-site completion, learned picks; open tabs, archive, history, popular sites,
       commands, "Focus on <space>", "Move Tab to <space>"; history.json and commandbar.json kept

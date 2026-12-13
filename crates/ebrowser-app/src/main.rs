@@ -12,6 +12,7 @@ mod icon_fetch;
 mod drag;
 mod library;
 mod little;
+mod little_menu;
 mod owner;
 mod passwords;
 mod peek;
@@ -126,6 +127,8 @@ struct Ivars {
     float: floating::FloatIvars,
     peek: peek::PeekIvars,
     little: little::LittleIvars,
+    /// A Little Window's "Open in" menu while it is open.
+    little_menu: little_menu::MenuIvars,
     logins: passwords::LoginIvars,
     settings_ui: settings::SettingsIvars,
     /// Links from other apps, and the default browser.
@@ -241,6 +244,15 @@ define_class!(
             self.window_full_screen(window, FullScreenEvent::DidFailToExit);
         }
 
+        /// A window lost the keys: a Little Window's "Open in" menu closes, as a click elsewhere
+        /// closes Arc's.
+        #[unsafe(method(windowDidResignKey:))]
+        fn window_did_resign_key(&self, notification: &NSNotification) {
+            if let Some(window) = notification.object().and_then(|o| o.downcast::<objc2_app_kit::NSWindow>().ok()) {
+                self.little_menu_resigned(&window);
+            }
+        }
+
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close_action(&self, window: &NSWindow) -> bool {
             self.window_should_close(window)
@@ -285,7 +297,9 @@ define_class!(
         #[unsafe(method(controlTextDidChange:))]
         fn control_text_did_change(&self, notification: &NSNotification) {
             let field = notification.object().and_then(|o| o.downcast::<NSTextField>().ok());
-            if field.is_some_and(|f| self.is_library_search(&f)) {
+            if field.as_ref().is_some_and(|f| self.is_little_menu_field(f)) {
+                self.little_menu_typed();
+            } else if field.is_some_and(|f| self.is_library_search(&f)) {
                 self.library_search_changed();
             } else {
                 self.command_bar_typed();
@@ -295,7 +309,9 @@ define_class!(
         /// The command bar's keys: ↑ ↓ move, Return opens, Esc closes, Tab takes the completion.
         #[unsafe(method(control:textView:doCommandBySelector:))]
         fn do_command(&self, control: &NSControl, text_view: &NSTextView, command: Sel) -> bool {
-            if control.downcast_ref::<NSTextField>().is_some_and(|f| self.is_library_search(f)) {
+            if control.downcast_ref::<NSTextField>().is_some_and(|f| self.is_little_menu_field(f)) {
+                self.little_menu_key(command)
+            } else if control.downcast_ref::<NSTextField>().is_some_and(|f| self.is_library_search(f)) {
                 // Esc in the Library's search leaves the Library.
                 let esc = command == sel!(cancelOperation:);
                 if esc {
@@ -753,14 +769,18 @@ define_class!(
             }
         }
 
-        /// The "Open in" menu: the space picked by its place.
-        #[unsafe(method(promoteLittleWindowTo:))]
-        fn promote_little_to(&self, sender: &NSMenuItem) {
-            // The Little Window whose button the menu is on, which need not be the one with the
-            // keys, and the space it names; either gone since the menu was made, nothing moves.
-            let Some((space, i)) = ui::mark_of(sender).and_then(|m| self.little_menu_target(&m)) else { return };
-            if self.with_doc(|d| d.space(space).is_some()) {
-                self.promote_little(i, Some(space));
+        /// The ⌄ beside "Open in", or ⇧⌘O: the Little Window's spaces to move its page to.
+        #[unsafe(method(littleSpacesMenu:))]
+        fn little_spaces_menu(&self, sender: Option<&AnyObject>) {
+            let from_button = sender.and_then(|s| s.downcast_ref::<NSButton>()).and_then(|b| b.window());
+            let index = match from_button {
+                Some(w) => self.ivars().little.windows.borrow().iter().position(|l| *l.window == *w),
+                None => self.key_little(),
+            };
+            if self.little_menu_is_open() {
+                self.close_little_menu(true);
+            } else if let Some(i) = index {
+                self.toggle_little_menu(i);
             }
         }
 
@@ -1405,6 +1425,10 @@ impl AppDelegate {
             };
             item.setTitle(&NSString::from_str(title));
             return little.is_some() || self.peek_is_open();
+        }
+        if action == Some(sel!(littleSpacesMenu:)) {
+            let spaces = self.with_doc(|d| d.ordered_spaces().len());
+            return self.little_menu_is_open() || (self.key_little().is_some() && ebrowser_core::toolbar::move_menu::shows_chevron(spaces));
         }
         if action == Some(sel!(toggleToolbar:)) {
             item.setTitle(&NSString::from_str(if self.toolbar_shown() { "Hide Toolbar" } else { "Show Toolbar" }));
@@ -2073,6 +2097,8 @@ impl AppDelegate {
         add_item(mtm, &tabs, "Add to Favorites", Some(sel!(addFavorite:)), "", NSEventModifierFlags::empty());
         add_item(mtm, &tabs, "Copy URL", Some(sel!(copyURL:)), "c", shift_cmd);
         add_item(mtm, &tabs, "Expand Peek", Some(sel!(expandPeek:)), "o", cmd);
+        // Arc: Show Little Arc "Open In" Menu ⇧⌘O.
+        add_item(mtm, &tabs, "Show \"Open In\" Menu", Some(sel!(littleSpacesMenu:)), "o", shift_cmd);
 
         // Cra's keys: ⌘⌥→ and ⌘⌥← step through spaces, ⌃1–⌃9 go to one.
         let spaces = submenu(mtm, &bar, "Spaces");

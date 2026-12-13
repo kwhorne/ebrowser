@@ -12,7 +12,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSFont, NSMenu, NSScreen, NSTextField, NSWindow,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSFont, NSScreen, NSTextField, NSWindow,
     NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSRect, NSSize, NSString};
@@ -29,6 +29,8 @@ const PILL_GAP: f64 = 10.0;
 const RIGHT_MARGIN: f64 = 7.0;
 const EDGE_INSET: f64 = 1.0;
 const OPEN_BUTTON_WIDTH: f64 = 170.0;
+/// The ⌄ after "Open in", which opens the spaces menu (Arc's LittleBrowserMoveMenu).
+const CHEVRON_WIDTH: f64 = 22.0;
 
 pub struct Little {
     pub window: Retained<NSWindow>,
@@ -39,13 +41,15 @@ pub struct Little {
     pill: Retained<objc2_app_kit::NSBox>,
     field: Retained<NSTextField>,
     open_in: Retained<NSButton>,
-    target: LittleWindowTarget,
+    /// The ⌄ that opens the spaces menu; hidden with one space.
+    chevron: Retained<NSButton>,
+    pub(crate) target: LittleWindowTarget,
     /// Moved into a space: its page is a tab now, not archived.
     promoted: bool,
     /// The strip's ground: Little Arc's gradient, or the page's colour from end to end.
     gradient: Retained<objc2_quartz_core::CAGradientLayer>,
     /// The appearance the window opened in, which Arc keeps for its strip while the window is open.
-    opened_dark: bool,
+    pub(crate) opened_dark: bool,
     /// Whether its floating strip is out (Settings ▸ Toolbar, `autoHideLittleWindowToolbar`).
     pub(crate) tracker: ebrowser_core::toolbar::auto_hide::Tracker,
 }
@@ -118,14 +122,6 @@ impl AppDelegate {
     }
 
     /// The Little Window with the keys, if one has them.
-    /// What an "Open in" item names: its space, and the Little Window it is for, by place now.
-    pub(crate) fn little_menu_target(&self, mark: &str) -> Option<(ebrowser_core::Id, usize)> {
-        let (space, window) = mark.split_once('|')?;
-        let (space, window) = (space.parse().ok()?, window.parse::<isize>().ok()?);
-        let index = self.ivars().little.windows.borrow().iter().position(|l| l.window.windowNumber() == window)?;
-        Some((space, index))
-    }
-
     pub(crate) fn key_little(&self) -> Option<usize> {
         let mtm = self.mtm();
         let key = objc2_app_kit::NSApplication::sharedApplication(mtm).keyWindow()?;
@@ -199,13 +195,17 @@ impl AppDelegate {
         }
         bar.addSubview(&field);
         let open_in = ui::row_button(mtm, "Open in Space", Some("arrow.up.forward.app"), self.palette().text_primary, &NSFont::systemFontOfSize(12.0), self.as_any(), sel!(promoteLittleWindow:));
-        open_in.setFrame(rect(b.size.width - RIGHT_MARGIN - OPEN_BUTTON_WIDTH, 8.0, OPEN_BUTTON_WIDTH, CONTROL_HEIGHT));
+        open_in.setFrame(rect(b.size.width - RIGHT_MARGIN - OPEN_BUTTON_WIDTH, 8.0, OPEN_BUTTON_WIDTH - CHEVRON_WIDTH, CONTROL_HEIGHT));
         open_in.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
-        unsafe { open_in.setMenu(Some(&self.little_space_menu(window.windowNumber()))) };
         bar.addSubview(&open_in);
+        let chevron = ui::row_button(mtm, "", Some("chevron.down"), self.palette().text_primary, &NSFont::systemFontOfSize(12.0), self.as_any(), sel!(littleSpacesMenu:));
+        chevron.setFrame(rect(b.size.width - RIGHT_MARGIN - CHEVRON_WIDTH, 8.0, CHEVRON_WIDTH, CONTROL_HEIGHT));
+        chevron.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+        chevron.setToolTip(Some(&NSString::from_str("Open in Another Space")));
+        bar.addSubview(&chevron);
 
         let target = LittleWindowTarget::new(None, None);
-        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, bar, pill, field: field.clone(), open_in, target, promoted: false, gradient, opened_dark, tracker: Default::default() });
+        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, bar, pill, field: field.clone(), open_in, chevron, target, promoted: false, gradient, opened_dark, tracker: Default::default() });
         let index = self.ivars().little.windows.borrow().len() - 1;
         self.refresh_little_bar(index);
         window.makeKeyAndOrderFront(None);
@@ -339,8 +339,8 @@ impl AppDelegate {
                 } else {
                     auto_hide::Pointer::Away
                 };
-                // The address being edited keeps it out.
-                let editing = l.field.currentEditor().is_some();
+                // The address being edited, or the "Open in" menu open over it, keeps it out.
+                let editing = l.field.currentEditor().is_some() || self.little_menu_over(&l.window);
                 if editing && !shown {
                     l.tracker.bring_out();
                     true
@@ -375,6 +375,9 @@ impl AppDelegate {
         let name = last.map(|s| l.target.space(s)).and_then(|s| self.with_doc(|d| d.space(s).map(|s| s.title.clone())));
         let title = format!(" Open in {}", name.filter(|n| !n.is_empty()).unwrap_or_else(|| "Space".into()));
         l.open_in.setTitle(&NSString::from_str(&title));
+        // With one space there is nowhere else to send the page: no ⌄.
+        let spaces = self.with_doc(|d| d.ordered_spaces().len());
+        l.chevron.setHidden(!ebrowser_core::toolbar::move_menu::shows_chevron(spaces));
         if let Some(page) = &l.page {
             let t = unsafe { page.title() }.map(|s| s.to_string()).unwrap_or_default();
             l.window.setTitle(&NSString::from_str(if t.is_empty() { "Little Window" } else { &t }));
@@ -405,6 +408,7 @@ impl AppDelegate {
         let title = l.open_in.title().to_string();
         let font = NSFont::systemFontOfSize(12.0);
         ui::style_row_button(&l.open_in, &title, Some("arrow.up.forward.app"), tones.text, &font);
+        ui::style_row_button(&l.chevron, "", Some("chevron.down"), tones.text, &font);
         // "Open in" in the strip's ink, the space's name in the space's colour (Arc's Little Arc).
         let space = self.ivars().space.get().map(|s| l.target.space(s));
         let theme = space.and_then(|s| self.with_doc(|d| d.space(s).map(|s| s.theme.clone())));
@@ -415,47 +419,6 @@ impl AppDelegate {
         // The window's buttons and the menus drawn for the strip.
         let name = unsafe { if tones.light { objc2_app_kit::NSAppearanceNameAqua } else { objc2_app_kit::NSAppearanceNameDarkAqua } };
         objc2_app_kit::NSAppearanceCustomization::setAppearance(&*l.window, objc2_app_kit::NSAppearance::appearanceNamed(name).as_deref());
-    }
-
-    /// The "Open in" button's menu, for the Little Window numbered `window`: the spaces to move
-    /// the page to, as Arc's LittleBrowserMoveMenu lists them. The space "Open in" names comes
-    /// first, the others follow in the sidebar's order, each with a tile in its colour carrying its
-    /// emoji and its name in 13 pt semibold. Each item names its space by id and its window by
-    /// number (`little_menu_mark`): a menu made before a space moved still opens the right one,
-    /// and the shown menu, which AppKit may copy, still names its window.
-    fn little_space_menu(&self, window: isize) -> Retained<NSMenu> {
-        use ebrowser_core::toolbar::little_strip::{TILE_EMOJI_SIZE, TILE_RADIUS, TILE_SIZE, TITLE_SIZE, menu_order, tile_fill};
-        let mtm = self.mtm();
-        let menu = NSMenu::new(mtm);
-        // The window's target and appearance; a window still being made targets the focused space.
-        let focused = self.ivars().space.get();
-        let (target, opened_dark) = {
-            let windows = self.ivars().little.windows.borrow();
-            match windows.iter().find(|l| l.window.windowNumber() == window) {
-                Some(l) => (focused.map(|s| l.target.space(s)), l.opened_dark),
-                None => (focused, ui::system_dark(mtm)),
-            }
-        };
-        let spaces = self.with_doc(|d| d.ordered_spaces().iter().map(|s| (s.id, s.title.clone(), s.emoji.clone(), s.theme.clone())).collect::<Vec<_>>());
-        let ids: Vec<_> = spaces.iter().map(|s| s.0).collect();
-        // The names in 13 pt semibold, in the menu's own ink, light or dark as the menu is drawn.
-        let font = NSFont::systemFontOfSize_weight(TITLE_SIZE, unsafe { objc2_app_kit::NSFontWeightSemibold });
-        for id in menu_order(&ids, target) {
-            let Some((_, title, emoji, theme)) = spaces.iter().find(|s| s.0 == id) else { continue };
-            let item = ui::marked_item(mtm, &menu, title, sel!(promoteLittleWindowTo:), self.as_any(), &format!("{id}|{window}"));
-            if let Some(tile) = ui::emoji_tile(TILE_SIZE, TILE_RADIUS, tile_fill(theme, opened_dark), emoji, TILE_EMOJI_SIZE) {
-                item.setAttributedTitle(Some(&ui::image_title(&tile, title, &font)));
-            }
-        }
-        menu
-    }
-
-    /// The spaces changed: every Little Window's "Open in" menu lists them again.
-    pub(crate) fn refresh_little_menus(&self) {
-        let buttons: Vec<_> = self.ivars().little.windows.borrow().iter().map(|l| (l.open_in.clone(), l.window.windowNumber())).collect();
-        for (b, n) in buttons {
-            unsafe { b.setMenu(Some(&self.little_space_menu(n))) };
-        }
     }
 
     /// Return in the pill: the address or search typed.
@@ -515,6 +478,9 @@ impl AppDelegate {
     /// A Little Window closing: its page to the Archive unless it moved to a space; its size kept.
     pub(crate) fn little_window_closed(&self, window: &NSWindow) -> bool {
         let Some(index) = self.little_index(window) else { return false };
+        if self.little_menu_over(window) {
+            self.close_little_menu(false);
+        }
         let l = self.ivars().little.windows.borrow_mut().remove(index);
         // Its size is kept however it closes, moved to a space too.
         let size = window.frame().size;

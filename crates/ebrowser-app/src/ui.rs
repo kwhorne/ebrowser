@@ -94,28 +94,6 @@ pub fn emoji_tile(size: f64, radius: f64, fill: Rgba, emoji: &str, emoji_size: f
     Some(image)
 }
 
-/// A menu item's title with `image` before `text`, vertically centred on the text's line. macOS 27
-/// leaves out menu items' own images, but draws one inside the title.
-pub fn image_title(image: &objc2_app_kit::NSImage, text: &str, font: &NSFont) -> Retained<NSAttributedString> {
-    use objc2_app_kit::{NSAttributedStringAttachmentConveniences, NSFontAttributeName, NSTextAttachment};
-    let attachment = NSTextAttachment::new();
-    attachment.setImage(Some(image));
-    let size = image.size();
-    // Centred on the text: from the baseline, half the image above the font's middle.
-    let middle = (font.capHeight()) / 2.0;
-    attachment.setBounds(rect(0.0, middle - size.height / 2.0, size.width, size.height));
-    let whole = objc2_foundation::NSMutableAttributedString::new();
-    whole.appendAttributedString(&NSAttributedString::attributedStringWithAttachment(&attachment));
-    let rest = unsafe {
-        NSAttributedString::new_with_attributes(
-            &NSString::from_str(&format!("  {text}")),
-            &objc2_foundation::NSDictionary::from_slices(&[NSFontAttributeName], &[font as &AnyObject]),
-        )
-    };
-    whole.appendAttributedString(&rest);
-    Retained::into_super(whole)
-}
-
 /// A borderless button reading `title` in `color`, with an optional SF Symbol before it.
 pub fn row_button(
     mtm: MainThreadMarker,

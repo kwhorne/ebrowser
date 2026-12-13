@@ -665,3 +665,196 @@ pub mod little_strip {
         }
     }
 }
+
+/// Arc's LittleBrowserMoveMenu (Cra's LittleMoveMenu): the Little Window's "Open in" menu, opened by
+/// its ⌄ or ⇧⌘O. A "Search Spaces…" header over one row per space.
+///
+/// Arc 1.172.1 as Cra measured it (#331): 244 pt wide with a hairline border, 4 pt below the
+/// window's top edge and 4 pt in from its right edge. A 46 pt header, then 46 pt rows (a 26 pt tile
+/// 10 pt in, the name 13 pt semibold 46 pt in) in a list of at most 350 pt that scrolls past that.
+/// The space "Open in" names comes first and is highlighted, the others follow in the sidebar's
+/// order. Typing shrinks the menu to the matches; with none it shows "No results" in 64 pt. With
+/// one space there's no ⌄ at all.
+pub mod move_menu {
+    use crate::palette::Rgba;
+    use crate::peek::Rect;
+
+    pub const WIDTH: f64 = 244.0;
+    pub const BORDER: f64 = 0.5;
+    pub const CORNER_RADIUS: f64 = 12.0;
+    pub const HEADER_HEIGHT: f64 = 46.0;
+    pub const ROW_HEIGHT: f64 = 46.0;
+    pub const MAX_LIST_HEIGHT: f64 = 350.0;
+    pub const NO_RESULTS_HEIGHT: f64 = 64.0;
+    pub const TILE_X: f64 = 10.0;
+    /// Where the names and the search text start.
+    pub const TEXT_X: f64 = 46.0;
+    /// From the window's top edge to the menu's, and from the menu's right edge to the window's.
+    pub const TOP_INSET: f64 = 4.0;
+    pub const RIGHT_INSET: f64 = 4.0;
+
+    /// The list under the header: every row up to 350 pt, then it scrolls; "No results" when
+    /// nothing matches.
+    pub fn list_height(rows: usize) -> f64 {
+        if rows == 0 { NO_RESULTS_HEIGHT } else { (rows as f64 * ROW_HEIGHT).min(MAX_LIST_HEIGHT) }
+    }
+
+    /// The menu's frame for a Little Window's frame (AppKit's y-up screen coordinates).
+    pub fn frame(rows: usize, window: Rect) -> Rect {
+        let h = HEADER_HEIGHT + list_height(rows);
+        Rect::new(window.x + window.width - RIGHT_INSET - WIDTH, window.y + window.height - TOP_INSET - h, WIDTH, h)
+    }
+
+    /// The ⌄ opens the menu only when there is another space to pick.
+    pub fn shows_chevron(spaces: usize) -> bool {
+        spaces > 1
+    }
+
+    /// The list's scroll offset (from its top) that shows `row` whole, moving as little as it can
+    /// from `offset`.
+    pub fn scroll_offset(row: usize, offset: f64, rows: usize) -> f64 {
+        let visible = list_height(rows);
+        let max_offset = (rows as f64 * ROW_HEIGHT - visible).max(0.0);
+        let top = row as f64 * ROW_HEIGHT;
+        let mut o = offset;
+        if top < o {
+            o = top;
+        }
+        if top + ROW_HEIGHT > o + visible {
+            o = top + ROW_HEIGHT - visible;
+        }
+        o.clamp(0.0, max_offset)
+    }
+
+    /// The spaces whose names hold what is typed, trimmed and in any case; all of them for nothing.
+    pub fn matches<T: Copy>(spaces: &[(T, String)], typed: &str) -> Vec<T> {
+        let q = typed.trim().to_lowercase();
+        spaces.iter().filter(|(_, name)| q.is_empty() || name.to_lowercase().contains(&q)).map(|(id, _)| *id).collect()
+    }
+
+    /// The row after (`step` 1) or before (-1) `selected`, round the list.
+    pub fn step(selected: usize, step: isize, rows: usize) -> usize {
+        if rows == 0 {
+            return 0;
+        }
+        (selected as isize + step).rem_euclid(rows as isize) as usize
+    }
+
+    /// The menu's colours: Arc's navy menu under a dark strip, its light one under a light strip.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Tones {
+        pub fill: Rgba,
+        pub border: Rgba,
+        /// The highlighted row.
+        pub hover: Rgba,
+        /// The magnifier, the ∧ and "No results".
+        pub glyph: Rgba,
+        pub placeholder: Rgba,
+        /// The names and the search text.
+        pub title: Rgba,
+    }
+
+    const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
+        Rgba { r: r as f64 / 255.0, g: g as f64 / 255.0, b: b as f64 / 255.0, a: 1.0 }
+    }
+
+    /// Arc 1.174.3's menus, as Cra measured them (LittleChromeTones).
+    pub fn tones(light: bool) -> Tones {
+        if light {
+            Tones {
+                fill: rgb(0xFD, 0xFD, 0xFF),
+                border: rgb(0xE9, 0xE9, 0xEA),
+                hover: rgb(0xF6, 0xF6, 0xF8),
+                glyph: rgb(0xBF, 0xBF, 0xC0),
+                placeholder: rgb(0x91, 0x91, 0x92),
+                title: rgb(0x31, 0x33, 0x34),
+            }
+        } else {
+            let fill = rgb(5, 6, 37);
+            // White, 18 % of the way to the menu's navy.
+            let mix = |v: f64| 1.0 + (v - 1.0) * 0.18;
+            Tones {
+                fill,
+                border: rgb(29, 30, 55),
+                hover: rgb(22, 23, 52),
+                glyph: rgb(80, 81, 102),
+                placeholder: rgb(142, 143, 157),
+                title: Rgba { r: mix(fill.r), g: mix(fill.g), b: mix(fill.b), a: 1.0 },
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const WINDOW: Rect = Rect::new(100.0, 200.0, 1400.0, 900.0);
+
+        #[test]
+        fn rows_are_46_points_tall() {
+            assert_eq!(ROW_HEIGHT, 46.0);
+            assert_eq!(HEADER_HEIGHT, 46.0);
+            assert_eq!(list_height(2), 92.0);
+            assert_eq!(list_height(7), 322.0);
+        }
+
+        #[test]
+        fn long_lists_scroll() {
+            assert_eq!(list_height(8), 350.0);
+            assert_eq!(list_height(30), 350.0);
+            // Down to the tenth of ten: the last row's bottom meets the list's.
+            let o = scroll_offset(9, 0.0, 10);
+            assert_eq!(o, (10 * 46 - 350) as f64);
+            // Back up to the first: the top again.
+            assert_eq!(scroll_offset(0, o, 10), 0.0);
+            // A row already in view doesn't move the list.
+            assert_eq!(scroll_offset(3, 0.0, 10), 0.0);
+            assert_eq!(scroll_offset(4, 0.0, 5), 0.0);
+        }
+
+        #[test]
+        fn no_results() {
+            assert_eq!(list_height(0), 64.0);
+            assert_eq!(frame(0, WINDOW).height, 110.0);
+        }
+
+        #[test]
+        fn hangs_from_the_windows_top_right_corner() {
+            let f = frame(10, WINDOW);
+            assert_eq!(f.width, 244.0);
+            assert_eq!(f.x + f.width, WINDOW.x + WINDOW.width - 4.0);
+            assert_eq!(f.y + f.height, WINDOW.y + WINDOW.height - 4.0);
+            assert_eq!(f.height, 396.0);
+            assert_eq!(frame(2, WINDOW).height, 138.0);
+        }
+
+        #[test]
+        fn one_space_has_no_chevron() {
+            assert!(!shows_chevron(1));
+            assert!(shows_chevron(2));
+        }
+
+        #[test]
+        fn typing_keeps_the_spaces_whose_names_hold_it() {
+            let spaces = [(1, "Victor".to_string()), (2, "Work".to_string()), (3, "Network".to_string())];
+            assert_eq!(matches(&spaces, ""), vec![1, 2, 3]);
+            assert_eq!(matches(&spaces, "  WOR "), vec![2, 3]);
+            assert_eq!(matches(&spaces, "zz"), Vec::<i32>::new());
+        }
+
+        #[test]
+        fn the_arrows_go_round_the_list() {
+            assert_eq!(step(2, 1, 3), 0);
+            assert_eq!(step(0, -1, 3), 2);
+            assert_eq!(step(0, 1, 0), 0);
+        }
+
+        #[test]
+        fn the_dark_menu_is_arcs_navy() {
+            let t = tones(false);
+            assert_eq!(t.fill, rgb(5, 6, 37));
+            assert!(t.title.r > 0.8 && t.title.b > t.title.r);
+            assert_eq!(tones(true).fill, rgb(0xFD, 0xFD, 0xFF));
+        }
+    }
+}

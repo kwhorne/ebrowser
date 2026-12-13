@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ebrowser_core::Id;
-use ebrowser_core::tab_sleep::{self, PROTECTED_RECENT_TABS, Page, PageState, Policy};
+use ebrowser_core::tab_sleep::{self, PROTECTED_RECENT_TABS, Page, PageState, Policy, Pressure};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, Message};
@@ -28,6 +28,7 @@ pub(crate) struct SleepState {
     /// The tabs the window showed, newest first.
     shown_before: RefCell<Vec<Id>>,
     last_pass: Cell<Option<f64>>,
+    last_pressure_sweep: Cell<Option<f64>>,
 }
 
 fn now() -> f64 {
@@ -85,19 +86,32 @@ impl AppDelegate {
     }
 
     /// The minute's pass: with "Free memory from unused tabs" on, the pages out of sight past the
-    /// setting's time go to sleep, Arc's 10 tabs used last kept at 4 hours or more.
+    /// setting's time go to sleep, Arc's 10 tabs used last kept at 4 hours or more; with "Free
+    /// memory when the Mac runs short" on and macOS short of memory, the pages hidden longest go,
+    /// a few at a time.
     fn tab_sleep_pass(&self) {
         let now = now();
         self.note_hidden_pages(now);
-        let (enabled, after) = {
-            let s = self.ivars().settings.borrow();
-            (s.tab_sleep_timer_enabled, s.tab_sleep_after)
-        };
-        if !enabled || !tab_sleep::pass_due(self.ivars().sleep.last_pass.get(), now) {
+        if !tab_sleep::pass_due(self.ivars().sleep.last_pass.get(), now) {
             return;
         }
         self.ivars().sleep.last_pass.set(Some(now));
-        let policy = Policy::timer(after);
+        let (timer, after, on_pressure) = {
+            let s = self.ivars().settings.borrow();
+            (s.tab_sleep_timer_enabled, s.tab_sleep_after, s.tab_sleep_on_memory_pressure)
+        };
+        if timer {
+            self.sleep_idle_tabs(Policy::timer(after), now);
+        }
+        let pressure = memory_pressure();
+        if tab_sleep::sweeps_for_pressure(pressure, on_pressure, self.ivars().sleep.last_pressure_sweep.get(), now) {
+            self.ivars().sleep.last_pressure_sweep.set(Some(now));
+            self.sleep_idle_tabs(Policy::memory_pressure(pressure == Pressure::Critical), now);
+        }
+    }
+
+    /// Asks the pages `policy` picks to sleep, at most its limit.
+    fn sleep_idle_tabs(&self, policy: Policy, now: f64) {
         let visible = self.visible_tabs();
         let hidden = self.ivars().sleep.hidden_at.borrow().clone();
         let pages: Vec<Page<Id>> = self.ivars().pages.borrow().keys().map(|id| Page::new(*id, hidden.get(id).copied())).collect();
@@ -171,6 +185,24 @@ impl AppDelegate {
         self.save_windows();
         self.reload_sidebar();
     }
+}
+
+unsafe extern "C" {
+    fn sysctlbyname(name: *const std::ffi::c_char, oldp: *mut std::ffi::c_void, oldlenp: *mut usize, newp: *mut std::ffi::c_void, newlen: usize) -> std::ffi::c_int;
+}
+
+/// What macOS says of its memory now (kern.memorystatus_vm_pressure_level, as Cra reads it).
+/// EBROWSER_TEST_PRESSURE (warning, critical) stands in for it in tests.
+fn memory_pressure() -> Pressure {
+    match std::env::var("EBROWSER_TEST_PRESSURE").as_deref() {
+        Ok("warning") => return Pressure::Warning,
+        Ok("critical") => return Pressure::Critical,
+        _ => {}
+    }
+    let mut level: i32 = 0;
+    let mut size = std::mem::size_of::<i32>();
+    let ok = unsafe { sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(), (&raw mut level).cast(), &mut size, std::ptr::null_mut(), 0) } == 0;
+    Pressure::from_level(ok.then_some(level))
 }
 
 /// What a hidden page is doing, for the holds that keep it awake.

@@ -109,6 +109,43 @@ pub fn recently_shown<I: Copy + Eq + Hash>(pages: &[Page<I>], visible: &[I], cou
     visible.iter().copied().filter(|v| !kept.contains(v)).chain(hidden.into_iter().map(|(id, _)| id)).take(count).collect()
 }
 
+/// What macOS says of its memory (kern.memorystatus_vm_pressure_level: 1 normal, 2 warning,
+/// 4 critical).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressure {
+    Normal,
+    Warning,
+    Critical,
+    Unknown,
+}
+
+impl Pressure {
+    pub fn from_level(level: Option<i32>) -> Pressure {
+        match level {
+            Some(1) => Pressure::Normal,
+            Some(2) => Pressure::Warning,
+            Some(4) => Pressure::Critical,
+            _ => Pressure::Unknown,
+        }
+    }
+
+    pub fn is_short(self) -> bool {
+        matches!(self, Pressure::Warning | Pressure::Critical)
+    }
+}
+
+/// Whether the minute's pass sweeps for memory pressure ("Free memory when the Mac runs short").
+/// macOS reports a level for a while after pages close, so at warning a sweep skips a pass for the
+/// last one to tell (every 2 minutes); at critical it sweeps every pass. Half a pass of slack
+/// absorbs the timer's jitter.
+pub fn sweeps_for_pressure(pressure: Pressure, enabled: bool, last_sweep: Option<f64>, now: f64) -> bool {
+    if !enabled || !pressure.is_short() {
+        return false;
+    }
+    let passes = if pressure == Pressure::Critical { 1.0 } else { 2.0 };
+    last_sweep.is_none_or(|last| now - last >= (passes - 0.5) * PASS_INTERVAL)
+}
+
 /// Whether a pass runs now: the minute's timer, or the Mac waking; within half a pass of the
 /// last one it doesn't.
 pub fn pass_due(last_pass: Option<f64>, now: f64) -> bool {
@@ -248,6 +285,37 @@ mod tests {
         assert_eq!(Policy::memory_pressure(true).limit, Some(9));
         let p = pages(&[4.98, 5.02, 30.0, 10.0]);
         assert_eq!(policy.candidates(&p, &[VISIBLE], PROTECTED_RECENT_TABS, NOW), vec![3, 4, 2]);
+    }
+
+    #[test]
+    fn pressure_levels() {
+        let levels = [Some(1), Some(2), Some(4), Some(3), None].map(Pressure::from_level);
+        assert_eq!(levels, [Pressure::Normal, Pressure::Warning, Pressure::Critical, Pressure::Unknown, Pressure::Unknown]);
+        assert_eq!(levels.map(Pressure::is_short), [false, true, true, false, false]);
+    }
+
+    #[test]
+    fn pressure_sweep_timing() {
+        assert!(!sweeps_for_pressure(Pressure::Warning, false, None, NOW));
+        assert!(!sweeps_for_pressure(Pressure::Normal, true, None, NOW));
+        assert!(!sweeps_for_pressure(Pressure::Unknown, true, None, NOW));
+        assert!(sweeps_for_pressure(Pressure::Warning, true, None, NOW));
+        assert!(sweeps_for_pressure(Pressure::Critical, true, None, NOW));
+    }
+
+    /// At warning a sweep skips one pass, at critical it sweeps every pass (Cra #237).
+    #[test]
+    fn pressure_sweep_cadence() {
+        let sweeps = |p: Pressure, after: f64| sweeps_for_pressure(p, true, Some(NOW - after), NOW);
+        assert!(!sweeps(Pressure::Warning, 60.2) && sweeps(Pressure::Warning, 119.8) && sweeps(Pressure::Warning, 120.3));
+        assert!(!sweeps(Pressure::Critical, 20.0) && sweeps(Pressure::Critical, 59.8) && sweeps(Pressure::Critical, 60.2));
+    }
+
+    #[test]
+    fn critical_closes_more() {
+        let (warning, critical) = (Policy::memory_pressure(false), Policy::memory_pressure(true));
+        assert_eq!((warning.limit, critical.limit), (Some(3), Some(9)));
+        assert!(warning.hidden_for == 300.0 && critical.hidden_for == 300.0 && !critical.keeps_recent_tabs);
     }
 
     #[test]

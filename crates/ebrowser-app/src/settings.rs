@@ -25,7 +25,7 @@ use crate::ui::{FlippedView, label, rect};
 use crate::{AppDelegate, data_folder, home_directory};
 
 const WIDTH: f64 = 620.0;
-const HEIGHT: f64 = 688.0;
+const HEIGHT: f64 = 752.0;
 const LEFT: f64 = 32.0;
 
 pub const ENGINES: [SearchEngine; 5] = [SearchEngine::Google, SearchEngine::Duckduckgo, SearchEngine::Bing, SearchEngine::Kagi, SearchEngine::Startpage];
@@ -45,10 +45,11 @@ pub enum Switch {
     MoreFolderIcons = 8,
     ShowLoadedTabsInClosedFolders = 9,
     TabSleep = 10,
+    TabSleepOnPressure = 11,
 }
 
 impl Switch {
-    const ALL: [Switch; 10] = [
+    const ALL: [Switch; 11] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -59,6 +60,7 @@ impl Switch {
         Switch::MoreFolderIcons,
         Switch::ShowLoadedTabsInClosedFolders,
         Switch::TabSleep,
+        Switch::TabSleepOnPressure,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -310,13 +312,15 @@ impl AppDelegate {
         let sleep_after = TabSleepThreshold::ALL.iter().position(|t| *t == settings.tab_sleep_after).unwrap_or(4);
         general.addSubview(&popup(mtm, &SLEEP_LABELS, sleep_after, target, sel!(settingsSleepAfter:), LEFT + 170.0, 426.0));
         general.addSubview(&note(mtm, "A tab you haven't used for a while is forced out of memory and reloads when you open it, with its back and forward history. Tabs playing sound, recording or loading stay in memory; at 4 hours or more, so do the 10 tabs you used last.", 460.0, 48.0));
-        general.addSubview(&heading(mtm, "Default Browser", 528.0));
+        general.addSubview(&checkbox(mtm, "Free memory when the Mac runs short", settings.tab_sleep_on_memory_pressure, Switch::TabSleepOnPressure as isize, target, sel!(settingsToggle:), 516.0));
+        general.addSubview(&note(mtm, "While macOS is short of memory, the tabs hidden longest are forced out of it, a few at a time, the 10 you used last too, but none you left in the last 5 minutes.", 540.0, 34.0));
+        general.addSubview(&heading(mtm, "Default Browser", 592.0));
         let default_note = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
         default_note.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-        default_note.setFrame(rect(LEFT, 554.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
+        default_note.setFrame(rect(LEFT, 618.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
         general.addSubview(&default_note);
         let default_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Make Default"), Some(target), Some(sel!(settingsMakeDefault:)), mtm) };
-        default_button.setFrame(rect(LEFT - 6.0, 592.0, 220.0, 32.0));
+        default_button.setFrame(rect(LEFT - 6.0, 656.0, 220.0, 32.0));
         general.addSubview(&default_button);
         add_tab(mtm, &tabs, "General", &general);
 
@@ -463,6 +467,7 @@ impl AppDelegate {
                 Switch::MoreFolderIcons => s.more_folder_icons = on,
                 Switch::ShowLoadedTabsInClosedFolders => s.show_loaded_tabs_in_closed_folders = on,
                 Switch::TabSleep => s.tab_sleep_timer_enabled = on,
+                Switch::TabSleepOnPressure => s.tab_sleep_on_memory_pressure = on,
             }
         }
         self.save_settings();

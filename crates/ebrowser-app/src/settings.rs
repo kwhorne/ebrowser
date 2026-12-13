@@ -40,16 +40,18 @@ pub enum Switch {
     LittleOptionCommand = 4,
     AutoHideToolbar = 5,
     AutoHidePeekBar = 6,
+    AutoHideLittleStrip = 7,
 }
 
 impl Switch {
-    const ALL: [Switch; 6] = [
+    const ALL: [Switch; 7] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
         Switch::LittleOptionCommand,
         Switch::AutoHideToolbar,
         Switch::AutoHidePeekBar,
+        Switch::AutoHideLittleStrip,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -320,6 +322,8 @@ impl AppDelegate {
         bars.addSubview(&note(mtm, "The toolbar shows with View ▸ Show Toolbar (⇧⌘D). Hidden, it floats over the page's top edge; a split's panes keep their bars.", 76.0, 34.0));
         bars.addSubview(&heading(mtm, "Peek", 128.0));
         bars.addSubview(&checkbox(mtm, "Hide Peek's bar until the pointer reaches its top", settings.auto_hide_peek_toolbar, Switch::AutoHidePeekBar as isize, target, sel!(settingsToggle:), 156.0));
+        bars.addSubview(&heading(mtm, "Little Windows", 200.0));
+        bars.addSubview(&checkbox(mtm, "Hide a Little Window's bar until the pointer reaches its top", settings.auto_hide_little_window_toolbar, Switch::AutoHideLittleStrip as isize, target, sel!(settingsToggle:), 228.0));
         add_tab(mtm, &tabs, "Toolbar", &bars);
 
         // Passwords
@@ -427,14 +431,21 @@ impl AppDelegate {
                 Switch::LittleOptionCommand => s.little_window_on_option_command_click = on,
                 Switch::AutoHideToolbar => s.auto_hide_toolbar = on,
                 Switch::AutoHidePeekBar => s.auto_hide_peek_toolbar = on,
+                Switch::AutoHideLittleStrip => s.auto_hide_little_window_toolbar = on,
             }
         }
         self.save_settings();
-        if matches!(switch, Switch::AutoHideToolbar | Switch::AutoHidePeekBar) {
+        if matches!(switch, Switch::AutoHideToolbar | Switch::AutoHidePeekBar | Switch::AutoHideLittleStrip) {
             // The bars float, or take their room again, at once.
             self.refresh_toolbars();
             self.round_panes();
             self.layout_panes();
+            // Counted first: a borrow in the loop's head would last the whole loop.
+            let count = self.ivars().little.windows.borrow().len();
+            for i in 0..count {
+                self.layout_little_strip(i);
+            }
+            self.update_auto_hide_watch();
         }
     }
 

@@ -433,13 +433,13 @@ impl Default for AutoHideIvars {
 }
 
 /// A view's frame in its window's coordinates (y up).
-fn in_window(view: &NSView) -> Rect {
+pub(crate) fn in_window(view: &NSView) -> Rect {
     let f = view.convertRect_toView(view.bounds(), None);
     Rect::new(f.origin.x, f.origin.y, f.size.width, f.size.height)
 }
 
 /// Shows or hides a floating bar, fading as Cra's slides: hidden at the end, so it takes no clicks.
-fn fade_bar(bar: &FlippedView, out: bool, animated: bool) {
+pub(crate) fn fade_bar(bar: &FlippedView, out: bool, animated: bool) {
     if out {
         bar.setHidden(false);
     }
@@ -490,7 +490,8 @@ impl AppDelegate {
         let active = NSApplication::sharedApplication(self.mtm()).isActive();
         let shown = self.ivars().window.borrow().as_ref().is_some_and(|w| w.isVisible() && !w.isMiniaturized());
         let floating = self.pane_bar_floats() || (self.peek_is_open() && self.peek_bar_floats());
-        let on = active && shown && floating;
+        let little = self.little_strips_float() && self.ivars().little.windows.borrow().iter().any(|l| l.page.is_some());
+        let on = active && ((shown && floating) || little);
         if !floating {
             self.ivars().auto_hide.pane.borrow_mut().reset();
             self.ivars().auto_hide.peek.borrow_mut().reset();
@@ -514,9 +515,13 @@ impl AppDelegate {
     }
 
     fn auto_hide_tick(&self) {
-        let Some(window) = self.ivars().window.borrow().clone() else { return };
-        let Some(content) = window.contentView() else { return };
         let now = self.ivars().auto_hide.clock.elapsed().as_secs_f64();
+        self.little_strips_tick(now);
+        let Some(window) = self.ivars().window.borrow().clone() else { return };
+        if !window.isVisible() {
+            return;
+        }
+        let Some(content) = window.contentView() else { return };
         let p = window.mouseLocationOutsideOfEventStream();
         // Only the pointer over this window counts, not over another window in front of it.
         let screen = NSEvent::mouseLocation();

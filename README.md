@@ -223,15 +223,18 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       sight; the pointer resting 0.1 s in the strip at the card's top (6 pt in, up to 4 pt past
       the window) brings it out, and it goes 0.35 s after the pointer left it and 16 pt under it.
       A held mouse button keeps it out. Split panes keep their bars. Peek's bar likewise with its
-      own switch. Watched at 60 Hz only while a bar floats and ebrowser is in front. Not ported:
-      the slide (it fades here), keyboard focus bringing it out, the find bar following it, and
-      auto-hide for Little Window strips
+      own switch, and a Little Window's strip with a third (`autoHideLittleWindowToolbar`): its page
+      then takes the whole window inside the rim, and the window's buttons go and come with the
+      strip; editing its address keeps it out. Watched at 60 Hz only while a bar floats and
+      ebrowser is in front. Not ported: the slide (it fades here), keyboard focus bringing a bar
+      out, the find bar following it, and a Little Window's strip coming out while another app is
+      in front
 - [x] Peek card bar (Arc 1.171's, Cra's PeekBarView): ← → ↻ from the card's edge, the host centred
       with its copy-link glyph, in the page's colour; always shown. Its address opens the command
       bar on the Peek's page. Little Window strip in its page's colour (Cra's LittleChromeTones):
       the strip and the rim take the page's colour, the pill a white or black wash, the address and
-      "Open in" ink that reads on it, and the window's buttons drawn for it. Not ported: auto-hide
-      for the Little Window strip, and the strip's gradient and inks for a page that has no colour yet (the
+      "Open in" ink that reads on it, and the window's buttons drawn for it. Not ported: the strip's
+      gradient and inks for a page that has no colour yet (the
       window's own colours then)
 - [x] Default browser: the bundle takes http and https links; Settings ▸ General ▸ Make Default
       asks macOS (it confirms with you), as Cra does, and says who opens links now. Links from

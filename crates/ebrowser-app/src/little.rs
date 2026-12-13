@@ -43,6 +43,8 @@ pub struct Little {
     target: LittleWindowTarget,
     /// Moved into a space: its page is a tab now, not archived.
     promoted: bool,
+    /// Whether its floating strip is out (Settings ▸ Toolbar, `autoHideLittleWindowToolbar`).
+    pub(crate) tracker: ebrowser_core::toolbar::auto_hide::Tracker,
 }
 
 #[derive(Default)]
@@ -55,6 +57,52 @@ fn screen_visible(window: Option<&NSWindow>) -> Option<Rect> {
     let screen = window.and_then(|w| w.screen()).or_else(|| NSScreen::mainScreen(mtm))?;
     let f = screen.visibleFrame();
     Some(Rect::new(f.origin.x, f.origin.y, f.size.width, f.size.height))
+}
+
+/// The page inside the window's rim: under the strip, or under where a floating strip comes out.
+fn little_page_frame(b: NSRect, floats: bool) -> NSRect {
+    let top = if floats { EDGE_INSET } else { BAR_HEIGHT };
+    rect(EDGE_INSET, EDGE_INSET, b.size.width - 2.0 * EDGE_INSET, (b.size.height - top - EDGE_INSET).max(0.0))
+}
+
+/// The window's buttons sit in the strip: they fade with it.
+fn little_window_buttons(window: &NSWindow, shown: bool, animated: bool) {
+    use objc2_app_kit::{NSAnimatablePropertyContainer, NSAnimationContext, NSWindowButton};
+    let buttons: Vec<_> = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton]
+        .into_iter()
+        .filter_map(|b| window.standardWindowButton(b))
+        .collect();
+    if !animated {
+        for b in &buttons {
+            b.setHidden(!shown);
+            b.setAlphaValue(1.0);
+        }
+        return;
+    }
+    if shown {
+        for b in &buttons {
+            b.setAlphaValue(0.0);
+            b.setHidden(false);
+        }
+    }
+    let duration = if shown { ebrowser_core::toolbar::auto_hide::REVEAL_DURATION } else { ebrowser_core::toolbar::auto_hide::HIDE_DURATION };
+    let animate = buttons.clone();
+    let block = block2::RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
+        unsafe { ctx.as_ref() }.setDuration(duration);
+        for b in &animate {
+            b.animator().setAlphaValue(if shown { 1.0 } else { 0.0 });
+        }
+    });
+    let done = block2::RcBlock::new(move || {
+        // Unless they came back meanwhile.
+        if !shown && buttons.first().is_some_and(|b| b.alphaValue() < 0.5) {
+            for b in &buttons {
+                b.setHidden(true);
+                b.setAlphaValue(1.0);
+            }
+        }
+    });
+    NSAnimationContext::runAnimationGroup_completionHandler(&block, Some(&done));
 }
 
 fn ns(r: Rect) -> NSRect {
@@ -144,7 +192,7 @@ impl AppDelegate {
         bar.addSubview(&open_in);
 
         let target = LittleWindowTarget::new(None, None);
-        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, bar, pill, field: field.clone(), open_in, target, promoted: false });
+        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, bar, pill, field: field.clone(), open_in, target, promoted: false, tracker: Default::default() });
         let index = self.ivars().little.windows.borrow().len() - 1;
         self.refresh_little_bar(index);
         window.makeKeyAndOrderFront(None);
@@ -197,7 +245,7 @@ impl AppDelegate {
                 unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &c) }
             }
         };
-        page.setFrame(rect(EDGE_INSET, EDGE_INSET, b.size.width - 2.0 * EDGE_INSET, b.size.height - BAR_HEIGHT - EDGE_INSET));
+        page.setFrame(little_page_frame(b, false));
         page.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         page.setWantsLayer(true);
         if let Some(layer) = page.layer() {
@@ -215,7 +263,84 @@ impl AppDelegate {
             l.page = Some(page.clone());
         }
         self.refresh_little_bar(index);
+        self.layout_little_strip(index);
+        self.update_auto_hide_watch();
         Some(page)
+    }
+
+    /// Whether Little Windows' strips float over their pages (Settings ▸ Toolbar).
+    pub(crate) fn little_strips_float(&self) -> bool {
+        self.ivars().settings.borrow().auto_hide_little_window_toolbar
+    }
+
+    /// The page under the strip, or under where a floating strip comes out: the strip then lies over
+    /// its top, put away until the pointer brings it, and the window's buttons go and come with it,
+    /// since they sit in the strip (Cra's syncTrafficLights).
+    pub(crate) fn layout_little_strip(&self, index: usize) {
+        let floats = self.little_strips_float();
+        let (window, page, bar, out) = {
+            let mut windows = self.ivars().little.windows.borrow_mut();
+            let Some(l) = windows.get_mut(index) else { return };
+            if !floats {
+                l.tracker.reset();
+            }
+            let Some(page) = l.page.clone() else { return };
+            (l.window.clone(), page, l.bar.clone(), !floats || l.tracker.shown)
+        };
+        let Some(content) = window.contentView() else { return };
+        page.setFrame(little_page_frame(content.bounds(), floats));
+        // Over the page while it floats.
+        content.addSubview_positioned_relativeTo(&bar, objc2_app_kit::NSWindowOrderingMode::Above, None);
+        if bar.isHidden() == out {
+            crate::toolbar::fade_bar(&bar, out, false);
+            little_window_buttons(&window, out, false);
+        }
+    }
+
+    /// One pointer sample for each Little Window whose strip floats: the pointer over the window, not
+    /// over another window in front of it.
+    pub(crate) fn little_strips_tick(&self, now: f64) {
+        if !self.little_strips_float() {
+            return;
+        }
+        let held = objc2_app_kit::NSEvent::pressedMouseButtons() & 1 != 0;
+        let screen = objc2_app_kit::NSEvent::mouseLocation();
+        let under = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(screen, 0, self.mtm());
+        let count = self.ivars().little.windows.borrow().len();
+        for index in 0..count {
+            let changed = {
+                let mut windows = self.ivars().little.windows.borrow_mut();
+                let Some(l) = windows.get_mut(index) else { continue };
+                let Some(page) = l.page.clone() else { continue };
+                let Some(content) = l.window.contentView() else { continue };
+                if !l.window.isVisible() || l.window.isMiniaturized() {
+                    continue;
+                }
+                let p = l.window.mouseLocationOutsideOfEventStream();
+                let card = crate::toolbar::in_window(&page);
+                let container = crate::toolbar::in_window(&content);
+                let shown = l.tracker.shown;
+                use ebrowser_core::toolbar::auto_hide;
+                let pointer = if under == l.window.windowNumber() {
+                    auto_hide::classify(p.x, p.y, &card, &container, BAR_HEIGHT, shown)
+                } else {
+                    auto_hide::Pointer::Away
+                };
+                // The address being edited keeps it out.
+                let editing = l.field.currentEditor().is_some();
+                if editing && !shown {
+                    l.tracker.bring_out();
+                    true
+                } else {
+                    l.tracker.sample(pointer, (held || editing) && shown, now)
+                }
+                .then(|| (l.window.clone(), l.bar.clone(), l.tracker.shown))
+            };
+            if let Some((window, bar, out)) = changed {
+                crate::toolbar::fade_bar(&bar, out, true);
+                little_window_buttons(&window, out, true);
+            }
+        }
     }
 
     /// The bar: the page's host in the pill (an open padlock for plain http), "Open in <space>".
@@ -375,6 +500,7 @@ impl AppDelegate {
             }
             self.retire_page(page);
         }
+        self.update_auto_hide_watch();
         true
     }
 }

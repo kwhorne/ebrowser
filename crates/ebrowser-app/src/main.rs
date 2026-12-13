@@ -7,6 +7,7 @@ mod favicons;
 mod floating;
 mod full_screen;
 mod header;
+mod toolbar;
 mod icon_fetch;
 mod drag;
 mod library;
@@ -56,6 +57,8 @@ use ui::{FlippedView, GradientView, ScrimView, add_item, rect, submenu};
 
 /// Room for the traffic lights above the sidebar's contents.
 const TITLEBAR_INSET: f64 = 38.0;
+/// The sidebar's address field and its gap, above the list.
+const ADDRESS_ROW: f64 = 44.0;
 /// The gap around the page, where the space's colour shows.
 pub(crate) const PAGE_INSET: f64 = 8.0;
 const NEW_TAB_URL: &str = "about:blank";
@@ -130,6 +133,7 @@ struct Ivars {
     /// macOS full screen.
     full: full_screen::FullScreenIvars,
     header: header::HeaderIvars,
+    toolbar: toolbar::ToolbarIvars,
 }
 
 define_class!(
@@ -413,6 +417,18 @@ define_class!(
             match key_path.map(|k| k.to_string()).as_deref() {
                 Some("title") => self.title_changed(page),
                 Some("fullscreenState") => self.page_full_screen_changed(page),
+                // The toolbar's ↻ is an ✕ while the page loads.
+                Some("loading") => {
+                    if !unsafe { page.isLoading() } {
+                        self.sample_toolbar_colour(page);
+                    }
+                    self.refresh_toolbars();
+                }
+                // ← and → as WebKit's list changes: it can come after the load ends.
+                Some("canGoBack" | "canGoForward") => {
+                    self.refresh_toolbars();
+                    self.refresh_sidebar_header(&self.palette());
+                }
                 _ => {}
             }
         }
@@ -758,6 +774,16 @@ define_class!(
         }
 
         /// ⌘S.
+        #[unsafe(method(toolbarButton:))]
+        fn toolbar_button(&self, sender: &AnyObject) {
+            self.toolbar_pressed(sender);
+        }
+
+        #[unsafe(method(toggleToolbar:))]
+        fn toggle_toolbar_action(&self, _sender: Option<&AnyObject>) {
+            self.toggle_toolbar();
+        }
+
         #[unsafe(method(sidebarMore:))]
         fn sidebar_more(&self, sender: &AnyObject) {
             self.show_sidebar_more(sender);
@@ -1381,6 +1407,10 @@ impl AppDelegate {
             item.setTitle(&NSString::from_str(title));
             return little.is_some() || self.peek_is_open();
         }
+        if action == Some(sel!(toggleToolbar:)) {
+            item.setTitle(&NSString::from_str(if self.toolbar_shown() { "Hide Toolbar" } else { "Show Toolbar" }));
+            return true;
+        }
         if action == Some(sel!(hideOrShowSidebar:)) {
             item.setTitle(&NSString::from_str(self.sidebar_menu_title()));
             return true;
@@ -1495,6 +1525,9 @@ impl AppDelegate {
             unsafe {
                 page.addObserver_forKeyPath_options_context(observer, &NSString::from_str("title"), NSKeyValueObservingOptions::New, std::ptr::null_mut());
                 page.addObserver_forKeyPath_options_context(observer, &NSString::from_str("fullscreenState"), NSKeyValueObservingOptions::New, std::ptr::null_mut());
+                for key in ["loading", "canGoBack", "canGoForward"] {
+                    page.addObserver_forKeyPath_options_context(observer, &NSString::from_str(key), NSKeyValueObservingOptions::New, std::ptr::null_mut());
+                }
             }
             watched.push(page.retain());
         }
@@ -1544,6 +1577,9 @@ impl AppDelegate {
             unsafe {
                 page.removeObserver_forKeyPath(observer, &NSString::from_str("title"));
                 page.removeObserver_forKeyPath(observer, &NSString::from_str("fullscreenState"));
+                for key in ["loading", "canGoBack", "canGoForward"] {
+                    page.removeObserver_forKeyPath(observer, &NSString::from_str(key));
+                }
             }
         }
         page.removeFromSuperview();
@@ -1889,7 +1925,7 @@ impl AppDelegate {
         sidebar.addSubview(&address);
         self.build_sidebar_header(&sidebar);
 
-        let list_top = TITLEBAR_INSET + 44.0;
+        let list_top = TITLEBAR_INSET + ADDRESS_ROW;
         let scroll = NSScrollView::initWithFrame(
             NSScrollView::alloc(mtm),
             rect(8.0, list_top, sw - 16.0, h - list_top - DOCK_HEIGHT - 12.0),
@@ -2003,6 +2039,7 @@ impl AppDelegate {
 
         let view = submenu(mtm, &bar, "View");
         add_item(mtm, &view, "Hide Sidebar", Some(sel!(hideOrShowSidebar:)), "s", cmd);
+        add_item(mtm, &view, "Show Toolbar", Some(sel!(toggleToolbar:)), "d", shift_cmd);
         view.addItem(&NSMenuItem::separatorItem(mtm));
         // macOS's own action: the key window answers, and names it Enter or Exit Full Screen.
         let full = add_item(mtm, &view, "Enter Full Screen", Some(sel!(toggleFullScreen:)), "f", cmd | NSEventModifierFlags::Control);

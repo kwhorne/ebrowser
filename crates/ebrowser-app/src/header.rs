@@ -105,9 +105,33 @@ impl AppDelegate {
         place(&buttons[FORWARD], nav[1].0, nav[1].1);
         place(&buttons[RELOAD], nav[2].0, nav[2].1);
         place(&buttons[MORE], nav[2].0, nav[2].1);
-        buttons[TOGGLE].setHidden(narrow);
-        buttons[RELOAD].setHidden(narrow);
-        buttons[MORE].setHidden(!narrow);
+        // With the toolbar shown, ← → ↻ and the address are the toolbar's: the row keeps the toggle.
+        let toolbar = self.toolbar_shown();
+        buttons[TOGGLE].setHidden(narrow && !toolbar);
+        buttons[BACK].setHidden(toolbar);
+        buttons[FORWARD].setHidden(toolbar);
+        buttons[RELOAD].setHidden(narrow || toolbar);
+        buttons[MORE].setHidden(!narrow || toolbar);
+        drop(buttons);
+        self.layout_sidebar_top(&sidebar, toolbar);
+    }
+
+    /// The address field under the row, or the list in its place while the toolbar shows.
+    fn layout_sidebar_top(&self, sidebar: &NSView, toolbar: bool) {
+        if let Some(b) = self.ivars().address_box.borrow().as_ref() {
+            b.setHidden(toolbar);
+        }
+        if let Some(a) = self.ivars().address.borrow().as_ref() {
+            a.setHidden(toolbar);
+        }
+        if let Some(scroll) = self.ivars().sidebar_scroll.borrow().as_ref() {
+            let top = crate::TITLEBAR_INSET + if toolbar { 0.0 } else { crate::ADDRESS_ROW };
+            let height = sidebar.frame().size.height;
+            let mut f = scroll.frame();
+            f.origin.y = top;
+            f.size.height = (height - top - crate::DOCK_HEIGHT - 12.0).max(0.0);
+            scroll.setFrame(f);
+        }
     }
 
     /// The row's colours, the toggle's words, and whether the page can go back or forward.

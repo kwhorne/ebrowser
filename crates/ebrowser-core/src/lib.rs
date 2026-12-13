@@ -28,6 +28,7 @@ pub mod spaces;
 pub mod split;
 pub mod store;
 pub mod theme;
+pub mod toolbar;
 pub mod typed;
 pub mod url;
 pub mod windows;

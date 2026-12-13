@@ -362,7 +362,7 @@ impl AppDelegate {
         window.makeKeyAndOrderFront(None);
     }
 
-    fn save_settings(&self) {
+    pub(crate) fn save_settings(&self) {
         crate::save_file(&data_folder().join("settings.json"), &*self.ivars().settings.borrow());
     }
 

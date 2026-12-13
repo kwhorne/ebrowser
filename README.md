@@ -209,8 +209,16 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       dialog, an editor) never counts. Not ported: Exit has no other keys than ⎋
 - [x] Sidebar title row (Cra's SidebarHeaderLayout, toolbar hidden): the toggle after the window's
       buttons and ← → ↻ at the right end; below 212 pt ← → and ••• (Reload, Toggle Sidebar). In
-      full screen the toggle takes the window buttons' place, 13 pt in. Not ported: the toolbar
-      (Settings' showToolbar), Developer Mode's row, and Arc's own drawn ••• popover (an NSMenu here)
+      full screen the toggle takes the window buttons' place, 13 pt in. Not ported: Developer
+      Mode's row, and Arc's own drawn ••• popover (an NSMenu here)
+- [x] Toolbar above the page (Cra's ToolbarComposition and ToolbarAddressPlacement, View ▸ Show
+      Toolbar ⇧⌘D, `showToolbar`): one 32 pt bar per pane with ← → ↻ (✕ while loading), the host
+      centred on the bar (a click opens ⌘L), and Split View; the toggle first while the sidebar is
+      hidden. Split panes get close, and the unfocused ones only ← → and the address. The bar takes
+      the colour of its page's top-right corner once it loaded (Cra's ToolbarSample), white until
+      then. The sidebar keeps only its toggle, and its address field goes. Not ported: the
+      developer bar, extensions, Show Full URL, the reload menu, hover reveal on unfocused panes,
+      auto-hide, and toolbars in Little Windows and Peek
 - [x] Default browser: the bundle takes http and https links; Settings ▸ General ▸ Make Default
       asks macOS (it confirms with you), as Cra does, and says who opens links now. Links from
       other apps go where Air Traffic Control says: settings.json's routes, else Settings ▸ Links

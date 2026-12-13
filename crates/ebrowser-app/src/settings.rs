@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use ebrowser_core::import::{self, ImportChoice};
 use ebrowser_core::chromium_history::{self, ChromiumPage};
 use ebrowser_core::cookies::{self, PlainCookie};
+use ebrowser_core::default_browser;
 use ebrowser_core::passwords;
 use ebrowser_core::settings::AutoArchiveThreshold;
 use ebrowser_core::typed::SearchEngine;
@@ -65,6 +66,8 @@ pub struct SettingsViews {
     import_result: Retained<NSTextField>,
     import_button: Retained<NSButton>,
     today_box: Retained<NSButton>,
+    default_note: Retained<NSTextField>,
+    default_button: Retained<NSButton>,
 }
 
 #[derive(Default)]
@@ -230,6 +233,7 @@ impl AppDelegate {
     pub(crate) fn show_settings(&self) {
         if let Some(w) = self.ivars().settings_ui.views.borrow().as_ref().map(|v| v.window.clone()) {
             self.refresh_logins();
+            self.refresh_default_browser();
             self.scan_arc();
             w.makeKeyAndOrderFront(None);
             return;
@@ -273,6 +277,14 @@ impl AppDelegate {
         let after = AutoArchiveThreshold::ALL.iter().position(|t| *t == settings.auto_archive).unwrap_or(0);
         general.addSubview(&popup(mtm, &ARCHIVE_LABELS, after, target, sel!(settingsArchiveAfter:), LEFT + 170.0, 158.0));
         general.addSubview(&note(mtm, "Tabs in Today that you haven't looked at for this long go to the Archive, as in Arc. Pinned tabs and favorites stay.", 192.0, 34.0));
+        general.addSubview(&heading(mtm, "Default Browser", 244.0));
+        let default_note = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
+        default_note.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+        default_note.setFrame(rect(LEFT, 270.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
+        general.addSubview(&default_note);
+        let default_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Make Default"), Some(target), Some(sel!(settingsMakeDefault:)), mtm) };
+        default_button.setFrame(rect(LEFT - 6.0, 308.0, 220.0, 32.0));
+        general.addSubview(&default_button);
         add_tab(mtm, &tabs, "General", &general);
 
         // Links
@@ -282,6 +294,14 @@ impl AppDelegate {
         links.addSubview(&checkbox(mtm, "Shift-click a link to open it in Peek", settings.peek_on_shift_click, Switch::PeekShift as isize, target, sel!(settingsToggle:), 76.0));
         links.addSubview(&heading(mtm, "Little Windows", 120.0));
         links.addSubview(&checkbox(mtm, "⌥⌘-click a link to open it in a Little Window", settings.little_window_on_option_command_click, Switch::LittleOptionCommand as isize, target, sel!(settingsToggle:), 148.0));
+        links.addSubview(&heading(mtm, "Links from Other Apps", 192.0));
+        let from_apps_label = label(mtm, "With ebrowser as your default browser", &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
+        from_apps_label.setFrame(rect(LEFT, 222.0, 260.0, 20.0));
+        links.addSubview(&from_apps_label);
+        let from_apps = popup(mtm, &default_browser::LINK_CHOICES, default_browser::link_choice(&settings), target, sel!(settingsLinksFromApps:), LEFT + 270.0, 218.0);
+        from_apps.setFrame(rect(LEFT + 270.0, 218.0, 220.0, 26.0));
+        links.addSubview(&from_apps);
+        links.addSubview(&note(mtm, "As in Arc, links you click in other apps open in a Little Window, where ⌘O moves them into a space. Air Traffic Control routes in settings.json come first.", 252.0, 34.0));
         add_tab(mtm, &tabs, "Links", &links);
 
         // Passwords
@@ -333,8 +353,11 @@ impl AppDelegate {
             import_result,
             import_button,
             today_box,
+            default_note,
+            default_button,
         });
         self.refresh_logins();
+        self.refresh_default_browser();
         self.scan_arc();
         window.makeKeyAndOrderFront(None);
     }
@@ -347,6 +370,26 @@ impl AppDelegate {
         let Some(engine) = usize::try_from(index).ok().and_then(|i| ENGINES.get(i)) else { return };
         self.ivars().settings.borrow_mut().search_engine = *engine;
         self.save_settings();
+    }
+
+    /// Settings ▸ Links ▸ "Links from Other Apps".
+    pub(crate) fn settings_links_from_apps(&self, index: isize) {
+        let now = self.ivars().settings.borrow().default_link_destination;
+        let Some(d) = usize::try_from(index).ok().and_then(|i| default_browser::destination_for_choice(i, now)) else { return };
+        self.ivars().settings.borrow_mut().default_link_destination = d;
+        self.save_settings();
+    }
+
+    /// Settings ▸ General ▸ Default Browser, as macOS answers now.
+    pub(crate) fn refresh_default_browser(&self) {
+        let views = self.ivars().settings_ui.views.borrow();
+        let Some(v) = views.as_ref() else { return };
+        let now = crate::system::default_browser();
+        v.default_note.setStringValue(&NSString::from_str(&now.note()));
+        let asking = self.asking_default_browser();
+        v.default_button.setHidden(now == default_browser::DefaultBrowser::Ebrowser);
+        v.default_button.setEnabled(now.can_be_made_default() && !asking);
+        v.default_button.setTitle(&NSString::from_str(if asking { "Confirm in the Dialog…" } else { "Make Default" }));
     }
 
     pub(crate) fn settings_archive_after(&self, index: isize) {

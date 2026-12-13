@@ -152,6 +152,15 @@ impl AppDelegate {
         }
     }
 
+    /// A link from another app routed to a Little Window over `space`: "Open in" names it.
+    pub(crate) fn pick_little_space(&self, page: &WKWebView, space: ebrowser_core::Id) {
+        let Some(index) = self.ivars().little.windows.borrow().iter().position(|l| l.page.as_deref() == Some(page)) else { return };
+        if let Some(l) = self.ivars().little.windows.borrow_mut().get_mut(index) {
+            l.target.pick(space);
+        }
+        self.refresh_little_bar(index);
+    }
+
     /// The page for `url` in Little Window `index`, the card grown to a window first.
     fn little_load(&self, index: usize, url: &str, configuration: Option<&WKWebViewConfiguration>) -> Option<Retained<WKWebView>> {
         let mtm = self.mtm();

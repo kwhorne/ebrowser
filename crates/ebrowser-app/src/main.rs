@@ -15,6 +15,7 @@ mod peek;
 mod settings;
 mod sidebar;
 mod split;
+mod system;
 mod ui;
 mod work;
 
@@ -41,7 +42,7 @@ use objc2_app_kit::{NSPopUpButton,
     NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2::Message;
-use objc2_foundation::{NSObjectNSKeyValueObserverRegistration, NSKeyValueObservingOptions, NSNotification, NSRect, NSString, NSURL, NSURLRequest};
+use objc2_foundation::{NSArray, NSObjectNSKeyValueObserverRegistration, NSKeyValueObservingOptions, NSNotification, NSRect, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
@@ -121,6 +122,8 @@ struct Ivars {
     little: little::LittleIvars,
     logins: passwords::LoginIvars,
     settings_ui: settings::SettingsIvars,
+    /// Links from other apps, and the default browser.
+    links: system::LinkIvars,
 }
 
 define_class!(
@@ -136,6 +139,15 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
             self.launch();
+            // Links another app opened to start ebrowser come now that there is a window.
+            self.ready_for_links();
+        }
+
+        /// Web links other apps open, with ebrowser as the default browser.
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
+            let urls: Vec<String> = urls.iter().filter_map(|u| u.absoluteString()).map(|s| s.to_string()).collect();
+            self.links_from_other_app(urls);
         }
 
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
@@ -173,6 +185,8 @@ define_class!(
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _notification: &NSNotification) {
             self.update_edge_watch();
+            // The default browser may have changed in System Settings meanwhile.
+            self.refresh_default_browser();
             if self.ivars().doc.borrow().is_some() {
                 let archived = self.auto_archive();
                 if archived > 0 {
@@ -590,6 +604,16 @@ define_class!(
         #[unsafe(method(showSettings:))]
         fn show_settings_action(&self, _sender: Option<&AnyObject>) {
             self.show_settings();
+        }
+
+        #[unsafe(method(settingsMakeDefault:))]
+        fn settings_make_default_action(&self, _sender: Option<&AnyObject>) {
+            self.make_default_browser();
+        }
+
+        #[unsafe(method(settingsLinksFromApps:))]
+        fn settings_links_from_apps_action(&self, sender: &NSPopUpButton) {
+            self.settings_links_from_apps(sender.indexOfSelectedItem());
         }
 
         #[unsafe(method(settingsSearchEngine:))]

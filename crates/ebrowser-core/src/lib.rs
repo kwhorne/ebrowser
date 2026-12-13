@@ -5,6 +5,7 @@
 pub mod archive;
 pub mod chromium_history;
 pub mod codec;
+pub mod default_browser;
 pub mod cookies;
 pub mod command_bar;
 pub mod drag;

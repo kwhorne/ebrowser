@@ -197,6 +197,12 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       keep their dot, Secure, HttpOnly, SameSite and expiry come along (WebKit caps expiry at 400
       days, as Chromium does); session cookies last until quit. Values are wiped from our memory
       after, and never logged. `fixtures/make-arc-cookies.py` writes the made-up database
+- [x] Default browser: the bundle takes http and https links; Settings ▸ General ▸ Make Default
+      asks macOS (it confirms with you), as Cra does, and says who opens links now. Links from
+      other apps go where Air Traffic Control says: settings.json's routes, else Settings ▸ Links
+      ▸ "Links from Other Apps" (a Little Window, as in Arc, or a new tab). Links that start the
+      app wait for its window. Only web pages are opened from outside; HTML files are not taken
+      yet (they need WebKit's file loading)
 - [x] History from Arc (Settings ▸ Import ▸ History): every profile's History read from a copy,
       no key needed. Cra copies Chromium's whole History into its own Chromium profile and merges
       the 1000 most typed addresses into history.json (ImportedTypedHistory); ebrowser has no

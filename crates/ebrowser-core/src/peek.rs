@@ -47,7 +47,7 @@ impl Rect {
     }
 }
 
-fn web_page(url: &str) -> Option<Url> {
+pub(crate) fn web_page(url: &str) -> Option<Url> {
     // WHATWG parsing finds a host in "https:///path"; Foundation, as Cra reads it, finds none.
     if url.split_once("://").is_some_and(|(_, rest)| rest.starts_with('/')) {
         return None;

@@ -82,7 +82,12 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       picture (a PNG of at most 384 px, as Cra stores it) in full colour, else its SF Symbol in the
       text's colour, else its emoji, else a dot in the dock. Arc's planet, pizza and skull, which
       have no SF Symbol, are drawn from Ionicons as Arc draws them (the bundle carries the font;
-      a build run from target/ shows the SF Symbol stand-in)
+      a build run from target/ shows the SF Symbol stand-in). Change Space Icon… (a space's menu in
+      the header or the dock, or the Spaces menu) opens Arc's picker in a popover: Emoji | Icon |
+      Image and Remove Icon; a search over the emoji's names, or over every SF Symbol the Mac draws
+      by name and keyword (read from macOS' own metadata, nothing of Apple's copied); Return picks a
+      symbol search's first match, Esc clears a search and then closes; the Image tab takes a
+      picture from Choose Image… or dropped on its tile, scaled once to a 96 px PNG
 - [x] Favorites (tiles), Pinned (⌘D, folded by clicking the space's name), folders (open/close,
       New Folder, rename, delete), right-click menus on rows and spaces
 - [x] Favicons: the page's own icon per tab, site icons fetched for rows not loaded (no cookies;
@@ -107,7 +112,7 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       typing in its address field, and goes back after; a window with no tab holds it out
 - [ ] Floating sidebar: Arc's spring and glass material, its own resize handle, ⌃Space reveal,
       sidebar on the right, slide over a full-screen page
-- [ ] Theme editor, space emoji/icon picker, hover fills, grain texture, Peek of closed folders
+- [ ] Theme editor, hover fills, grain texture, Peek of closed folders
 - [x] Command bar (⌘T new tab, ⌘L current tab, "New Tab" row): Cra's scoring, ranking, dedupe,
       inline and typed-site completion, learned picks; open tabs, archive, history, popular sites,
       commands, "Focus on <space>", "Move Tab to <space>"; history.json and commandbar.json kept

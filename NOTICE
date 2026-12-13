@@ -49,3 +49,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+----
+
+crates/ebrowser-core/src/emoji.txt, the space icon picker's emoji and their names, is converted
+from Cra's Sources/Cra/UI/Sidebar/EmojiCatalog+Data.swift (MIT, above), which Cra generates from
+Unicode's emoji-test.txt. That data is Copyright © Unicode, Inc., under the Unicode License v3:
+https://www.unicode.org/license.txt

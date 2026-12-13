@@ -1,6 +1,9 @@
 //! ebrowser's macOS app: an AppKit window with Arc's sidebar on the left and a WKWebView page.
 //! Decisions live in ebrowser-core; this crate only wires them to AppKit and WebKit.
 
+// The app delegate's define_class! has outgrown the default macro recursion limit.
+#![recursion_limit = "256"]
+
 mod command_bar;
 mod cookies;
 mod favicons;
@@ -13,6 +16,7 @@ mod drag;
 mod library;
 mod little;
 mod little_menu;
+mod icon_picker;
 mod owner;
 mod passwords;
 mod peek;
@@ -38,7 +42,7 @@ use ebrowser_core::{AppSettings, Id, SidebarDocument, SpaceTheme, Timestamp};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSPopUpButton, 
+use objc2_app_kit::{NSPopoverDelegate, NSSegmentedControl, NSPopUpButton, 
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBackingStoreType,
     NSBox, NSButton, NSControl, NSControlTextEditingDelegate, NSEventModifierFlags, NSPasteboard, NSPasteboardTypeString,
     NSTextFieldDelegate, NSTextView, NSFocusRingType, NSMenu, NSMenuDelegate, NSMenuItem, NSTableColumn, NSTableView,
@@ -129,6 +133,9 @@ struct Ivars {
     little: little::LittleIvars,
     /// A Little Window's "Open in" menu while it is open.
     little_menu: little_menu::MenuIvars,
+    icon_picker: icon_picker::PickerIvars,
+    /// The sidebar header's button: what Change Space Icon… hangs its picker from.
+    space_header: RefCell<Option<Retained<NSButton>>>,
     logins: passwords::LoginIvars,
     settings_ui: settings::SettingsIvars,
     /// Links from other apps, and the default browser.
@@ -297,7 +304,9 @@ define_class!(
         #[unsafe(method(controlTextDidChange:))]
         fn control_text_did_change(&self, notification: &NSNotification) {
             let field = notification.object().and_then(|o| o.downcast::<NSTextField>().ok());
-            if field.as_ref().is_some_and(|f| self.is_little_menu_field(f)) {
+            if field.as_ref().is_some_and(|f| self.is_icon_picker_field(f)) {
+                self.icon_picker_typed();
+            } else if field.as_ref().is_some_and(|f| self.is_little_menu_field(f)) {
                 self.little_menu_typed();
             } else if field.is_some_and(|f| self.is_library_search(&f)) {
                 self.library_search_changed();
@@ -309,7 +318,9 @@ define_class!(
         /// The command bar's keys: ↑ ↓ move, Return opens, Esc closes, Tab takes the completion.
         #[unsafe(method(control:textView:doCommandBySelector:))]
         fn do_command(&self, control: &NSControl, text_view: &NSTextView, command: Sel) -> bool {
-            if control.downcast_ref::<NSTextField>().is_some_and(|f| self.is_little_menu_field(f)) {
+            if control.downcast_ref::<NSTextField>().is_some_and(|f| self.is_icon_picker_field(f)) {
+                self.icon_picker_key(command)
+            } else if control.downcast_ref::<NSTextField>().is_some_and(|f| self.is_little_menu_field(f)) {
                 self.little_menu_key(command)
             } else if control.downcast_ref::<NSTextField>().is_some_and(|f| self.is_library_search(f)) {
                 // Esc in the Library's search leaves the Library.
@@ -346,6 +357,16 @@ define_class!(
     }
 
     unsafe impl NSTextFieldDelegate for AppDelegate {}
+
+    unsafe impl NSPopoverDelegate for AppDelegate {
+        /// The space icon picker closed: a click elsewhere, or Esc in it.
+        #[unsafe(method(popoverDidClose:))]
+        fn popover_did_close(&self, notification: &NSNotification) {
+            if let Some(popover) = notification.object().and_then(|o| o.downcast::<objc2_app_kit::NSPopover>().ok()) {
+                self.icon_picker_closed(&popover);
+            }
+        }
+    }
 
     unsafe impl NSTableViewDataSource for AppDelegate {
         #[unsafe(method(numberOfRowsInTableView:))]
@@ -1083,6 +1104,53 @@ define_class!(
             }
         }
 
+        /// Change Space Icon… from the Spaces menu: the picker under the header's icon.
+        #[unsafe(method(changeSpaceIcon:))]
+        fn change_space_icon(&self, _sender: Option<&AnyObject>) {
+            let header = self.ivars().space_header.borrow().clone();
+            if let (Some(space), Some(header)) = (self.ivars().space.get(), header)
+                && header.window().is_some()
+            {
+                self.show_icon_picker(space, icon_picker::Anchor::Header(Retained::into_super(Retained::into_super(header))));
+            }
+        }
+
+        /// Change Space Icon… from a space's menu, in the header ("header:<id>") or the dock ("dock:<id>").
+        #[unsafe(method(changeSpaceIconAt:))]
+        fn change_space_icon_at(&self, sender: &NSMenuItem) {
+            let Some(mark) = ui::mark_of(sender) else { return };
+            let Some((place, id)) = mark.split_once(':') else { return };
+            let Some(space) = id.parse::<Id>().ok().filter(|s| self.with_doc(|d| d.space(*s).is_some())) else { return };
+            let anchor = if place == "dock" {
+                self.dock_button(space).map(icon_picker::Anchor::Dock)
+            } else {
+                self.ivars().space_header.borrow().clone().filter(|h| h.window().is_some()).map(|h| icon_picker::Anchor::Header(Retained::into_super(Retained::into_super(h))))
+            };
+            if let Some(anchor) = anchor {
+                self.show_icon_picker(space, anchor);
+            }
+        }
+
+        #[unsafe(method(iconPickerTab:))]
+        fn icon_picker_tab(&self, sender: &NSSegmentedControl) {
+            self.icon_picker_tab_chosen(sender.selectedSegment());
+        }
+
+        #[unsafe(method(iconPickerRemove:))]
+        fn icon_picker_remove(&self, _sender: Option<&AnyObject>) {
+            self.set_space_icon(icon_picker::NewIcon::None);
+        }
+
+        #[unsafe(method(iconPickerCategory:))]
+        fn icon_picker_category_chosen(&self, sender: &NSButton) {
+            self.icon_picker_category(sender.tag().max(0) as usize);
+        }
+
+        #[unsafe(method(iconPickerChooseImage:))]
+        fn icon_picker_choose(&self, _sender: Option<&AnyObject>) {
+            self.icon_picker_choose_image();
+        }
+
         #[unsafe(method(renameSpaceAt:))]
         fn rename_space_at(&self, sender: &NSMenuItem) {
             if let Some(space) = ui::marked_id(sender).filter(|s| self.with_doc(|d| d.space(*s).is_some())) {
@@ -1414,6 +1482,9 @@ impl AppDelegate {
     /// Esc leaves the Library only while it shows; the split commands want a split.
     fn menu_item_enabled(&self, item: &NSMenuItem) -> bool {
         let action = item.action();
+        if action == Some(sel!(changeSpaceIcon:)) {
+            return self.ivars().space.get().is_some() && self.ivars().space_header.borrow().as_ref().is_some_and(|h| h.window().is_some());
+        }
         if action == Some(sel!(closeLibrary:)) {
             return self.library_page().is_some() || self.peek_is_open() || self.bar_is_open();
         }
@@ -2112,6 +2183,7 @@ impl AppDelegate {
         }
         spaces.addItem(&NSMenuItem::separatorItem(mtm));
         add_item(mtm, &spaces, "Rename Space…", Some(sel!(renameSpace:)), "", NSEventModifierFlags::empty());
+        add_item(mtm, &spaces, "Change Space Icon…", Some(sel!(changeSpaceIcon:)), "", NSEventModifierFlags::empty());
         let themes = submenu(mtm, &spaces, "Theme");
         for (i, (name, _)) in SpaceTheme::presets().iter().enumerate() {
             add_item(mtm, &themes, name, Some(sel!(setTheme:)), "", NSEventModifierFlags::empty()).setTag(i as isize);

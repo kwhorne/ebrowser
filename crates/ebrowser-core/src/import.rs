@@ -356,7 +356,7 @@ pub fn arc_plan(sidebar: &[u8], archive: Option<&[u8]>) -> Result<ImportPlan, Im
 // MARK: - Space icons and themes
 
 /// Arc's icon tab names to SF Symbols (Cra's ArcSpaceIcon.picker).
-const ARC_ICONS: &[(&str, &str)] = &[
+pub(crate) const ARC_ICONS: &[(&str, &str)] = &[
     ("star", "star.fill"), ("bookmark", "bookmark.fill"), ("heart", "heart.fill"), ("flag", "flag.fill"),
     ("flash", "bolt.fill"), ("triangle", "triangle.fill"), ("medical", "asterisk"), ("notifications", "bell.fill"),
     ("bulb", "lightbulb.fill"), ("shapes", "triangle.circle.fill"), ("grid", "square.grid.2x2.fill"),

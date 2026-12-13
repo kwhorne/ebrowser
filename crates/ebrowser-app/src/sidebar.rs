@@ -99,7 +99,8 @@ impl AppDelegate {
 
     /// Recolours the window and rebuilds the sidebar's rows and dock from the model.
     pub(crate) fn reload_sidebar(&self) {
-        if self.ivars().menu_open.get() {
+        // A menu or the space icon picker hangs from a view the reload would replace.
+        if self.ivars().menu_open.get() || self.icon_picker_is_open() {
             self.ivars().sidebar_stale.set(true);
             return;
         }
@@ -187,8 +188,9 @@ impl AppDelegate {
             SpaceIcon::Emoji(_) | SpaceIcon::None => {}
         }
         button.setFrame(rect(4.0, y, width - 8.0, 24.0));
-        unsafe { button.setMenu(Some(&self.space_menu(space_id))) };
+        unsafe { button.setMenu(Some(&self.space_menu(space_id, "header"))) };
         list.addSubview(&button);
+        *self.ivars().space_header.borrow_mut() = Some(button.clone());
         y += 26.0;
         let pinned_top = y;
 
@@ -457,12 +459,14 @@ impl AppDelegate {
 
     /// Right-click on the space's name or its dock button.
     /// A space's menu: each item is marked with the space; a theme's tag is its preset (999: Auto).
-    pub(crate) fn space_menu(&self, space: Id) -> Retained<NSMenu> {
+    /// A space's menu, opened on `place` ("header" or "dock"): Change Space Icon… hangs its picker there.
+    pub(crate) fn space_menu(&self, space: Id, place: &str) -> Retained<NSMenu> {
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
         let mark = space.to_string();
         let target = self.as_any();
         ui::marked_item(mtm, &menu, "Rename Space…", sel!(renameSpaceAt:), target, &mark);
+        ui::marked_item(mtm, &menu, "Change Space Icon…", sel!(changeSpaceIconAt:), target, &format!("{place}:{space}"));
         let themes = ui::submenu(mtm, &menu, "Theme");
         for (i, (name, _)) in ebrowser_core::SpaceTheme::presets().iter().enumerate() {
             ui::marked_item(mtm, &themes, name, sel!(setSpaceTheme:), target, &mark).setTag(i as isize);
@@ -471,6 +475,13 @@ impl AppDelegate {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         ui::marked_item(mtm, &menu, "Delete Space…", sel!(deleteSpaceAt:), target, &mark);
         menu
+    }
+
+    /// The dock's button for `space`.
+    pub(crate) fn dock_button(&self, space: Id) -> Option<Retained<objc2_app_kit::NSView>> {
+        let dock = self.ivars().dock.borrow().clone()?;
+        let mark = space.to_string();
+        dock.subviews().to_vec().into_iter().find(|v| v.downcast_ref::<objc2_app_kit::NSControl>().is_some_and(|c| ui::mark_of(c).as_deref() == Some(mark.as_str())))
     }
 
     /// The dock: one button per space, the focused one marked, and + for a new space.
@@ -518,7 +529,7 @@ impl AppDelegate {
             ui::mark_control(&b, &id.to_string());
             let title = self.with_doc(|d| d.space(*id).map(|s| s.title.clone())).unwrap_or_default();
             b.setToolTip(Some(&NSString::from_str(&title)));
-            unsafe { b.setMenu(Some(&self.space_menu(*id))) };
+            unsafe { b.setMenu(Some(&self.space_menu(*id, "dock"))) };
             dock.addSubview(&b);
             x += size + 4.0;
         }

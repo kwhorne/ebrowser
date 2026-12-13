@@ -174,6 +174,27 @@ pub fn sized_symbol(name: &str, size: f64, weight: f64) -> Option<Retained<objc2
     symbol(name)?.imageWithSymbolConfiguration(&config)
 }
 
+/// A space's SF Symbol at `size` points and `weight` drawn in `ink` (not a template), or Arc's own
+/// Ionicons glyph where the symbol stands in for one: for views that draw it themselves.
+pub fn space_symbol_in(name: &str, size: f64, weight: f64, ink: &NSColor) -> Option<Retained<objc2_app_kit::NSImage>> {
+    use objc2_app_kit::NSAttributedStringNSStringDrawing;
+    if let Some((c, font)) = ionicon(name, size) {
+        let side = (size * 1.2).ceil();
+        return drawn(side, || {
+            let keys = unsafe { [NSForegroundColorAttributeName, NSFontAttributeName] };
+            let values: [&AnyObject; 2] = [ink, &font];
+            let attrs = NSDictionary::from_slices(&keys, &values);
+            let text = unsafe { NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(&c.to_string()), Some(&attrs)) };
+            let b = text.size();
+            text.drawAtPoint(objc2_foundation::NSPoint::new((side - b.width) / 2.0, (side - b.height) / 2.0));
+        });
+    }
+    let colours = NSArray::from_retained_slice(&[objc2::Message::retain(ink)]);
+    let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(size, weight)
+        .configurationByApplyingConfiguration(&objc2_app_kit::NSImageSymbolConfiguration::configurationWithPaletteColors(&colours));
+    symbol(name)?.imageWithSymbolConfiguration(&config)
+}
+
 /// A borderless button reading `title` in `color`, with an optional SF Symbol before it.
 pub fn row_button(
     mtm: MainThreadMarker,

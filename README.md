@@ -85,7 +85,9 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       a build run from target/ shows the SF Symbol stand-in). Change Space Icon… (a space's menu in
       the header or the dock, or the Spaces menu) opens Arc's picker in a popover: Emoji | Icon |
       Image and Remove Icon; a search over the emoji's names, or over every SF Symbol the Mac draws
-      by name and keyword (read from macOS' own metadata, nothing of Apple's copied); Return picks a
+      by name and keyword (read from macOS' own metadata, nothing of Apple's copied), and a menu
+      beside the search field to browse Suggested, All Symbols or one of the SF Symbols app's
+      categories (the tab opens on All for a symbol past the suggestions); Return picks a
       symbol search's first match, Esc clears a search and then closes; the Image tab takes a
       picture from Choose Image… or dropped on its tile, scaled once to a 96 px PNG
 - [x] Favorites (tiles), Pinned (⌘D, folded by clicking the space's name), folders (open/close,

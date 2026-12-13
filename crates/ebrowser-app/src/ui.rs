@@ -62,7 +62,7 @@ pub fn attributed_parts(parts: &[(&str, Rgba)], font: &NSFont) -> Retained<NSAtt
 /// tiles in a Little Window's "Open in" menu).
 pub fn space_tile(size: f64, radius: f64, fill: Rgba, icon: ebrowser_core::sidebar::SpaceIcon, glyph_size: f64, ink: Rgba) -> Option<Retained<objc2_app_kit::NSImage>> {
     use ebrowser_core::sidebar::SpaceIcon;
-    use objc2_app_kit::{NSAttributedStringNSStringDrawing, NSBezierPath, NSImage, NSImageSymbolConfiguration};
+    use objc2_app_kit::{NSAttributedStringNSStringDrawing, NSBezierPath, NSImage};
     drawn(size, || {
         ns_color(fill).setFill();
         NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(0.0, 0.0, size, size), radius, radius).fill();
@@ -81,10 +81,7 @@ pub fn space_tile(size: f64, radius: f64, fill: Rgba, icon: ebrowser_core::sideb
                     return;
                 }
                 let weight = unsafe { objc2_app_kit::NSFontWeightMedium };
-                let colours = NSArray::from_retained_slice(&[ns_color(ink)]);
-                let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(glyph_size, weight)
-                    .configurationByApplyingConfiguration(&NSImageSymbolConfiguration::configurationWithPaletteColors(&colours));
-                if let Some(image) = symbol(name).and_then(|i| i.imageWithSymbolConfiguration(&config)) {
+                if let Some(image) = inked_symbol(name, glyph_size, weight, &ns_color(ink)) {
                     let s = image.size();
                     image.drawInRect(centred(s.width, s.height));
                 }
@@ -103,14 +100,19 @@ pub fn space_tile(size: f64, radius: f64, fill: Rgba, icon: ebrowser_core::sideb
 
 /// A `size`-pt square image drawn by `draw` into a bitmap at twice the size, for Retina screens.
 fn drawn(size: f64, draw: impl FnOnce()) -> Option<Retained<objc2_app_kit::NSImage>> {
+    drawn_in(size, size, draw)
+}
+
+/// A `width` × `height` pt image drawn by `draw` into a bitmap at twice the size.
+fn drawn_in(width: f64, height: f64, draw: impl FnOnce()) -> Option<Retained<objc2_app_kit::NSImage>> {
     use objc2_app_kit::{NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage};
-    let px = (size * 2.0).round() as isize;
+    let (pw, ph) = ((width * 2.0).round() as isize, (height * 2.0).round() as isize);
     let rep = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
             NSBitmapImageRep::alloc(),
             std::ptr::null_mut(),
-            px,
-            px,
+            pw,
+            ph,
             8,
             4,
             true,
@@ -121,13 +123,13 @@ fn drawn(size: f64, draw: impl FnOnce()) -> Option<Retained<objc2_app_kit::NSIma
         )
     }?;
     // Points, not pixels: the context draws in the rep's size.
-    rep.setSize(NSSize::new(size, size));
+    rep.setSize(NSSize::new(width, height));
     let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
     NSGraphicsContext::saveGraphicsState_class();
     NSGraphicsContext::setCurrentContext(Some(&context));
     draw();
     NSGraphicsContext::restoreGraphicsState_class();
-    let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(size, size));
+    let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(width, height));
     image.addRepresentation(&rep);
     Some(image)
 }
@@ -189,10 +191,21 @@ pub fn space_symbol_in(name: &str, size: f64, weight: f64, ink: &NSColor) -> Opt
             text.drawAtPoint(objc2_foundation::NSPoint::new((side - b.width) / 2.0, (side - b.height) / 2.0));
         });
     }
-    let colours = NSArray::from_retained_slice(&[objc2::Message::retain(ink)]);
-    let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(size, weight)
-        .configurationByApplyingConfiguration(&objc2_app_kit::NSImageSymbolConfiguration::configurationWithPaletteColors(&colours));
-    symbol(name)?.imageWithSymbolConfiguration(&config)
+    inked_symbol(name, size, weight, ink)
+}
+
+/// An SF Symbol at `size` and `weight` in `ink`, drawn as a template is: one colour, with what a
+/// filled shape holds knocked out of it (a palette colour would fill a circle.fill's glyph too).
+fn inked_symbol(name: &str, size: f64, weight: f64, ink: &NSColor) -> Option<Retained<objc2_app_kit::NSImage>> {
+    let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(size, weight);
+    let image = symbol(name)?.imageWithSymbolConfiguration(&config)?;
+    let s = image.size();
+    drawn_in(s.width, s.height, || {
+        let whole = rect(0.0, 0.0, s.width, s.height);
+        image.drawInRect(whole);
+        ink.set();
+        objc2_app_kit::NSRectFillUsingOperation(whole, objc2_app_kit::NSCompositingOperation::SourceAtop);
+    })
 }
 
 /// A borderless button reading `title` in `color`, with an optional SF Symbol before it.

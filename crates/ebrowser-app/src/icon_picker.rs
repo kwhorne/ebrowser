@@ -13,7 +13,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 
 use ebrowser_core::Id;
-use ebrowser_core::icon_picker::{self as rules, CELL, COLUMNS, Emoji, GRID_INSET, SIZE, SymbolCatalog, Tab};
+use ebrowser_core::icon_picker::{self as rules, CELL, COLUMNS, Emoji, GRID_INSET, SIZE, Scope, SymbolCatalog, Tab};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -77,6 +77,9 @@ pub(crate) struct IconPicker {
     emoji: String,
     symbol: Option<String>,
     picture: Option<Vec<u8>>,
+    /// What the Icon tab browses, and the button that opens its menu.
+    scope: Scope,
+    scope_button: Option<Retained<NSButton>>,
 }
 
 #[derive(Default)]
@@ -442,6 +445,7 @@ fn system_symbols() -> Option<SymbolCatalog> {
     let order = read("symbol_order.plist")?.downcast::<NSArray>().ok()?;
     let search = read("symbol_search.plist").and_then(|o| o.downcast::<NSDictionary>().ok());
     let restricted = read("symbol_restrictions.strings").and_then(|o| o.downcast::<NSDictionary>().ok());
+    let membership = read("symbol_categories.plist").and_then(|o| o.downcast::<NSDictionary>().ok());
     let available = read("name_availability.plist")
         .and_then(|o| o.downcast::<NSDictionary>().ok())
         .and_then(|d| d.objectForKey(&NSString::from_str("symbols")))
@@ -463,9 +467,28 @@ fn system_symbols() -> Option<SymbolCatalog> {
             .and_then(|o| o.downcast::<NSArray>().ok())
             .map(|a| a.iter().filter_map(|k| k.downcast::<NSString>().ok().map(|k| k.to_string())).collect())
             .unwrap_or_default();
-        rows.push((name_text, keywords));
+        let categories: Vec<String> = membership
+            .as_ref()
+            .and_then(|m| m.objectForKey(key))
+            .and_then(|o| o.downcast::<NSArray>().ok())
+            .map(|a| a.iter().filter_map(|k| k.downcast::<NSString>().ok().map(|k| k.to_string())).collect())
+            .unwrap_or_default();
+        rows.push((name_text, keywords, categories));
     }
-    (!rows.is_empty()).then(|| SymbolCatalog::new(rows))
+    // The SF Symbols app's categories in its order: (key, icon).
+    let categories: Vec<(String, String)> = read("categories.plist")
+        .and_then(|o| o.downcast::<NSArray>().ok())
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| c.downcast::<NSDictionary>().ok())
+                .filter_map(|c| {
+                    let text = |k: &str| c.objectForKey(&NSString::from_str(k)).and_then(|o| o.downcast::<NSString>().ok()).map(|s| s.to_string());
+                    Some((text("key")?, text("icon").unwrap_or_else(|| "square.grid.2x2".into())))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (!rows.is_empty()).then(|| SymbolCatalog::new(rows, &categories))
 }
 
 /// Where a picker hangs from: under the header's icon, or over the dock's.
@@ -555,6 +578,8 @@ impl AppDelegate {
             emoji,
             symbol,
             picture,
+            scope: Scope::Suggested,
+            scope_button: None,
         });
         self.show_icon_picker_tab(tab, true);
 
@@ -591,6 +616,7 @@ impl AppDelegate {
         p.grid = None;
         p.scroll = None;
         p.empty = None;
+        p.scope_button = None;
         p.tab = tab;
         p.tabs.setSelectedSegment(match tab {
             Tab::Emoji => 0,
@@ -630,8 +656,27 @@ impl AppDelegate {
         let fx = rules::SEARCH_INSET + 8.0 + 14.0 + 5.0;
         p.field.setFrame(rect(fx, top + (rules::SEARCH_HEIGHT - fh) / 2.0, rules::SEARCH_INSET + width - 8.0 - fx, fh));
         p.root.addSubview(&p.field);
-        let mut views: Vec<Retained<NSView>> = vec![Retained::into_super(boxed), Retained::into_super(Retained::into_super(glass))];
+        let mut views: Vec<Retained<NSView>> = vec![Retained::into_super(boxed.clone()), Retained::into_super(Retained::into_super(glass))];
         views.push(Retained::into_super(Retained::into_super(p.field.clone())));
+        if tab == Tab::Icon {
+            // The category menu's button beside the search field (Cra's scopeMenu): 4 pt apart, 27 pt square.
+            let side = rules::SEARCH_HEIGHT;
+            let narrower = width - 4.0 - side;
+            boxed.setFrame(rect(rules::SEARCH_INSET, top, narrower, side));
+            p.field.setFrame(rect(fx, top + (side - fh) / 2.0, rules::SEARCH_INSET + narrower - 8.0 - fx, fh));
+            if fresh {
+                let suggestions = rules::picker_symbols();
+                p.scope = self.symbol_catalog().opening_scope(p.symbol.as_deref(), &suggestions);
+            }
+            let button = unsafe { NSButton::buttonWithImage_target_action(&NSImage::new(), Some(self.as_any()), Some(sel!(iconPickerScopeMenu:)), mtm) };
+            button.setBordered(false);
+            button.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+            button.setToolTip(Some(&NSString::from_str("Symbol Category")));
+            button.setFrame(rect(rules::SEARCH_INSET + narrower + 4.0, top, side, side));
+            p.root.addSubview(&button);
+            views.push(Retained::into_super(Retained::into_super(button.clone())));
+            p.scope_button = Some(button);
+        }
 
         let grid_top = top + rules::SEARCH_HEIGHT + rules::GRID_TOP;
         let bar = if tab == Tab::Emoji { 1.0 + rules::CATEGORY_HEIGHT + 4.0 } else { 0.0 };
@@ -677,15 +722,16 @@ impl AppDelegate {
         p.scroll = Some(scroll);
         p.empty = Some(empty);
         drop(guard);
+        self.show_icon_picker_scope();
         self.fill_icon_picker_grid(true);
     }
 
     /// The grid for the tab and what is typed; on opening, scrolled to the current icon.
     fn fill_icon_picker_grid(&self, opening: bool) {
-        let (tab, query, emoji, symbol) = {
+        let (tab, query, emoji, symbol, scope) = {
             let guard = self.ivars().icon_picker.picker.borrow();
             let Some(p) = guard.as_ref() else { return };
-            (p.tab, p.field.stringValue().to_string(), p.emoji.clone(), p.symbol.clone())
+            (p.tab, p.field.stringValue().to_string(), p.emoji.clone(), p.symbol.clone(), p.scope.clone())
         };
         let (cells, current, anchor, none): (Vec<GridCell>, Option<String>, Option<usize>, &str) = match tab {
             Tab::Emoji => {
@@ -699,7 +745,7 @@ impl AppDelegate {
             }
             Tab::Icon => {
                 let suggestions = rules::picker_symbols();
-                let results = self.symbol_catalog().picker_results(&query, &suggestions);
+                let results = self.symbol_catalog().picker_results(&query, &scope, &suggestions);
                 let anchor = if opening { symbol.as_ref().and_then(|s| results.iter().position(|r| r == s)) } else { None };
                 (results.into_iter().map(GridCell::Symbol).collect(), symbol, anchor, "No Symbols")
             }
@@ -730,14 +776,14 @@ impl AppDelegate {
     /// The search field's keys: Return picks the first symbol a search finds; Esc clears a search,
     /// then closes the picker.
     pub(crate) fn icon_picker_key(&self, command: objc2::runtime::Sel) -> bool {
-        let (tab, query) = {
+        let (tab, query, scope) = {
             let guard = self.ivars().icon_picker.picker.borrow();
             let Some(p) = guard.as_ref() else { return false };
-            (p.tab, p.field.stringValue().to_string())
+            (p.tab, p.field.stringValue().to_string(), p.scope.clone())
         };
         if command == sel!(insertNewline:) {
             if tab == Tab::Icon
-                && let Some(pick) = self.symbol_catalog().return_pick(&query, &rules::picker_symbols())
+                && let Some(pick) = self.symbol_catalog().return_pick(&query, &scope, &rules::picker_symbols())
             {
                 self.set_space_icon(NewIcon::Symbol(pick));
             }
@@ -756,6 +802,67 @@ impl AppDelegate {
             return true;
         }
         false
+    }
+
+    /// The category menu's button shows the scope's symbol.
+    fn show_icon_picker_scope(&self) {
+        let guard = self.ivars().icon_picker.picker.borrow();
+        let Some(p) = guard.as_ref() else { return };
+        let Some(button) = &p.scope_button else { return };
+        let name = self.symbol_catalog().scope_icon(&p.scope);
+        let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(13.0, unsafe { objc2_app_kit::NSFontWeightMedium });
+        let image = ui::symbol(&name).or_else(|| ui::symbol("square.grid.2x2")).and_then(|i| i.imageWithSymbolConfiguration(&config));
+        button.setImage(image.as_deref());
+    }
+
+    /// The category menu: Suggested, All Symbols, then the SF Symbols app's categories, the scope
+    /// in use checked; under its button.
+    pub(crate) fn icon_picker_scope_menu(&self, button: &NSButton) {
+        let mtm = self.mtm();
+        let current = match self.ivars().icon_picker.picker.borrow().as_ref() {
+            Some(p) => p.scope.clone(),
+            None => return,
+        };
+        let menu = objc2_app_kit::NSMenu::new(mtm);
+        let add = |title: &str, icon: &str, mark: &str, on: bool| {
+            let item = ui::marked_item(mtm, &menu, title, sel!(iconPickerScope:), self.as_any(), mark);
+            item.setImage(ui::symbol(icon).as_deref());
+            item.setState(if on { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+        };
+        add("Suggested", "star", "suggested", current == Scope::Suggested);
+        add("All Symbols", "square.grid.2x2", "all", current == Scope::All);
+        let categories = self.symbol_catalog().categories();
+        if !categories.is_empty() {
+            menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
+        }
+        for c in categories {
+            add(&c.title, &c.icon, &format!("category:{}", c.id), current == Scope::Category(c.id.clone()));
+        }
+        let below = if button.isFlipped() { button.bounds().size.height + 4.0 } else { -4.0 };
+        menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, below), Some(button));
+    }
+
+    /// A scope from the category menu: the grid shows it from the top, the search kept.
+    pub(crate) fn icon_picker_scope_chosen(&self, mark: &str) {
+        let scope = match mark {
+            "suggested" => Scope::Suggested,
+            "all" => Scope::All,
+            other => match other.strip_prefix("category:") {
+                Some(id) => Scope::Category(id.to_string()),
+                None => return,
+            },
+        };
+        match self.ivars().icon_picker.picker.borrow_mut().as_mut() {
+            Some(p) if p.tab == Tab::Icon => p.scope = scope,
+            _ => return,
+        }
+        self.show_icon_picker_scope();
+        self.fill_icon_picker_grid(false);
+        if let Some(p) = self.ivars().icon_picker.picker.borrow().as_ref()
+            && let Some(window) = p.root.window()
+        {
+            window.makeFirstResponder(Some(&p.field));
+        }
     }
 
     pub(crate) fn icon_picker_picked_cell(&self, icon: NewIcon) {

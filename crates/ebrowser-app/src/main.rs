@@ -1146,6 +1146,18 @@ define_class!(
             self.icon_picker_category(sender.tag().max(0) as usize);
         }
 
+        #[unsafe(method(iconPickerScopeMenu:))]
+        fn icon_picker_scope_button(&self, sender: &NSButton) {
+            self.icon_picker_scope_menu(sender);
+        }
+
+        #[unsafe(method(iconPickerScope:))]
+        fn icon_picker_scope(&self, sender: &NSMenuItem) {
+            if let Some(mark) = ui::mark_of(sender) {
+                self.icon_picker_scope_chosen(&mark);
+            }
+        }
+
         #[unsafe(method(iconPickerChooseImage:))]
         fn icon_picker_choose(&self, _sender: Option<&AnyObject>) {
             self.icon_picker_choose_image();

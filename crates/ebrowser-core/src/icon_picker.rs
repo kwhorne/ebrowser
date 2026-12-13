@@ -224,13 +224,50 @@ struct SymbolEntry {
     name: String,
     parts: Vec<String>,
     words: Vec<String>,
+    categories: Vec<String>,
 }
 
-/// The SF Symbols the Mac draws, searched by name and by the SF Symbols app's keywords (Cra's
-/// SFSymbolCatalog). The app reads them from macOS' own metadata; with none, only the picker's
-/// own list is searched, by name.
+/// A category of the Icon tab's menu, as the SF Symbols app has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymbolCategory {
+    pub id: String,
+    pub title: String,
+    /// The SF Symbol beside it in the menu, and on the menu's button while it is chosen.
+    pub icon: String,
+}
+
+/// What the Icon tab browses and searches: the picker's own list until something is typed (a
+/// search then covers every symbol), every symbol, or one category (Cra's SFSymbolCatalog.Scope).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Suggested,
+    All,
+    Category(String),
+}
+
+/// The SF Symbols app's showcase categories, whose symbols all sit in a real one too.
+const SKIPPED_CATEGORIES: &[&str] = &["all", "whatsnew", "draw", "variable", "multicolor"];
+
+/// A category's title: its key, capitalised, but for the four the SF Symbols app spells out.
+pub fn category_title(id: &str) -> String {
+    match id {
+        "objectsandtools" => "Objects & Tools".into(),
+        "cameraandphotos" => "Camera & Photos".into(),
+        "privacyandsecurity" => "Privacy & Security".into(),
+        "textformatting" => "Text Formatting".into(),
+        _ => {
+            let mut chars = id.chars();
+            chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+        }
+    }
+}
+
+/// The SF Symbols the Mac draws, searched by name and by the SF Symbols app's keywords, and browsed
+/// by its categories (Cra's SFSymbolCatalog). The app reads them from macOS' own metadata; with
+/// none, only the picker's own list is searched, by name.
 pub struct SymbolCatalog {
     entries: Vec<SymbolEntry>,
+    categories: Vec<SymbolCategory>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -242,22 +279,44 @@ enum Match {
 }
 
 impl SymbolCatalog {
-    /// From (name, keywords) in browsing order.
-    pub fn new(rows: impl IntoIterator<Item = (String, Vec<String>)>) -> SymbolCatalog {
-        let entries = rows
+    /// From (name, keywords, categories) in the SF Symbols app's order, and its categories as
+    /// (key, icon) in its order. The showcase categories and any with no symbol are left out. All
+    /// browses category by category, as the SF Symbols app groups them, then the rest.
+    pub fn new(rows: impl IntoIterator<Item = (String, Vec<String>, Vec<String>)>, categories: &[(String, String)]) -> SymbolCatalog {
+        let rows: Vec<SymbolEntry> = rows
             .into_iter()
-            .map(|(name, keywords)| SymbolEntry {
+            .map(|(name, keywords, categories)| SymbolEntry {
                 parts: name.split('.').map(str::to_string).collect(),
                 words: keywords.iter().flat_map(|k| k.to_lowercase().split([' ', ',']).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>()).collect(),
+                categories: categories.into_iter().filter(|c| !SKIPPED_CATEGORIES.contains(&c.as_str())).collect(),
                 name,
             })
             .collect();
-        SymbolCatalog { entries }
+        let categories: Vec<SymbolCategory> = categories
+            .iter()
+            .filter(|(id, _)| !SKIPPED_CATEGORIES.contains(&id.as_str()) && rows.iter().any(|r| r.categories.contains(id)))
+            .map(|(id, icon)| SymbolCategory { id: id.clone(), title: category_title(id), icon: icon.clone() })
+            .collect();
+        let mut order: Vec<usize> = Vec::with_capacity(rows.len());
+        let mut placed = vec![false; rows.len()];
+        for c in &categories {
+            for (i, r) in rows.iter().enumerate() {
+                if !placed[i] && r.categories.contains(&c.id) {
+                    placed[i] = true;
+                    order.push(i);
+                }
+            }
+        }
+        order.extend((0..rows.len()).filter(|i| !placed[*i]));
+        let mut rows: Vec<Option<SymbolEntry>> = rows.into_iter().map(Some).collect();
+        let entries = order.into_iter().filter_map(|i| rows[i].take()).collect();
+        SymbolCatalog { entries, categories }
     }
 
-    /// The picker's own list, with no keywords: what is searched when macOS' metadata can't be read.
+    /// The picker's own list, with no keywords or categories: what is searched when macOS'
+    /// metadata can't be read.
     pub fn fallback() -> SymbolCatalog {
-        SymbolCatalog::new(picker_symbols().into_iter().map(|s| (s.to_string(), Vec::new())))
+        SymbolCatalog::new(picker_symbols().into_iter().map(|s| (s.to_string(), Vec::new(), Vec::new())), &[])
     }
 
     pub fn len(&self) -> usize {
@@ -268,18 +327,26 @@ impl SymbolCatalog {
         self.entries.is_empty()
     }
 
-    /// Symbols matching every typed word, closest first: a word that is a whole part of the name,
-    /// then one a part starts with, then a keyword, then letters inside the name; a name whose
-    /// first part starts with a word before others; shorter names first; then browsing order. An
-    /// empty query browses everything in order.
-    pub fn search(&self, query: &str) -> Vec<&str> {
+    pub fn categories(&self) -> &[SymbolCategory] {
+        &self.categories
+    }
+
+    /// Symbols matching every typed word, in `category` if one is given, closest first: a word that
+    /// is a whole part of the name, then one a part starts with, then a keyword, then letters inside
+    /// the name; a name whose first part starts with a word before others; shorter names first;
+    /// then browsing order. An empty query browses them all in order.
+    pub fn search(&self, query: &str, category: Option<&str>) -> Vec<&str> {
         let query = query.to_lowercase();
         let terms: Vec<&str> = query.split_whitespace().collect();
+        let within = |e: &SymbolEntry| category.is_none_or(|c| e.categories.iter().any(|x| x == c));
         if terms.is_empty() {
-            return self.entries.iter().map(|e| e.name.as_str()).collect();
+            return self.entries.iter().filter(|e| within(e)).map(|e| e.name.as_str()).collect();
         }
         let mut ranked: Vec<(Match, bool, usize, usize)> = Vec::new();
         'entries: for (index, entry) in self.entries.iter().enumerate() {
+            if !within(entry) {
+                continue;
+            }
             let mut weakest = Match::Part;
             for term in &terms {
                 let Some(m) = Self::matches(term, entry) else { continue 'entries };
@@ -309,26 +376,43 @@ impl SymbolCatalog {
         entry.name.contains(term).then_some(Match::Inside)
     }
 
-    /// What the Icon tab's grid shows: the picker's list until something is typed, then the
-    /// matches, leaving out the three symbols that stand in for Arc's Ionicons glyphs (a search for
-    /// "globe" shouldn't offer a planet).
-    pub fn picker_results(&self, query: &str, suggestions: &[&str]) -> Vec<String> {
-        if query.trim().is_empty() {
-            return suggestions.iter().map(|s| s.to_string()).collect();
-        }
-        self.search(query)
-            .into_iter()
-            .filter(|s| crate::sidebar::SpaceIcon::ionicon(s).is_none())
-            .map(str::to_string)
-            .collect()
+    /// What the Icon tab's grid shows for `scope`: Suggested is the picker's list until something
+    /// is typed, then a search of every symbol; All and a category browse or search theirs. The
+    /// three symbols that stand in for Arc's Ionicons glyphs stay out of the browsing and the
+    /// searches (a search for "globe" shouldn't offer a planet).
+    pub fn picker_results(&self, query: &str, scope: &Scope, suggestions: &[&str]) -> Vec<String> {
+        let found = match scope {
+            Scope::Suggested if query.trim().is_empty() => return suggestions.iter().map(|s| s.to_string()).collect(),
+            Scope::Suggested | Scope::All => self.search(query, None),
+            Scope::Category(id) => self.search(query, Some(id)),
+        };
+        found.into_iter().filter(|s| crate::sidebar::SpaceIcon::ionicon(s).is_none()).map(str::to_string).collect()
     }
 
     /// Return in the search field picks the first match of a search.
-    pub fn return_pick(&self, query: &str, suggestions: &[&str]) -> Option<String> {
+    pub fn return_pick(&self, query: &str, scope: &Scope, suggestions: &[&str]) -> Option<String> {
         if query.trim().is_empty() {
             return None;
         }
-        self.picker_results(query, suggestions).into_iter().next()
+        self.picker_results(query, scope, suggestions).into_iter().next()
+    }
+
+    /// The scope the Icon tab opens on: All when the space's symbol isn't among the suggestions
+    /// but is a symbol this Mac has, so the grid can show it; else Suggested.
+    pub fn opening_scope(&self, current: Option<&str>, suggestions: &[&str]) -> Scope {
+        match current {
+            Some(c) if !suggestions.contains(&c) && self.entries.iter().any(|e| e.name == c) => Scope::All,
+            _ => Scope::Suggested,
+        }
+    }
+
+    /// The SF Symbol on the scope menu's button.
+    pub fn scope_icon(&self, scope: &Scope) -> String {
+        match scope {
+            Scope::Suggested => "star".into(),
+            Scope::All => "square.grid.2x2".into(),
+            Scope::Category(id) => self.categories.iter().find(|c| &c.id == id).map(|c| c.icon.clone()).unwrap_or_else(|| "square.grid.2x2".into()),
+        }
     }
 }
 
@@ -337,19 +421,38 @@ mod tests {
     use super::*;
 
     fn catalog() -> SymbolCatalog {
-        let row = |n: &str, k: &[&str]| (n.to_string(), k.iter().map(|s| s.to_string()).collect());
-        SymbolCatalog::new([
-            row("moon.stars", &["night"]),
-            row("star", &["favorite", "rating"]),
-            row("star.fill", &["favorite", "rating"]),
-            row("tachometer", &[]),
-            row("house", &["home", "building"]),
-            row("house.fill", &["home", "building"]),
-            row("sparkles", &["star", "magic"]),
-            row("syringe", &["covid vaccine", "medicine"]),
-            row("creditcard", &["credit card", "payment"]),
-            row("globe.americas.fill", &["world"]),
-        ])
+        let row = |n: &str, k: &[&str], c: &[&str]| (n.to_string(), k.iter().map(|s| s.to_string()).collect(), c.iter().map(|s| s.to_string()).collect());
+        SymbolCatalog::new(
+            [
+                row("moon.stars", &["night"], &["weather", "nature"]),
+                row("star", &["favorite", "rating"], &["shapes", "whatsnew"]),
+                row("star.fill", &["favorite", "rating"], &["shapes"]),
+                row("tachometer", &[], &[]),
+                row("house", &["home", "building"], &["home"]),
+                row("house.fill", &["home", "building"], &["home"]),
+                row("sparkles", &["star", "magic"], &["weather"]),
+                row("syringe", &["covid vaccine", "medicine"], &["health"]),
+                row("creditcard", &["credit card", "payment"], &["commerce"]),
+                row("globe.americas.fill", &["world"], &["maps"]),
+            ],
+            &[
+                ("all".into(), "square.grid.2x2".into()),
+                ("whatsnew".into(), "sparkles".into()),
+                ("weather".into(), "cloud.sun".into()),
+                ("home".into(), "house".into()),
+                ("shapes".into(), "square.on.circle".into()),
+                ("health".into(), "heart".into()),
+                ("commerce".into(), "cart".into()),
+                ("maps".into(), "map".into()),
+                ("math".into(), "x.squareroot".into()),
+            ],
+        )
+    }
+
+    impl SymbolCatalog {
+        fn search_all(&self, query: &str) -> Vec<&str> {
+            self.search(query, None)
+        }
     }
 
     #[test]
@@ -432,62 +535,110 @@ mod tests {
     #[test]
     fn keywords_find_symbols_by_what_they_show() {
         let c = catalog();
-        assert!(c.search("home").contains(&"house"));
-        assert!(c.search("HOME").contains(&"house"));
-        assert!(c.search("favorite").contains(&"star.fill"));
+        assert!(c.search_all("home").contains(&"house"));
+        assert!(c.search_all("HOME").contains(&"house"));
+        assert!(c.search_all("favorite").contains(&"star.fill"));
         // Every word of a keyword matches, and in any case.
-        assert!(c.search("card").contains(&"creditcard"));
-        assert!(c.search("covid").contains(&"syringe"));
+        assert!(c.search_all("card").contains(&"creditcard"));
+        assert!(c.search_all("covid").contains(&"syringe"));
     }
 
     #[test]
     fn every_word_has_to_match() {
         let c = catalog();
-        let both = c.search("house fill");
+        let both = c.search_all("house fill");
         assert!(both.contains(&"house.fill"));
         assert!(!both.contains(&"house"));
-        assert!(c.search("house zzzz").is_empty());
-        assert_eq!(c.search("fill house").first(), Some(&"house.fill"));
+        assert!(c.search_all("house zzzz").is_empty());
+        assert_eq!(c.search_all("fill house").first(), Some(&"house.fill"));
     }
 
     #[test]
     fn closer_names_come_first() {
         let c = catalog();
-        let results = c.search("star");
+        let results = c.search_all("star");
         // Whole parts, then a part that starts with the word, then a keyword.
         assert_eq!(results, ["star", "star.fill", "moon.stars", "sparkles"]);
-        assert_eq!(c.search("house").first(), Some(&"house"));
+        assert_eq!(c.search_all("house").first(), Some(&"house"));
     }
 
     #[test]
     fn keywords_come_before_letters_inside_a_word() {
         let c = catalog();
-        assert_eq!(c.search("home"), ["house", "house.fill", "tachometer"]);
+        assert_eq!(c.search_all("home"), ["house", "house.fill", "tachometer"]);
     }
 
     #[test]
     fn an_empty_query_browses_in_order() {
         let c = catalog();
-        assert_eq!(c.search("  ").len(), c.len());
-        assert_eq!(c.search("")[0], "moon.stars");
+        assert_eq!(c.search_all("  ").len(), c.len());
+        assert_eq!(c.search_all("")[0], "moon.stars");
     }
 
     #[test]
     fn the_picker_shows_its_list_until_something_is_typed() {
         let c = catalog();
         let suggestions = ["star.fill", "globe.americas.fill"];
-        assert_eq!(c.picker_results(" ", &suggestions), ["star.fill", "globe.americas.fill"]);
+        let s = Scope::Suggested;
+        assert_eq!(c.picker_results(" ", &s, &suggestions), ["star.fill", "globe.americas.fill"]);
         // A search leaves out the stand-ins for Arc's own glyphs.
-        assert!(c.picker_results("world", &suggestions).is_empty());
-        assert_eq!(c.return_pick("star", &suggestions).as_deref(), Some("star"));
-        assert_eq!(c.return_pick("", &suggestions), None);
-        assert_eq!(c.return_pick("zzzz", &suggestions), None);
+        assert!(c.picker_results("world", &s, &suggestions).is_empty());
+        assert_eq!(c.return_pick("star", &s, &suggestions).as_deref(), Some("star"));
+        assert_eq!(c.return_pick("", &s, &suggestions), None);
+        assert_eq!(c.return_pick("zzzz", &s, &suggestions), None);
+    }
+
+    #[test]
+    fn the_menu_has_the_sf_symbols_apps_categories_but_its_showcases() {
+        let c = catalog();
+        let ids: Vec<&str> = c.categories().iter().map(|x| x.id.as_str()).collect();
+        // Showcases (all, whatsnew) and a category with no symbol (math) stay out.
+        assert_eq!(ids, ["weather", "home", "shapes", "health", "commerce", "maps"]);
+        assert_eq!(c.categories()[0].title, "Weather");
+        assert_eq!(category_title("objectsandtools"), "Objects & Tools");
+        assert_eq!(category_title("privacyandsecurity"), "Privacy & Security");
+    }
+
+    #[test]
+    fn all_browses_category_by_category_then_the_rest() {
+        let c = catalog();
+        assert_eq!(
+            c.search_all(""),
+            ["moon.stars", "sparkles", "house", "house.fill", "star", "star.fill", "syringe", "creditcard", "globe.americas.fill", "tachometer"]
+        );
+        // All leaves out the stand-ins for Arc's glyphs.
+        assert!(!c.picker_results("", &Scope::All, &[]).contains(&"globe.americas.fill".to_string()));
+    }
+
+    #[test]
+    fn a_category_narrows_the_search() {
+        let c = catalog();
+        let weather = Scope::Category("weather".into());
+        assert_eq!(c.picker_results("", &weather, &[]), ["moon.stars", "sparkles"]);
+        assert_eq!(c.picker_results("star", &weather, &[]), ["moon.stars", "sparkles"]);
+        assert!(c.picker_results("house", &weather, &[]).is_empty());
+        assert!(c.picker_results("", &Scope::Category("nosuchcategory".into()), &[]).is_empty());
+        assert_eq!(c.return_pick("star", &weather, &[]).as_deref(), Some("moon.stars"));
+    }
+
+    #[test]
+    fn the_tab_opens_on_all_for_a_symbol_past_the_suggestions() {
+        let c = catalog();
+        let suggestions = ["star.fill"];
+        assert_eq!(c.opening_scope(Some("star.fill"), &suggestions), Scope::Suggested);
+        assert_eq!(c.opening_scope(Some("syringe"), &suggestions), Scope::All);
+        // One this Mac doesn't have can't be shown anyway.
+        assert_eq!(c.opening_scope(Some("no.such.symbol"), &suggestions), Scope::Suggested);
+        assert_eq!(c.opening_scope(None, &suggestions), Scope::Suggested);
+        assert_eq!(c.scope_icon(&Scope::Suggested), "star");
+        assert_eq!(c.scope_icon(&Scope::All), "square.grid.2x2");
+        assert_eq!(c.scope_icon(&Scope::Category("home".into())), "house");
     }
 
     #[test]
     fn without_macos_metadata_the_pickers_own_list_is_searched() {
         let c = SymbolCatalog::fallback();
         assert_eq!(c.len(), 120);
-        assert_eq!(c.search("house").first(), Some(&"house.fill"));
+        assert_eq!(c.search_all("house").first(), Some(&"house.fill"));
     }
 }

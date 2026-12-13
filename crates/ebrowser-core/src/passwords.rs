@@ -15,7 +15,7 @@ use crate::{Id, Timestamp};
 
 // MARK: - Chromium crypto (CommonCrypto)
 
-mod cc {
+pub(crate) mod cc {
     use std::os::raw::{c_char, c_int, c_void};
     unsafe extern "C" {
         pub fn CCKeyDerivationPBKDF(
@@ -30,6 +30,7 @@ mod cc {
             derived_key_len: usize,
         ) -> c_int;
         pub fn CCRandomGenerateBytes(bytes: *mut c_void, count: usize) -> c_int;
+        pub fn CC_SHA256(data: *const c_void, len: u32, md: *mut u8) -> *mut u8;
         pub fn CCCrypt(
             op: u32,
             alg: u32,
@@ -222,6 +223,11 @@ pub enum ReadError {
 
 /// A Chromium browser's profiles that have a Login Data: Default, then "Profile <n>" in order.
 pub fn chromium_profiles(user_data: &Path) -> Vec<PathBuf> {
+    chromium_profiles_with(user_data, |p| p.join("Login Data").is_file())
+}
+
+/// A Chromium browser's profiles that `has` accepts: Default, then "Profile <n>" in order.
+pub fn chromium_profiles_with(user_data: &Path, has: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = std::fs::read_dir(user_data)
         .into_iter()
         .flatten()
@@ -229,7 +235,7 @@ pub fn chromium_profiles(user_data: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|p| {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            (name == "Default" || name.starts_with("Profile ")) && p.join("Login Data").is_file()
+            (name == "Default" || name.starts_with("Profile ")) && has(p)
         })
         .collect();
     out.sort_by_key(|p| {
@@ -266,29 +272,43 @@ pub fn read_chromium_logins(user_data: &Path, key: &Key) -> Result<Vec<PlainLogi
     }
 }
 
-fn read_login_data(db: &Path, key: &Key) -> Result<Vec<PlainLogin>, ReadError> {
+/// A database another app may hold open, read from a copy in a folder of our own, so its lock
+/// doesn't matter and nothing touches the original. The copy goes when this drops.
+pub(crate) struct Snapshot {
+    pub conn: rusqlite::Connection,
+    _folder: Cleanup,
+}
+
+struct Cleanup(PathBuf);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn snapshot(db: &Path) -> Result<Snapshot, ReadError> {
     let copy = std::env::temp_dir().join(format!("ebrowser-import-{}", Id::new()));
     // Ours alone, and new: not one made (or linked) there before us.
     {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new().mode(0o700).create(&copy).map_err(|e| ReadError::Unreadable(e.to_string()))?;
     }
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup = Cleanup(copy.clone());
+    let folder = Cleanup(copy.clone());
     // The write-ahead log holds recent rows; -shm is rebuilt from it (a copy of a live one can be
     // torn), so it stays behind.
     for suffix in ["", "-wal", "-journal"] {
         let from = PathBuf::from(format!("{}{suffix}", db.display()));
         if from.is_file() {
-            std::fs::copy(&from, copy.join(format!("Login Data{suffix}"))).map_err(|e| ReadError::Unreadable(e.to_string()))?;
+            std::fs::copy(&from, copy.join(format!("db{suffix}"))).map_err(|e| ReadError::Unreadable(e.to_string()))?;
         }
     }
-    let conn = rusqlite::Connection::open(copy.join("Login Data")).map_err(|e| ReadError::Unreadable(e.to_string()))?;
+    let conn = rusqlite::Connection::open(copy.join("db")).map_err(|e| ReadError::Unreadable(e.to_string()))?;
+    Ok(Snapshot { conn, _folder: folder })
+}
+
+fn read_login_data(db: &Path, key: &Key) -> Result<Vec<PlainLogin>, ReadError> {
+    let snap = snapshot(db)?;
+    let conn = &snap.conn;
     let mut stmt = conn
         .prepare("SELECT origin_url, username_element, username_value, password_element, password_value, signon_realm, date_created FROM logins WHERE blacklisted_by_user = 0")
         .map_err(|e| ReadError::Unreadable(e.to_string()))?;

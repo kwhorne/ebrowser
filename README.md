@@ -183,8 +183,17 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       the clipboard after 90 seconds, or at quit, unless something else was copied since. Debug
       builds take `EBROWSER_TEST_OWNER=allow|deny` and `EBROWSER_TEST_PASTEBOARD=<name>`, so tests
       neither wait on Touch ID nor touch the real clipboard
+- [x] Cookies from Arc (Settings ▸ Import ▸ Cookies), to stay signed in: every profile's Cookies
+      database read from a copy, as Cra reads it: not expired, not partitioned under another site,
+      values decrypted with the same "Arc Safe Storage" key as the passwords (one Keychain prompt
+      for both), and from database version 24 checked against the SHA-256 of their host, which
+      proves the key. Where profiles share a cookie, the most recently used wins. They go into
+      WebKit's own cookie store, which every page uses: host-only ones stay host-only, domain ones
+      keep their dot, Secure, HttpOnly, SameSite and expiry come along (WebKit caps expiry at 400
+      days, as Chromium does); session cookies last until quit. Values are wiped from our memory
+      after, and never logged. `fixtures/make-arc-cookies.py` writes the made-up database
 - [ ] Passwords: a picker for several logins per site, passkeys; import from Chrome, Safari, Firefox, Dia;
-      Arc's cookies (staying signed in), history, Air Traffic Control routes and profiles
+      Arc's history, Air Traffic Control routes and profiles
 - [ ] Settings: Cra's Profiles, Shortcuts, Icon, Advanced, Privacy and Extensions panes
 - [ ] Easels, Boosts, ...
 - [ ] App bundle (`.app`), signing

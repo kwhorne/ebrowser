@@ -2,6 +2,7 @@
 //! Decisions live in ebrowser-core; this crate only wires them to AppKit and WebKit.
 
 mod command_bar;
+mod cookies;
 mod favicons;
 mod floating;
 mod icon_fetch;

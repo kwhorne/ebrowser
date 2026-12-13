@@ -949,9 +949,7 @@ define_class!(
                 _ => self.ivars().selected.get().and_then(|id| self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone()))),
             };
             if let Some(url) = url.filter(|u| !u.is_empty()) {
-                let board = NSPasteboard::generalPasteboard();
-                board.clearContents();
-                unsafe { board.setString_forType(&NSString::from_str(&url), NSPasteboardTypeString) };
+                ui::copy_text(&url);
             }
         }
 

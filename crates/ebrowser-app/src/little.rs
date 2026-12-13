@@ -20,6 +20,7 @@ use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 
 use crate::AppDelegate;
 use crate::ui::{self, FlippedView, rect};
+use ebrowser_core::palette::Rgba;
 
 /// Arc's Little Arc bar, measured at 2x.
 const BAR_HEIGHT: f64 = card::BAR_HEIGHT;
@@ -33,7 +34,10 @@ const OPEN_BUTTON_WIDTH: f64 = 170.0;
 pub struct Little {
     pub window: Retained<NSWindow>,
     pub(crate) page: Option<Retained<WKWebView>>,
-    /// The address pill: the host, or the whole address while it is edited.
+    /// The strip, the pill under the address, and the address: the host, or the whole address while
+    /// it is edited.
+    bar: Retained<FlippedView>,
+    pill: Retained<objc2_app_kit::NSBox>,
     field: Retained<NSTextField>,
     open_in: Retained<NSButton>,
     target: LittleWindowTarget,
@@ -107,6 +111,7 @@ impl AppDelegate {
         let b = content.bounds();
 
         let bar = FlippedView::new(mtm, rect(0.0, b.size.height - BAR_HEIGHT, b.size.width, BAR_HEIGHT));
+        bar.setWantsLayer(true);
         bar.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin);
         content.addSubview(&bar);
         let pill_w = (b.size.width - PILL_LEFT - PILL_GAP - OPEN_BUTTON_WIDTH - RIGHT_MARGIN).max(80.0);
@@ -139,7 +144,7 @@ impl AppDelegate {
         bar.addSubview(&open_in);
 
         let target = LittleWindowTarget::new(None, None);
-        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, field: field.clone(), open_in, target, promoted: false });
+        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, bar, pill, field: field.clone(), open_in, target, promoted: false });
         let index = self.ivars().little.windows.borrow().len() - 1;
         self.refresh_little_bar(index);
         window.makeKeyAndOrderFront(None);
@@ -236,6 +241,43 @@ impl AppDelegate {
             let t = unsafe { page.title() }.map(|s| s.to_string()).unwrap_or_default();
             l.window.setTitle(&NSString::from_str(if t.is_empty() { "Little Window" } else { &t }));
         }
+        // A new title takes the button's ink: it is drawn again for the strip.
+        let colour = l.page.as_deref().and_then(|p| self.page_bar_colour(p));
+        drop(windows);
+        self.colour_little_strip(index, colour);
+    }
+
+    /// The strip in its page's colour (Cra's LittleChromeTones): the page's colour across it, a wash for the
+    /// pill and ink that reads on it, and the window's buttons drawn for it. None: the window's own colours.
+    pub(crate) fn colour_little_strip(&self, index: usize, colour: Option<Retained<objc2_app_kit::NSColor>>) {
+        let windows = self.ivars().little.windows.borrow();
+        let Some(l) = windows.get(index) else { return };
+        let palette = self.palette();
+        let (fill, ink, pill, appearance) = match &colour {
+            Some(c) => {
+                let (r, g, b) = c
+                    .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
+                    .map(|c| (c.redComponent(), c.greenComponent(), c.blueComponent()))
+                    .unwrap_or((1.0, 1.0, 1.0));
+                let light = ebrowser_core::toolbar::is_light(r, g, b);
+                let ink = if light { Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.78 } } else { Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.88 } };
+                // Arc's pill: white 9 % on a dark strip, black 5 % on a light one.
+                let pill = if light { Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.05 } } else { Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.09 } };
+                let name = unsafe { if light { objc2_app_kit::NSAppearanceNameAqua } else { objc2_app_kit::NSAppearanceNameDarkAqua } };
+                (Some(c.clone()), ink, pill, objc2_app_kit::NSAppearance::appearanceNamed(name))
+            }
+            None => (None, palette.text_primary, palette.selected_fill, None),
+        };
+        if let Some(layer) = l.bar.layer() {
+            layer.setBackgroundColor(fill.as_ref().map(|c| c.CGColor()).as_deref());
+        }
+        // The rim around the page too.
+        l.window.setBackgroundColor(Some(&fill.unwrap_or_else(objc2_app_kit::NSColor::windowBackgroundColor)));
+        l.pill.setFillColor(&ui::ns_color(pill));
+        l.field.setTextColor(Some(&ui::ns_color(ink)));
+        let title = l.open_in.title().to_string();
+        ui::style_row_button(&l.open_in, &title, Some("arrow.up.forward.app"), ink, &NSFont::systemFontOfSize(12.0));
+        objc2_app_kit::NSAppearanceCustomization::setAppearance(&*l.window, appearance.as_deref());
     }
 
     /// The "Open in" button's menu, for the Little Window numbered `window`: the spaces to move

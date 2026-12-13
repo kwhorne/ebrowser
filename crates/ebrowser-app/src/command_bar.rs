@@ -29,6 +29,8 @@ pub enum BarMode {
     CurrentTab,
     /// ⌃⇧=: a page opens in a new pane beside the tab shown; a tab chosen joins it.
     Split,
+    /// The Peek bar's address: a page opens in the Peek.
+    Peek,
 }
 
 #[derive(Default)]
@@ -153,12 +155,17 @@ impl AppDelegate {
         scrim.addSubview(&panel);
         content.addSubview(&scrim);
 
-        let address = (mode == BarMode::CurrentTab)
-            .then(|| self.ivars().selected.get())
-            .flatten()
-            .and_then(|id| self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone())))
-            .filter(|u| u != crate::NEW_TAB_URL);
-        let mode = if address.is_some() || mode != BarMode::CurrentTab { mode } else { BarMode::NewTab };
+        let address = match mode {
+            BarMode::CurrentTab => self
+                .ivars()
+                .selected
+                .get()
+                .and_then(|id| self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone()))),
+            BarMode::Peek => self.peek_page().and_then(|p| unsafe { p.URL() }).and_then(|u| u.absoluteString()).map(|s| s.to_string()),
+            _ => None,
+        }
+        .filter(|u| u != crate::NEW_TAB_URL);
+        let mode = if address.is_some() || !matches!(mode, BarMode::CurrentTab | BarMode::Peek) { mode } else { BarMode::NewTab };
         *self.ivars().bar_state.borrow_mut() = BarState { mode, showing_address: address.is_some(), ..Default::default() };
         *self.ivars().bar.borrow_mut() = Some(scrim);
         *self.ivars().bar_panel.borrow_mut() = Some(panel);
@@ -408,6 +415,12 @@ impl AppDelegate {
 
     /// A page from the bar: in the tab shown for ⌘L, else in a new tab.
     fn open_url(&self, url: &str, mode: BarMode) {
+        if mode == BarMode::Peek
+            && let Some(page) = self.peek_page()
+        {
+            crate::load(&page, url);
+            return;
+        }
         match (mode, self.ivars().selected.get()) {
             (BarMode::CurrentTab, Some(tab)) => self.navigate(tab, url),
             (BarMode::Split, Some(_)) => self.open_in_new_pane(url),

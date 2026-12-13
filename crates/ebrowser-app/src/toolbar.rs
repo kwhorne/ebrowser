@@ -1,6 +1,7 @@
 //! Arc's toolbar above the page (View ▸ Show Toolbar, ⇧⌘D): one bar per pane, ← → ↻ on the left,
 //! the site in the middle, Split View or close on the right (ebrowser-core::toolbar decides which).
-//! The bar takes its page's colour, as WebKit has it under the page.
+//! A Peek's card has the same bar always (Arc's Peek card bar), and a Little Window's strip takes its
+//! page's colour too. Each bar takes its page's colour, read off the page's top-right corner.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -10,7 +11,7 @@ use objc2::runtime::AnyObject;
 use block2::RcBlock;
 use objc2::{AnyThread, DefinedClass, Message, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSImage, NSFont, NSFontWeightMedium, NSImageSymbolConfiguration, NSLineBreakMode,
+    NSAccessibility, NSAutoresizingMaskOptions, NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSImage, NSFont, NSFontWeightMedium, NSImageSymbolConfiguration, NSLineBreakMode,
     NSTextAlignment,
 };
 use objc2_foundation::NSString;
@@ -28,8 +29,16 @@ use crate::ui::{self, FlippedView, rect};
 pub struct ToolbarIvars {
     /// The shown panes' bars.
     bars: RefCell<HashMap<Id, Retained<FlippedView>>>,
-    /// Each tab's bar colour, read off its page once it loaded, in the snapshot's own colour space.
-    colours: RefCell<HashMap<Id, Retained<NSColor>>>,
+    /// Each page's bar colour, read off it once it loaded, by the page's address in memory: tabs',
+    /// the Peek's and Little Windows' alike.
+    colours: RefCell<HashMap<usize, Retained<NSColor>>>,
+}
+
+/// What a press on the Peek's bar names instead of a tab.
+const PEEK_MARK: &str = "peek";
+
+fn page_key(page: &WKWebView) -> usize {
+    page as *const WKWebView as usize
 }
 
 /// The button tags: what a press does.
@@ -41,6 +50,7 @@ const STOP: isize = 4;
 const ADD_SPLIT: isize = 5;
 const CLOSE_PANE: isize = 6;
 const ADDRESS: isize = 7;
+const COPY: isize = 8;
 
 /// The bar's top corners, in a flipped view's layer.
 fn top_corners() -> CACornerMask {
@@ -84,7 +94,7 @@ impl AppDelegate {
     /// Arc's bar colour: the page's top-right corner, read once the load ends (Cra's ToolbarSample, a
     /// 2 × 12 pt patch). Arc ignores theme-color, and doesn't read again on scroll.
     pub(crate) fn sample_toolbar_colour(&self, page: &WKWebView) {
-        let Some(id) = self.ivars().pages.borrow().iter().find(|(_, p)| ***p == *page).map(|(id, _)| *id) else { return };
+        let key = page_key(page);
         let width = page.frame().size.width;
         if width < toolbar::SAMPLE_WIDTH {
             return;
@@ -98,7 +108,7 @@ impl AppDelegate {
         let block = RcBlock::new(move |image: *mut NSImage, _error: *mut objc2_foundation::NSError| {
             let Some(image) = (unsafe { image.as_ref() }) else { return };
             let Some(colour) = snapshot_colour(image) else { return };
-            this.ivars().toolbar.colours.borrow_mut().insert(id, colour);
+            this.ivars().toolbar.colours.borrow_mut().insert(key, colour);
             this.refresh_toolbars();
         });
         unsafe { page.takeSnapshotWithConfiguration_completionHandler(Some(&config), &block) };
@@ -121,8 +131,25 @@ impl AppDelegate {
         self.layout_panes();
     }
 
-    /// Makes, fills and colours the shown panes' bars; takes away the rest.
+    /// A page's bar colour: white until it has been read, as Arc's bar is.
+    pub(crate) fn page_bar_colour(&self, page: &WKWebView) -> Option<Retained<NSColor>> {
+        self.ivars().toolbar.colours.borrow().get(&page_key(page)).cloned()
+    }
+
+    /// Every bar: the panes', the Peek's and the Little Windows' strips.
     pub(crate) fn refresh_toolbars(&self) {
+        {
+            // Closed pages' colours go with them.
+            let watched: Vec<usize> = self.ivars().watched_pages.borrow().iter().map(|p| page_key(p)).collect();
+            self.ivars().toolbar.colours.borrow_mut().retain(|k, _| watched.contains(k));
+        }
+        self.refresh_pane_bars();
+        self.refresh_peek_bar();
+        self.refresh_little_strips();
+    }
+
+    /// Makes, fills and colours the shown panes' bars; takes away the rest.
+    fn refresh_pane_bars(&self) {
         let Some(area) = self.ivars().page_area.borrow().clone() else { return };
         let shown = if self.toolbar_shown() { self.ivars().split.shown.borrow().clone() } else { Vec::new() };
         let mut bars = self.ivars().toolbar.bars.borrow_mut();
@@ -133,11 +160,6 @@ impl AppDelegate {
             }
             keep
         });
-        {
-            // Closed tabs' colours go with them.
-            let pages = self.ivars().pages.borrow();
-            self.ivars().toolbar.colours.borrow_mut().retain(|id, _| pages.contains_key(id));
-        }
         let mtm = self.mtm();
         let selected = self.ivars().selected.get();
         let in_split = shown.len() > 1;
@@ -164,13 +186,14 @@ impl AppDelegate {
                 can_go_forward: unsafe { page.canGoForward() },
                 loading: unsafe { page.isLoading() },
             };
-            // White until the page has been read, as Arc's bar is.
-            let colour = self.ivars().toolbar.colours.borrow().get(id).cloned().unwrap_or_else(NSColor::whiteColor);
-            self.fill_toolbar(&bar, *id, &Composition::new(pane), &toolbar::address_text(url.as_deref()), colour);
+            let colour = self.page_bar_colour(&page).unwrap_or_else(NSColor::whiteColor);
+            self.fill_bar(&bar, &id.to_string(), &Composition::new(pane), &toolbar::address_text(url.as_deref()), colour, false);
         }
     }
 
-    fn fill_toolbar(&self, bar: &FlippedView, id: Id, c: &Composition, address: &str, colour: Retained<NSColor>) {
+    /// Fills a bar for the page `mark` names (a tab's id, or the Peek). `copy`: Arc's copy-link glyph
+    /// before the address, as the Peek card has it.
+    pub(crate) fn fill_bar(&self, bar: &FlippedView, mark: &str, c: &Composition, address: &str, colour: Retained<NSColor>, copy: bool) {
         let mtm = self.mtm();
         for sub in bar.subviews().iter() {
             sub.removeFromSuperview();
@@ -184,8 +207,8 @@ impl AppDelegate {
         let dim = Rgba { a: 0.3, ..ink };
         let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(15.5, unsafe { NSFontWeightMedium });
         let width = bar.frame().size.width;
-        let mark = id.to_string();
-        let button = |item: &Item, x: f64, size: f64| {
+        let mark = mark.to_string();
+        let button = |item: &Item, x: f64, size: f64| -> Option<Retained<NSButton>> {
             let (symbol, tag, enabled, label) = match *item {
                 Item::ToggleSidebar => ("sidebar.left", TOGGLE, true, "Show Sidebar"),
                 Item::Back { enabled } => ("arrow.left", BACK, enabled, "Go Back"),
@@ -194,8 +217,9 @@ impl AppDelegate {
                 Item::Reload { loading: false, enabled } => ("arrow.clockwise", RELOAD, enabled, "Reload"),
                 Item::AddSplit => ("square.split.2x1", ADD_SPLIT, true, "Add Split View"),
                 Item::ClosePane => ("xmark", CLOSE_PANE, true, "Close this Split Pane"),
+                Item::CopyLink => ("link", COPY, true, "Copy Link"),
             };
-            let Some(image) = ui::symbol(symbol).and_then(|i| i.imageWithSymbolConfiguration(&config)) else { return };
+            let image = ui::symbol(symbol).and_then(|i| i.imageWithSymbolConfiguration(&config))?;
             let b = unsafe { NSButton::buttonWithImage_target_action(&image, Some(self.as_any()), Some(sel!(toolbarButton:)), mtm) };
             b.setBordered(false);
             b.setTag(tag);
@@ -206,6 +230,7 @@ impl AppDelegate {
             ui::mark_control(&b, &mark);
             b.setFrame(rect(x, (toolbar::HEIGHT - size) / 2.0, size, size));
             bar.addSubview(&b);
+            Some(b)
         };
         for (i, item) in c.left.iter().enumerate() {
             let x = toolbar::LEFT_START + i as f64 * toolbar::LEFT_PITCH + (toolbar::LEFT_PITCH - toolbar::BUTTON) / 2.0;
@@ -230,7 +255,16 @@ impl AppDelegate {
         field.setAccessibilityLabel(Some(&NSString::from_str("Address")));
         ui::mark_control(&field, &mark);
         field.setFrame(rect(x, (toolbar::HEIGHT - 22.0) / 2.0, text_width, 22.0));
+        // Kept centred while the bar grows (a Peek's card opening).
+        let centred = NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMaxXMargin;
+        field.setAutoresizingMask(centred);
         bar.addSubview(&field);
+        if copy
+            && !placeholder
+            && let Some(b) = button(&Item::CopyLink, x - toolbar::BUTTON + 4.0, toolbar::BUTTON)
+        {
+            b.setAutoresizingMask(centred);
+        }
     }
 
     /// Lays a pane out under its bar: `card` is the pane's whole place. Returns the page's frame.
@@ -262,9 +296,13 @@ impl AppDelegate {
 
     /// A press on a bar: its pane takes the focus first, as a click in the page would.
     pub(crate) fn toolbar_pressed(&self, sender: &AnyObject) {
-        let Some(id) = ui::marked_id(sender) else { return };
         let Some(button) = sender.downcast_ref::<NSButton>() else { return };
         let tag = button.tag();
+        if ui::mark_of(sender).as_deref() == Some(PEEK_MARK) {
+            self.peek_bar_pressed(tag);
+            return;
+        }
+        let Some(id) = ui::marked_id(sender) else { return };
         if tag == TOGGLE {
             self.toggle_sidebar();
             return;
@@ -273,19 +311,76 @@ impl AppDelegate {
             self.select(id);
         }
         let page = self.ivars().pages.borrow().get(&id).cloned();
+        if !page.as_deref().is_some_and(|p| navigate(p, tag)) {
+            match tag {
+                ADD_SPLIT => self.add_split_view(),
+                CLOSE_PANE => self.close_split_pane(),
+                ADDRESS => self.open_command_bar(crate::command_bar::BarMode::CurrentTab),
+                _ => {}
+            }
+        }
+    }
+
+    // MARK: Peek
+
+    /// The Peek card's bar: ← → ↻ from its edge and the address centred with its copy-link glyph, in
+    /// the page's colour (Arc 1.171's Peek card). Always shown, toolbar or not.
+    pub(crate) fn refresh_peek_bar(&self) {
+        let Some((bar, page)) = self.peek_bar() else { return };
+        let url = unsafe { page.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string());
+        let c = Composition {
+            left: vec![
+                Item::Back { enabled: unsafe { page.canGoBack() } },
+                Item::Forward { enabled: unsafe { page.canGoForward() } },
+                Item::Reload { loading: unsafe { page.isLoading() }, enabled: true },
+            ],
+            right: Vec::new(),
+        };
+        let colour = self.page_bar_colour(&page).unwrap_or_else(NSColor::whiteColor);
+        self.fill_bar(&bar, PEEK_MARK, &c, &toolbar::address_text(url.as_deref()), colour, true);
+    }
+
+    fn peek_bar_pressed(&self, tag: isize) {
+        let Some(page) = self.peek_page() else { return };
+        if navigate(&page, tag) {
+            return;
+        }
         match tag {
-            BACK => page.map(|p| unsafe { p.goBack() }).map(|_| ()).unwrap_or(()),
-            FORWARD => page.map(|p| unsafe { p.goForward() }).map(|_| ()).unwrap_or(()),
-            RELOAD => page.map(|p| unsafe { p.reload() }).map(|_| ()).unwrap_or(()),
-            STOP => {
-                if let Some(p) = page {
-                    unsafe { p.stopLoading() };
+            ADDRESS => self.open_command_bar(crate::command_bar::BarMode::Peek),
+            COPY => {
+                if let Some(url) = unsafe { page.URL() }.and_then(|u| u.absoluteString()) {
+                    ui::copy_text(&url.to_string());
+                    self.show_toast("Copied Link", None);
                 }
             }
-            ADD_SPLIT => self.add_split_view(),
-            CLOSE_PANE => self.close_split_pane(),
-            ADDRESS => self.open_command_bar(crate::command_bar::BarMode::CurrentTab),
             _ => {}
         }
     }
+
+    // MARK: Little Windows
+
+    /// Each Little Window's strip in its page's colour, with ink that reads on it; the window's own
+    /// colours until the page has been read.
+    fn refresh_little_strips(&self) {
+        let count = self.ivars().little.windows.borrow().len();
+        for i in 0..count {
+            let page = self.little_page(i);
+            let colour = page.as_deref().and_then(|p| self.page_bar_colour(p));
+            self.colour_little_strip(i, colour);
+        }
+    }
+}
+
+/// ← → ↻ and ✕ on a page; false for any other button.
+fn navigate(page: &WKWebView, tag: isize) -> bool {
+    unsafe {
+        match tag {
+            BACK => drop(page.goBack()),
+            FORWARD => drop(page.goForward()),
+            RELOAD => drop(page.reload()),
+            STOP => page.stopLoading(),
+            _ => return false,
+        }
+    }
+    true
 }

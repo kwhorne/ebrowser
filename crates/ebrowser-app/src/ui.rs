@@ -342,3 +342,10 @@ pub fn after(delay: std::time::Duration, f: impl FnOnce() + 'static) {
     });
     unsafe { objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(delay.as_secs_f64(), false, &block) };
 }
+
+/// Puts `text` on the general pasteboard.
+pub fn copy_text(text: &str) {
+    let board = objc2_app_kit::NSPasteboard::generalPasteboard();
+    board.clearContents();
+    unsafe { board.setString_forType(&NSString::from_str(text), objc2_app_kit::NSPasteboardTypeString) };
+}

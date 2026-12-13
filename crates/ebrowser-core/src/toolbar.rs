@@ -44,6 +44,8 @@ pub enum Item {
     Reload { loading: bool, enabled: bool },
     AddSplit,
     ClosePane,
+    /// Arc's copy-link glyph before a Peek card's address.
+    CopyLink,
 }
 
 /// Which buttons a pane's bar carries, in order.

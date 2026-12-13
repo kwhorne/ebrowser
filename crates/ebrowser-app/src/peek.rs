@@ -34,6 +34,8 @@ impl Default for PeekIvars {
 struct PeekState {
     page: Retained<WKWebView>,
     card: Retained<NSView>,
+    /// Arc's Peek card bar, over the page at the card's top.
+    bar: Retained<crate::ui::FlippedView>,
     column: Retained<NSView>,
     veil: Retained<PeekVeil>,
     source_tab: Option<Id>,
@@ -139,9 +141,16 @@ impl AppDelegate {
             layer.setCornerRadius(layout::CORNER_RADIUS);
             layer.setMasksToBounds(true);
         }
-        page.setFrame(card.bounds());
+        let cb = card.bounds();
+        let bar_height = ebrowser_core::toolbar::HEIGHT;
+        page.setFrame(rect(0.0, 0.0, cb.size.width, (cb.size.height - bar_height).max(0.0)));
         page.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         card.addSubview(&page);
+        // Laid out for the card it grows to; its views keep their places as it grows.
+        let bar = crate::ui::FlippedView::new(mtm, rect(0.0, (cb.size.height - bar_height).max(0.0), cb.size.width, bar_height));
+        bar.setWantsLayer(true);
+        bar.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin);
+        card.addSubview(&bar);
 
         // Close, Expand and Add To Split: dark pills with white glyphs.
         let buttons = layout::buttons(card_rect);
@@ -182,7 +191,8 @@ impl AppDelegate {
         }
         window.makeFirstResponder(Some(&page));
         *self.ivars().peek.state.borrow_mut() =
-            Some(PeekState { page: page.clone(), card, column, veil, source_tab, source, card_rect, timer: None, closing: false });
+            Some(PeekState { page: page.clone(), card, bar, column, veil, source_tab, source, card_rect, timer: None, closing: false });
+        self.refresh_peek_bar();
         self.animate_peek(false);
         Some(page)
     }
@@ -240,6 +250,9 @@ impl AppDelegate {
             }
             if closing {
                 self.remove_peek();
+            } else {
+                // Its groups and address placed for the card it grew to.
+                self.refresh_peek_bar();
             }
         }
     }
@@ -365,6 +378,15 @@ impl AppDelegate {
         if let (Some(first), Some(last)) = (b.first(), b.last()) {
             s.column.setFrame(rect(first.x, last.y, first.width, first.max_y() - last.y));
         }
+        drop(state);
+        self.refresh_peek_bar();
+    }
+
+    /// The Peek's bar and page, while it is open and not on its way out.
+    pub(crate) fn peek_bar(&self) -> Option<(Retained<crate::ui::FlippedView>, Retained<WKWebView>)> {
+        let state = self.ivars().peek.state.try_borrow().ok()?;
+        let s = state.as_ref().filter(|s| !s.closing)?;
+        Some((s.bar.clone(), s.page.clone()))
     }
 }
 

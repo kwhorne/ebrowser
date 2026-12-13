@@ -427,6 +427,8 @@ impl AppDelegate {
             controller
         });
         unsafe { config.setUserContentController(controller) };
+        // A page's own full screen (a video's button, slides): WebKit's, in a window of its own.
+        unsafe { config.preferences().setElementFullscreenEnabled(true) };
         config
     }
 

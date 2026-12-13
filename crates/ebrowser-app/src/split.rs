@@ -162,7 +162,20 @@ impl AppDelegate {
             *self.ivars().split.dividers.borrow_mut() = dividers;
             *self.ivars().split.shown.borrow_mut() = panes;
         }
+        self.round_panes();
         self.layout_panes();
+    }
+
+    /// The pages' corners: square for one page filling the screen in full screen.
+    pub(crate) fn round_panes(&self) {
+        let shown = self.ivars().split.shown.borrow().clone();
+        let radius = ebrowser_core::full_screen::page_corner_radius(self.full_screen(), self.sidebar_visible(), shown.len(), CORNER);
+        let pages = self.ivars().pages.borrow();
+        for id in &shown {
+            if let Some(layer) = pages.get(id).and_then(|p| p.layer()) {
+                layer.setCornerRadius(radius);
+            }
+        }
     }
 
     /// Nothing on screen.
@@ -205,8 +218,11 @@ impl AppDelegate {
         let selected = self.ivars().selected.get();
         let several = layout.panes.len() > 1;
         let pages = self.ivars().pages.borrow();
+        let area = self.ivars().page_area.borrow().clone();
+        // A page in its own full screen is in WebKit's window until it is back: left alone.
+        let here = |page: &&Retained<objc2_web_kit::WKWebView>| unsafe { page.superview() }.is_some_and(|s| area.as_deref() == Some(&*s));
         for (id, _) in &layout.panes {
-            if let (Some(page), Some(f)) = (pages.get(id), result.frames.get(id)) {
+            if let (Some(page), Some(f)) = (pages.get(id).filter(here), result.frames.get(id)) {
                 page.setFrame(rect(f.x, f.y, f.width, f.height));
             }
         }

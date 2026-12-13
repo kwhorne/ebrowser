@@ -5,6 +5,7 @@ mod command_bar;
 mod cookies;
 mod favicons;
 mod floating;
+mod full_screen;
 mod icon_fetch;
 mod drag;
 mod library;
@@ -23,6 +24,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
+use ebrowser_core::full_screen::FullScreenEvent;
 use ebrowser_core::archive::{ArchiveReason, AutoArchiveNotice, HistoryEntry, RankingData};
 use ebrowser_core::command_bar::History;
 use ebrowser_core::spaces::renamed_title;
@@ -124,6 +126,8 @@ struct Ivars {
     settings_ui: settings::SettingsIvars,
     /// Links from other apps, and the default browser.
     links: system::LinkIvars,
+    /// macOS full screen.
+    full: full_screen::FullScreenIvars,
 }
 
 define_class!(
@@ -200,6 +204,41 @@ define_class!(
     unsafe impl NSWindowDelegate for AppDelegate {
         /// Minimized, the window isn't shown: the watch on its left edge stops, and starts again
         /// when it comes back.
+        #[unsafe(method(windowWillEnterFullScreen:))]
+        fn window_will_enter_full_screen(&self, note: &NSNotification) {
+            self.full_screen_note(note, FullScreenEvent::WillEnter);
+        }
+
+        #[unsafe(method(windowDidEnterFullScreen:))]
+        fn window_did_enter_full_screen(&self, note: &NSNotification) {
+            self.full_screen_note(note, FullScreenEvent::DidEnter);
+        }
+
+        #[unsafe(method(windowDidFailToEnterFullScreen:))]
+        fn window_did_fail_to_enter_full_screen(&self, window: &NSWindow) {
+            self.window_full_screen(window, FullScreenEvent::DidFailToEnter);
+        }
+
+        #[unsafe(method(windowWillExitFullScreen:))]
+        fn window_will_exit_full_screen(&self, note: &NSNotification) {
+            self.full_screen_note(note, FullScreenEvent::WillExit);
+        }
+
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn window_did_exit_full_screen(&self, note: &NSNotification) {
+            self.full_screen_note(note, FullScreenEvent::DidExit);
+        }
+
+        #[unsafe(method(windowDidFailToExitFullScreen:))]
+        fn window_did_fail_to_exit_full_screen(&self, window: &NSWindow) {
+            self.window_full_screen(window, FullScreenEvent::DidFailToExit);
+        }
+
+        #[unsafe(method(windowShouldClose:))]
+        fn window_should_close_action(&self, window: &NSWindow) -> bool {
+            self.window_should_close(window)
+        }
+
         #[unsafe(method(windowDidMiniaturize:))]
         fn window_did_miniaturize(&self, _note: &NSNotification) {
             self.update_edge_watch();
@@ -368,10 +407,12 @@ define_class!(
         /// after the navigation finished, and pages change it as they go (unread counts).
         #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
         fn observe_value(&self, key_path: Option<&NSString>, object: Option<&AnyObject>, _change: Option<&AnyObject>, _context: *mut std::ffi::c_void) {
-            if key_path.is_some_and(|k| k.to_string() == "title")
-                && let Some(page) = object.and_then(|o| o.downcast_ref::<WKWebView>()) {
-                    self.title_changed(page);
-                }
+            let Some(page) = object.and_then(|o| o.downcast_ref::<WKWebView>()) else { return };
+            match key_path.map(|k| k.to_string()).as_deref() {
+                Some("title") => self.title_changed(page),
+                Some("fullscreenState") => self.page_full_screen_changed(page),
+                _ => {}
+            }
         }
 
         #[unsafe(method(addressEntered:))]
@@ -1119,6 +1160,7 @@ impl AppDelegate {
             None => self.show_no_tab(),
         }
         NSApplication::sharedApplication(self.mtm()).activate();
+        self.restore_full_screen(window.full_screen);
         // The pass at launch is announced once the window shows.
         self.note_auto_archived(archived);
     }
@@ -1154,7 +1196,7 @@ impl AppDelegate {
         f.size.width = width;
         // Hidden and tucked away left of the window: it stays wholly off as it widens.
         if !self.sidebar_visible() && !self.ivars().float.out.get() {
-            f.origin.x = -width - 2.0 * ebrowser_core::floating::geometry::MARGIN;
+            f.origin.x = floating::tucked_x(width);
         }
         sidebar.setFrame(f);
         if self.sidebar_visible() {
@@ -1235,10 +1277,12 @@ impl AppDelegate {
 
     /// windows.json, with the window's frame as it is now.
     fn save_windows(&self) {
-        let frame = self.ivars().window.borrow().as_ref().map(|w| w.frame());
+        let frame = self.ivars().window.borrow().as_ref().map(|w| self.frame_to_save(w.frame()));
+        let full_screen = self.full_screen();
         let id = self.ivars().window_id.get();
         let mut prefs = self.ivars().prefs.borrow_mut();
         if let (Some(frame), Some(window)) = (frame, id.and_then(|id| prefs.window_mut(id))) {
+            window.full_screen = full_screen;
             window.frame = Some(
                 FrameRect { x: frame.origin.x, y: frame.origin.y, width: frame.size.width, height: frame.size.height }.to_ns_string(),
             );
@@ -1442,6 +1486,7 @@ impl AppDelegate {
             let observer: &NSObject = self;
             unsafe {
                 page.addObserver_forKeyPath_options_context(observer, &NSString::from_str("title"), NSKeyValueObservingOptions::New, std::ptr::null_mut());
+                page.addObserver_forKeyPath_options_context(observer, &NSString::from_str("fullscreenState"), NSKeyValueObservingOptions::New, std::ptr::null_mut());
             }
             watched.push(page.retain());
         }
@@ -1488,7 +1533,10 @@ impl AppDelegate {
         };
         if watched.is_some() {
             let observer: &NSObject = self;
-            unsafe { page.removeObserver_forKeyPath(observer, &NSString::from_str("title")) };
+            unsafe {
+                page.removeObserver_forKeyPath(observer, &NSString::from_str("title"));
+                page.removeObserver_forKeyPath(observer, &NSString::from_str("fullscreenState"));
+            }
         }
         page.removeFromSuperview();
         self.forget_logins_for_page(page);
@@ -1928,6 +1976,10 @@ impl AppDelegate {
         add_item(mtm, &file, "New Folder", Some(sel!(newFolder:)), "", NSEventModifierFlags::empty());
         add_item(mtm, &file, "Open Location", Some(sel!(openLocation:)), "l", cmd);
         add_item(mtm, &file, "Close Tab", Some(sel!(closeTab:)), "w", cmd);
+        // Cra's Close Window ⇧⌘W: the key window's own close, so a window in full screen leaves
+        // it first (windowShouldClose:).
+        let close_window = add_item(mtm, &file, "Close Window", Some(sel!(performClose:)), "w", shift_cmd);
+        unsafe { close_window.setTarget(None) };
         add_item(mtm, &file, "Reopen Closed Tab", Some(sel!(reopenClosedTab:)), "t", shift_cmd);
 
         // Without an Edit menu, ⌘C, ⌘V and the rest don't reach text fields.
@@ -1941,6 +1993,10 @@ impl AppDelegate {
 
         let view = submenu(mtm, &bar, "View");
         add_item(mtm, &view, "Hide Sidebar", Some(sel!(hideOrShowSidebar:)), "s", cmd);
+        view.addItem(&NSMenuItem::separatorItem(mtm));
+        // macOS's own action: the key window answers, and names it Enter or Exit Full Screen.
+        let full = add_item(mtm, &view, "Enter Full Screen", Some(sel!(toggleFullScreen:)), "f", cmd | NSEventModifierFlags::Control);
+        unsafe { full.setTarget(None) };
         view.addItem(&NSMenuItem::separatorItem(mtm));
         add_item(mtm, &view, "Reload Page", Some(sel!(reloadPage:)), "r", cmd);
         add_item(mtm, &view, "Back", Some(sel!(goBack:)), "[", cmd);

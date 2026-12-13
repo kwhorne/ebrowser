@@ -54,6 +54,14 @@ fn app_delegate(mtm: MainThreadMarker) -> Option<Retained<AppDelegate>> {
     Some(any.downcast_ref::<AppDelegate>()?.retain())
 }
 
+/// How far left of the window the hidden sidebar waits: past its own margin and its shadow (radius
+/// 12), which would otherwise show on a page that fills the screen in full screen.
+pub(crate) fn tucked_x(width: f64) -> f64 {
+    -width - 2.0 * geometry::MARGIN - SHADOW_CLEARANCE
+}
+
+const SHADOW_CLEARANCE: f64 = 40.0;
+
 fn window_buttons(window: &NSWindow, hidden: bool) {
     for b in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
         if let Some(button) = window.standardWindowButton(b) {
@@ -106,7 +114,8 @@ impl AppDelegate {
             self.ivars().float.out.set(true);
         }
         let out = !docked && self.ivars().float.out.get();
-        let inset = crate::PAGE_INSET;
+        // In full screen with the sidebar hidden, the page fills the screen (Cra's CardFill).
+        let inset = if ebrowser_core::full_screen::page_fills_window(self.full_screen(), docked) { 0.0 } else { crate::PAGE_INSET };
         if docked {
             page_area.setFrame(rect(width, inset, (w - width - inset).max(0.0), (h - 2.0 * inset).max(0.0)));
             sidebar.setFrame(rect(0.0, 0.0, width, h));
@@ -123,7 +132,7 @@ impl AppDelegate {
         } else if out {
             rect(m, m, width, h - 2.0 * m)
         } else {
-            rect(-width - 2.0 * m, m, width, h - 2.0 * m)
+            rect(tucked_x(width), m, width, h - 2.0 * m)
         };
         if animated && !docked {
             let duration = if out { REVEAL_DURATION } else { geometry::HIDE_DURATION };
@@ -136,7 +145,8 @@ impl AppDelegate {
         } else {
             sidebar.setFrame(target);
         }
-        window_buttons(&window, window_buttons_hidden(!docked && !out, false, false));
+        window_buttons(&window, window_buttons_hidden(!docked && !out, self.full_screen(), self.leaving_full_screen()));
+        self.round_panes();
         if let Some(handle) = self.ivars().drag.handle.borrow().as_ref() {
             handle.setHidden(!docked || self.library_page().is_some());
         }

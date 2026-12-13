@@ -11,6 +11,7 @@ pub mod command_bar;
 pub mod drag;
 pub mod favicon;
 pub mod floating;
+pub mod full_screen;
 pub mod import;
 pub mod library;
 pub mod peek;

@@ -29,6 +29,8 @@ pub(crate) struct GlyphLayers {
     front_shade_mask: Retained<CAShapeLayer>,
     front_hole: Retained<CAShapeLayer>,
     mark: Retained<CALayer>,
+    /// The icon alone in the glyph's place (More folder icons' Replace Folder).
+    alone: Retained<CALayer>,
 }
 
 pub(crate) struct GlyphIvars {
@@ -96,6 +98,7 @@ impl FolderGlyph {
             front_shade_mask: CAShapeLayer::new(),
             front_hole: CAShapeLayer::new(),
             mark: CALayer::new(),
+            alone: CALayer::new(),
         };
         let this = Self::alloc(mtm).set_ivars(GlyphIvars { layers, expanded: Cell::new(expanded) });
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
@@ -138,6 +141,9 @@ impl FolderGlyph {
         l.icon.addSublayer(&l.back_holder);
         l.icon.addSublayer(&l.front);
         l.mark.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResizeAspect });
+        l.alone.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResizeAspect });
+        l.alone.setHidden(true);
+        l.icon.addSublayer(&l.alone);
         if let Some(root) = self.layer() {
             root.addSublayer(&l.icon);
         }
@@ -164,6 +170,7 @@ impl FolderGlyph {
             &l.front_shade_mask,
             &l.front_hole,
             &l.mark,
+            &l.alone,
         ] {
             layer.setContentsScale(scale);
         }
@@ -223,11 +230,13 @@ impl FolderGlyph {
         let side = (fb.size.width.min(fb.size.height) - 2.5).max(0.0);
         l.mark.setBounds(cg((0.0, 0.0, side, side)));
         l.mark.setPosition(CGPoint::new(fb.size.width / 2.0, fb.size.height / 2.0));
+        l.alone.setFrame(cg((0.0, 0.0, w, h)));
         CATransaction::commit();
     }
 
-    /// The panels' colours and the mark (the folder's icon drawn in its colour, None for none).
-    pub(crate) fn colour(&self, tint: &NSColor, fill: &NSColor, back: &NSColor, mark: Option<&NSImage>) {
+    /// The panels' colours and the mark (the folder's icon drawn in its colour, None for none); with
+    /// `replaces` the mark stands alone in the glyph's 16 pt square and the folder isn't drawn.
+    pub(crate) fn colour(&self, tint: &NSColor, fill: &NSColor, back: &NSColor, mark: Option<&NSImage>, replaces: bool) {
         let l = &self.ivars().layers;
         CATransaction::begin();
         CATransaction::setDisableActions(true);
@@ -236,8 +245,15 @@ impl FolderGlyph {
         for s in [&l.back, &l.front_panel] {
             s.setStrokeColor(Some(&tint.CGColor()));
         }
-        unsafe { l.mark.setContents(mark.map(|m| m as &AnyObject)) };
-        l.mark.setHidden(mark.is_none());
+        let replaced = replaces && mark.is_some();
+        unsafe {
+            l.mark.setContents(mark.filter(|_| !replaced).map(|m| m as &AnyObject));
+            l.alone.setContents(mark.filter(|_| replaced).map(|m| m as &AnyObject));
+        }
+        l.mark.setHidden(mark.is_none() || replaced);
+        l.alone.setHidden(!replaced);
+        l.back_holder.setHidden(replaced);
+        l.front.setHidden(replaced);
         CATransaction::commit();
     }
 

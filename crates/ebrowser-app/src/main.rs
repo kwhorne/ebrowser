@@ -139,6 +139,8 @@ struct Ivars {
     space_header: RefCell<Option<Retained<NSButton>>>,
     /// Whether each folder's glyph was last drawn open, so a rebuilt row turns it.
     folder_glyphs: RefCell<std::collections::HashMap<Id, bool>>,
+    /// Each folder row's glyph as last built, to redraw it in place.
+    folder_glyph_views: RefCell<std::collections::HashMap<Id, Retained<folder_glyph::FolderGlyph>>>,
     logins: passwords::LoginIvars,
     settings_ui: settings::SettingsIvars,
     /// Links from other apps, and the default browser.
@@ -1166,6 +1168,11 @@ define_class!(
         #[unsafe(method(iconPickerTab:))]
         fn icon_picker_tab(&self, sender: &NSSegmentedControl) {
             self.icon_picker_tab_chosen(sender.selectedSegment());
+        }
+
+        #[unsafe(method(iconPickerPlace:))]
+        fn icon_picker_place_chosen(&self, sender: &NSSegmentedControl) {
+            self.icon_picker_place(sender.selectedSegment() == 1);
         }
 
         #[unsafe(method(iconPickerRemove:))]

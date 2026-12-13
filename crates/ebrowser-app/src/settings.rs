@@ -25,7 +25,7 @@ use crate::ui::{FlippedView, label, rect};
 use crate::{AppDelegate, data_folder, home_directory};
 
 const WIDTH: f64 = 620.0;
-const HEIGHT: f64 = 460.0;
+const HEIGHT: f64 = 520.0;
 const LEFT: f64 = 32.0;
 
 pub const ENGINES: [SearchEngine; 5] = [SearchEngine::Google, SearchEngine::Duckduckgo, SearchEngine::Bing, SearchEngine::Kagi, SearchEngine::Startpage];
@@ -41,10 +41,11 @@ pub enum Switch {
     AutoHideToolbar = 5,
     AutoHidePeekBar = 6,
     AutoHideLittleStrip = 7,
+    MoreFolderIcons = 8,
 }
 
 impl Switch {
-    const ALL: [Switch; 7] = [
+    const ALL: [Switch; 8] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -52,6 +53,7 @@ impl Switch {
         Switch::AutoHideToolbar,
         Switch::AutoHidePeekBar,
         Switch::AutoHideLittleStrip,
+        Switch::MoreFolderIcons,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -288,13 +290,16 @@ impl AppDelegate {
         let after = AutoArchiveThreshold::ALL.iter().position(|t| *t == settings.auto_archive).unwrap_or(0);
         general.addSubview(&popup(mtm, &ARCHIVE_LABELS, after, target, sel!(settingsArchiveAfter:), LEFT + 170.0, 158.0));
         general.addSubview(&note(mtm, "Tabs in Today that you haven't looked at for this long go to the Archive, as in Arc. Pinned tabs and favorites stay.", 192.0, 34.0));
-        general.addSubview(&heading(mtm, "Default Browser", 244.0));
+        // Cra's own, not in Arc (Discussion #915).
+        general.addSubview(&checkbox(mtm, "More folder icons", settings.more_folder_icons, Switch::MoreFolderIcons as isize, target, sel!(settingsToggle:), 232.0));
+        general.addSubview(&note(mtm, "A folder's Change Icon… offers emoji too, and its icon can take the folder's place instead of sitting inside it.", 256.0, 34.0));
+        general.addSubview(&heading(mtm, "Default Browser", 304.0));
         let default_note = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
         default_note.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-        default_note.setFrame(rect(LEFT, 270.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
+        default_note.setFrame(rect(LEFT, 330.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
         general.addSubview(&default_note);
         let default_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Make Default"), Some(target), Some(sel!(settingsMakeDefault:)), mtm) };
-        default_button.setFrame(rect(LEFT - 6.0, 308.0, 220.0, 32.0));
+        default_button.setFrame(rect(LEFT - 6.0, 368.0, 220.0, 32.0));
         general.addSubview(&default_button);
         add_tab(mtm, &tabs, "General", &general);
 
@@ -432,9 +437,14 @@ impl AppDelegate {
                 Switch::AutoHideToolbar => s.auto_hide_toolbar = on,
                 Switch::AutoHidePeekBar => s.auto_hide_peek_toolbar = on,
                 Switch::AutoHideLittleStrip => s.auto_hide_little_window_toolbar = on,
+                Switch::MoreFolderIcons => s.more_folder_icons = on,
             }
         }
         self.save_settings();
+        if switch == Switch::MoreFolderIcons {
+            // A folder's emoji and Replace Folder show, or go, at once.
+            self.reload_sidebar();
+        }
         if matches!(switch, Switch::AutoHideToolbar | Switch::AutoHidePeekBar | Switch::AutoHideLittleStrip) {
             // The bars float, or take their room again, at once.
             self.refresh_toolbars();

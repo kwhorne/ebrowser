@@ -5,6 +5,11 @@
 use std::sync::OnceLock;
 
 /// The popover's content, without a footer.
+/// More folder icons' footer under a folder's picker (Cra's footerHeight), and its Inside Folder |
+/// Replace Folder control's width.
+pub const FOOTER_HEIGHT: f64 = 40.0;
+pub const PLACE_WIDTH: f64 = 220.0;
+
 pub const SIZE: f64 = 272.0;
 /// The tab control with the Image tab, and the trash button beside it.
 pub const TABS_WIDTH: f64 = 160.0;

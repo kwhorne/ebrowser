@@ -120,6 +120,7 @@ impl AppDelegate {
             // not make views for the rows of before.
             let mut rows = self.ivars().sidebar_rows.borrow_mut();
             rows.built.clear();
+            self.ivars().folder_glyph_views.borrow_mut().clear();
             rows.planned.clear();
         }
         let mtm = self.mtm();
@@ -331,15 +332,13 @@ impl AppDelegate {
             }
         // A folder's glyph: a view of its own over the button, which keeps the room for it.
         let glyph = if let RowKind::Folder { expanded } = row.kind {
-            let (style, pick) = self.with_doc(|d| d.item(row.id).map(|f| (f.folder_icon, f.folder_icon_pick())).unwrap_or((None, None)));
-            let (tint, fill, back) = folder_colours(p, style);
             let room = objc2_app_kit::NSImage::initWithSize(<objc2_app_kit::NSImage as objc2::AnyThread>::alloc(), objc2_foundation::NSSize::new(GLYPH_ROOM, 16.0));
             crate::ui::set_favicon(&button, &room, None);
             // As it was last drawn, so a folder that opened or closed since turns to its new state.
             let before = self.ivars().folder_glyphs.borrow_mut().insert(row.id, expanded);
             let glyph = crate::folder_glyph::FolderGlyph::new(mtm, rect(frame.origin.x + 8.0, y + (ROW_HEIGHT - GLYPH_ROOM) / 2.0, GLYPH_ROOM, GLYPH_ROOM), before.unwrap_or(expanded));
-            let mark = pick.and_then(|pick| ui::folder_mark(&pick, crate::folder_glyph::SIDE * 0.75 - 2.5, &tint));
-            glyph.colour(&tint, &fill, &back, mark.as_deref());
+            self.paint_folder_glyph(&glyph, row.id, p);
+            self.ivars().folder_glyph_views.borrow_mut().insert(row.id, glyph.clone());
             Some((glyph, expanded, before.is_some_and(|b| b != expanded)))
         } else {
             None
@@ -610,6 +609,25 @@ impl AppDelegate {
     pub(crate) fn as_any(&self) -> &AnyObject {
         let obj: &objc2::runtime::NSObject = self;
         obj
+    }
+}
+
+impl AppDelegate {
+    /// A folder's glyph in its colours with its icon, by Settings' More folder icons.
+    fn paint_folder_glyph(&self, glyph: &crate::folder_glyph::FolderGlyph, id: Id, p: &SidebarPalette) {
+        let more = self.ivars().settings.borrow().more_folder_icons;
+        let (style, (pick, replaces)) = self.with_doc(|d| d.item(id).map(|f| (f.folder_icon, f.folder_icon_look(more))).unwrap_or((None, (None, false))));
+        let (tint, fill, back) = folder_colours(p, style);
+        // Alone, the icon takes the glyph's whole 16 pt square.
+        let side = if replaces { crate::folder_glyph::SIDE } else { crate::folder_glyph::SIDE * 0.75 - 2.5 };
+        let mark = pick.and_then(|pick| ui::folder_mark(&pick, side, &tint));
+        glyph.colour(&tint, &fill, &back, mark.as_deref(), replaces);
+    }
+
+    /// Redraws a folder's glyph where it is: the sidebar waits while a picker hangs from the row.
+    pub(crate) fn repaint_folder_glyph(&self, id: Id) {
+        let Some(glyph) = self.ivars().folder_glyph_views.borrow().get(&id).cloned() else { return };
+        self.paint_folder_glyph(&glyph, id, &self.palette());
     }
 }
 

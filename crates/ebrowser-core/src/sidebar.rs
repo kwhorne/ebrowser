@@ -700,6 +700,24 @@ impl SidebarItem {
         }
     }
 
+    /// What the folder's glyph shows (Cra's FolderIconLook), by Settings' "More folder icons": the
+    /// icon, and whether it stands alone in the folder's place. Off, a folder looks as in Arc: an
+    /// emoji, which Arc's picker never had, isn't drawn, and an icon sits inside the folder. Both
+    /// stay saved and show again with the switch on.
+    pub fn folder_icon_look(&self, more_folder_icons: bool) -> (Option<FolderIconPick>, bool) {
+        let pick = self.folder_icon_pick();
+        if !more_folder_icons {
+            return (pick.filter(|p| !matches!(p, FolderIconPick::Emoji(_))), false);
+        }
+        let replaces = pick.is_some() && self.folder_icon_replaces == Some(true);
+        (pick, replaces)
+    }
+
+    /// Inside Folder | Replace Folder: whether the folder's icon takes the glyph's place, saved only when on.
+    pub fn set_folder_icon_replaces(&mut self, on: bool) {
+        self.folder_icon_replaces = on.then_some(true);
+    }
+
     pub fn is_folder(&self) -> bool {
         matches!(self.data, ItemData::Folder)
     }
@@ -1295,6 +1313,40 @@ mod tests {
         d.extend_from_slice(&h.to_be_bytes());
         d.extend_from_slice(&[8, 6, 0, 0, 0]);
         d
+    }
+
+    /// Cra's FolderIconLookTests: "More folder icons" off, every folder looks as in Arc.
+    #[test]
+    fn more_folder_icons_draws_an_emoji_and_replace_only_when_on() {
+        let mut folder = SidebarItem::new_folder("Food", None);
+        folder.set_folder_icon_pick(Some(FolderIconPick::Emoji("🍕".into())));
+        folder.set_folder_icon_replaces(true);
+        assert_eq!(folder.folder_icon_look(false), (None, false));
+        assert_eq!(folder.folder_icon_look(true), (Some(FolderIconPick::Emoji("🍕".into())), true));
+        folder.set_folder_icon_pick(Some(FolderIconPick::Arc(FolderSymbol::Star)));
+        assert_eq!(folder.folder_icon_look(false), (Some(FolderIconPick::Arc(FolderSymbol::Star)), false));
+        assert_eq!(folder.folder_icon_look(true), (Some(FolderIconPick::Arc(FolderSymbol::Star)), true));
+        folder.set_folder_icon_replaces(false);
+        assert_eq!(folder.folder_icon_replaces, None);
+        assert!(!folder.folder_icon_look(true).1);
+        // Nothing to stand in the folder's place: the folder.
+        folder.set_folder_icon_replaces(true);
+        folder.set_folder_icon_pick(None);
+        assert_eq!(folder.folder_icon_look(true), (None, false));
+    }
+
+    #[test]
+    fn an_emoji_has_a_picker_id_of_its_own_and_wins_over_a_symbol() {
+        assert_eq!(FolderIconPick::Emoji("🍕".into()).picker_id(), "emoji:🍕");
+        assert_eq!(FolderIconPick::from_picker_id("emoji:🍕"), Some(FolderIconPick::Emoji("🍕".into())));
+        assert_eq!(FolderIconPick::from_picker_id("emoji:"), None);
+        let mut folder = SidebarItem::new_folder("Both", None);
+        folder.folder_system_symbol = Some("leaf.fill".into());
+        folder.folder_symbol = Some(FolderSymbol::Star);
+        folder.folder_emoji = Some("🌿".into());
+        assert_eq!(folder.folder_icon_pick(), Some(FolderIconPick::Emoji("🌿".into())));
+        folder.set_folder_icon_pick(Some(FolderIconPick::System("fork.knife".into())));
+        assert!(folder.folder_emoji.is_none() && folder.folder_symbol.is_none());
     }
 
     #[test]

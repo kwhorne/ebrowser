@@ -573,16 +573,21 @@ impl AppDelegate {
             Target::Tab(id) => d.item(id).filter(|i| i.is_tab()).map(|_| (String::new(), None, None)),
         });
         let Some((emoji, symbol, picture)) = current else { return };
-        let folder = matches!(target, Target::Folder(_));
+        // More folder icons (Cra's FolderIconPicker.showMore): a folder's picker is a tab's Emoji | Icon,
+        // with Inside Folder | Replace Folder under it.
+        let more = matches!(target, Target::Folder(_)) && self.ivars().settings.borrow().more_folder_icons;
+        let folder = matches!(target, Target::Folder(_)) && !more;
+        let height = if more { SIZE + rules::FOOTER_HEIGHT } else { SIZE };
         let has_icon = match target {
-            Target::Folder(_) => symbol.is_some() || !emoji.is_empty(),
+            Target::Folder(_) => more || symbol.is_some() || !emoji.is_empty(),
             Target::Tab(id) => self.with_doc(|d| d.item(id).and_then(|i| i.tab()).is_some_and(|t| t.custom_icon_key.is_some())),
             Target::Space(_) => true,
         };
         let mtm = self.mtm();
-        let root = FlippedView::new(mtm, rect(0.0, 0.0, SIZE, SIZE));
+        let root = FlippedView::new(mtm, rect(0.0, 0.0, SIZE, height));
 
-        let labels = NSArray::from_retained_slice(&[NSString::from_str("Emoji"), NSString::from_str("Icon"), NSString::from_str("Image")]);
+        let names: &[&str] = if more { &["Emoji", "Icon"] } else { &["Emoji", "Icon", "Image"] };
+        let labels = NSArray::from_retained_slice(&names.iter().map(|n| NSString::from_str(n)).collect::<Vec<_>>());
         let tabs = unsafe {
             NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
                 &labels,
@@ -622,6 +627,30 @@ impl AppDelegate {
             root.addSubview(&tabs);
             root.addSubview(&trash);
         }
+        if more {
+            // The footer: a rule, then Inside Folder | Replace Folder, 220 pt wide in its middle.
+            let replaces = match target {
+                Target::Folder(id) => self.with_doc(|d| d.item(id).is_some_and(|f| f.folder_icon_replaces == Some(true))),
+                _ => false,
+            };
+            let rule = ui::fill_box(mtm, rect(0.0, SIZE, SIZE, 1.0), None, 0.0);
+            rule.setFillColor(&NSColor::separatorColor());
+            root.addSubview(&rule);
+            let places = NSArray::from_retained_slice(&[NSString::from_str("Inside Folder"), NSString::from_str("Replace Folder")]);
+            let place = unsafe {
+                NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+                    &places,
+                    NSSegmentSwitchTracking::SelectOne,
+                    Some(self.as_any()),
+                    Some(sel!(iconPickerPlace:)),
+                    mtm,
+                )
+            };
+            let ph = place.intrinsicContentSize().height;
+            place.setFrame(rect((SIZE - rules::PLACE_WIDTH) / 2.0, SIZE + 1.0 + (rules::FOOTER_HEIGHT - 1.0 - ph) / 2.0, rules::PLACE_WIDTH, ph));
+            place.setSelectedSegment(if replaces { 1 } else { 0 });
+            root.addSubview(&place);
+        }
 
         let field = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
         field.setBezeled(false);
@@ -640,11 +669,11 @@ impl AppDelegate {
         controller.setView(&root);
         let popover = NSPopover::new(mtm);
         popover.setBehavior(NSPopoverBehavior::Transient);
-        popover.setContentSize(NSSize::new(SIZE, SIZE));
+        popover.setContentSize(NSSize::new(SIZE, height));
         popover.setContentViewController(Some(&controller));
         popover.setDelegate(Some(ProtocolObject::from_ref(self)));
 
-        let tab = if folder { Tab::Icon } else { Tab::opening(picture.is_some(), symbol.is_some()) };
+        let tab = if folder { Tab::Icon } else { Tab::opening(picture.is_some() && !more, symbol.is_some()) };
         *self.ivars().icon_picker.picker.borrow_mut() = Some(IconPicker {
             popover: popover.clone(),
             target,
@@ -1042,6 +1071,25 @@ impl AppDelegate {
     pub(crate) fn set_space_icon(&self, icon: NewIcon) {
         let Some(target) = self.ivars().icon_picker.picker.borrow().as_ref().map(|p| p.target) else { return };
         self.set_icon_of(target, icon);
+    }
+
+    /// Inside Folder | Replace Folder in the open folder's picker: saved and drawn at once; the
+    /// picker stays open.
+    pub(crate) fn icon_picker_place(&self, replaces: bool) {
+        let Some(Target::Folder(folder)) = self.ivars().icon_picker.picker.borrow().as_ref().map(|p| p.target) else { return };
+        let changed = self.with_doc(|d| match d.item_mut(folder).filter(|f| f.is_folder()) {
+            Some(f) if (f.folder_icon_replaces == Some(true)) != replaces => {
+                f.set_folder_icon_replaces(replaces);
+                true
+            }
+            _ => false,
+        });
+        if changed {
+            self.save();
+            // The picker stays open, and the sidebar waits for it: the glyph is redrawn where it is.
+            self.repaint_folder_glyph(folder);
+            self.reload_sidebar();
+        }
     }
 
     fn set_icon_of(&self, target: Target, icon: NewIcon) {

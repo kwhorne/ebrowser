@@ -2,6 +2,7 @@
 //! with its folders, New Tab, Today, and the space dock at the bottom. The window's colours come
 //! from the focused space's palette.
 
+use ebrowser_core::sidebar::SpaceIcon;
 use ebrowser_core::Id;
 use ebrowser_core::drag::{HitRow, Sections};
 use ebrowser_core::favicon::IconRow;
@@ -168,10 +169,23 @@ impl AppDelegate {
             y += rows as f64 * (TILE_HEIGHT + TILE_GAP) + 4.0;
         }
 
-        // The space's name; a click folds Pinned away.
+        // The space's name after its icon (its picture, symbol or emoji); a click folds Pinned away.
         let header = space_label(&space);
         let font = NSFont::systemFontOfSize_weight(12.0, unsafe { NSFontWeightSemibold });
         let button = row_button(mtm, &header, None, p.section_title, &font, self.as_any(), sel!(togglePinnedSection:));
+        match space.icon() {
+            SpaceIcon::Symbol(name) => {
+                if let Some(image) = ui::sized_symbol(name, 12.0, unsafe { NSFontWeightSemibold }) {
+                    ui::set_favicon(&button, &image, Some(&ui::ns_color(p.section_title)));
+                }
+            }
+            SpaceIcon::Picture(data) => {
+                if let Some(image) = ui::space_picture(data, 15.0) {
+                    ui::set_favicon(&button, &image, None);
+                }
+            }
+            SpaceIcon::Emoji(_) | SpaceIcon::None => {}
+        }
         button.setFrame(rect(4.0, y, width - 8.0, 24.0));
         unsafe { button.setMenu(Some(&self.space_menu(space_id))) };
         list.addSubview(&button);
@@ -467,6 +481,8 @@ impl AppDelegate {
             view.removeFromSuperview();
         }
         let spaces: Vec<(Id, String)> = self.with_doc(|d| d.ordered_spaces().iter().map(|s| (s.id, dock_mark(s))).collect());
+        // Its picture or symbol, where it has one, in place of the mark.
+        let icons: Vec<(Id, Option<SpaceIconImage>)> = self.with_doc(|d| d.ordered_spaces().iter().map(|s| (s.id, SpaceIconImage::of(s))).collect());
         let focused = self.ivars().space.get();
         let size = 28.0;
         let width = dock.frame().size.width;
@@ -481,6 +497,23 @@ impl AppDelegate {
             let colour = if Some(*id) == focused { p.text_primary } else { p.text_secondary };
             let b = row_button(mtm, mark, None, colour, &font, self.as_any(), sel!(spaceClicked:));
             b.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+            match icons.iter().find(|(i, _)| i == id).and_then(|(_, icon)| icon.as_ref()) {
+                Some(SpaceIconImage::Symbol(name)) => {
+                    if let Some(image) = ui::sized_symbol(name, 13.0, unsafe { objc2_app_kit::NSFontWeightMedium }) {
+                        b.setImage(Some(&image));
+                        b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
+                        b.setContentTintColor(Some(&ui::ns_color(colour)));
+                    }
+                }
+                Some(SpaceIconImage::Picture(data)) => {
+                    // A quarter larger than a symbol, about what an emoji covers (Cra).
+                    if let Some(image) = ui::space_picture(data, 16.0) {
+                        b.setImage(Some(&image));
+                        b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
+                    }
+                }
+                None => {}
+            }
             b.setFrame(frame);
             ui::mark_control(&b, &id.to_string());
             let title = self.with_doc(|d| d.space(*id).map(|s| s.title.clone())).unwrap_or_default();
@@ -531,14 +564,39 @@ fn tile_mark(title: &str, url: Option<&str>) -> String {
     source.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "•".into())
 }
 
-/// The space's name as the sidebar heads it, its emoji first.
+/// A space's picture or symbol, owned, for a dock drawn after the document is let go.
+enum SpaceIconImage {
+    Picture(Vec<u8>),
+    Symbol(String),
+}
+
+impl SpaceIconImage {
+    fn of(space: &ebrowser_core::sidebar::Space) -> Option<SpaceIconImage> {
+        match space.icon() {
+            SpaceIcon::Picture(d) => Some(SpaceIconImage::Picture(d.to_vec())),
+            SpaceIcon::Symbol(n) => Some(SpaceIconImage::Symbol(n.to_string())),
+            SpaceIcon::Emoji(_) | SpaceIcon::None => None,
+        }
+    }
+}
+
+/// The space's name as the sidebar heads it: its emoji first, or room after its picture or symbol.
 fn space_label(space: &ebrowser_core::sidebar::Space) -> String {
-    if space.emoji.is_empty() { space.title.clone() } else { format!("{}  {}", space.emoji, space.title) }
+    match space.icon() {
+        SpaceIcon::Emoji(e) => format!("{e}  {}", space.title),
+        SpaceIcon::Picture(_) | SpaceIcon::Symbol(_) => format!(" {}", space.title),
+        SpaceIcon::None => space.title.clone(),
+    }
 }
 
 /// A space in the dock: its emoji, else a dot (Arc's dock marks spaces without an icon so).
 fn dock_mark(space: &ebrowser_core::sidebar::Space) -> String {
-    if space.emoji.is_empty() { "•".into() } else { space.emoji.clone() }
+    match space.icon() {
+        SpaceIcon::Emoji(e) => e.to_string(),
+        // Drawn as an image instead.
+        SpaceIcon::Picture(_) | SpaceIcon::Symbol(_) => String::new(),
+        SpaceIcon::None => "•".into(),
+    }
 }
 
 #[cfg(test)]

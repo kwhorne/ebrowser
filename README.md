@@ -78,7 +78,9 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
 - [ ] Arc's own toolbar preference for the toolbar migration
 - [x] Spaces in the sidebar: dock at the bottom, ⌃1–⌃9 and ⌘⌥←/→, New/Rename/Delete Space, each
       space remembers its tab; Cra's ten theme presets and Auto, drawn with Cra's palette and Oklab
-      gradient over the whole window
+      gradient over the whole window. A space's icon heads its name and marks it in the dock: its
+      picture (a PNG of at most 384 px, as Cra stores it) in full colour, else its SF Symbol in the
+      text's colour, else its emoji, else a dot in the dock
 - [x] Favorites (tiles), Pinned (⌘D, folded by clicking the space's name), folders (open/close,
       New Folder, rename, delete), right-click menus on rows and spaces
 - [x] Favicons: the page's own icon per tab, site icons fetched for rows not loaded (no cookies;

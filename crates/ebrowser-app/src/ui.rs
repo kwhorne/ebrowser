@@ -118,6 +118,22 @@ pub fn space_tile(size: f64, radius: f64, fill: Rgba, icon: ebrowser_core::sideb
     Some(image)
 }
 
+/// A space's picture (PNG bytes `Space::is_stored_picture` let through) at `side` points, in full
+/// colour: never a template, so no tint reaches it.
+pub fn space_picture(data: &[u8], side: f64) -> Option<Retained<objc2_app_kit::NSImage>> {
+    use objc2_app_kit::NSImage;
+    let image = NSImage::initWithData(NSImage::alloc(), &objc2_foundation::NSData::with_bytes(data))?;
+    image.setSize(NSSize::new(side, side));
+    image.setTemplate(false);
+    Some(image)
+}
+
+/// An SF Symbol at `size` points and `weight`, a template its button tints.
+pub fn sized_symbol(name: &str, size: f64, weight: f64) -> Option<Retained<objc2_app_kit::NSImage>> {
+    let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(size, weight);
+    symbol(name)?.imageWithSymbolConfiguration(&config)
+}
+
 /// A borderless button reading `title` in `color`, with an optional SF Symbol before it.
 pub fn row_button(
     mtm: MainThreadMarker,

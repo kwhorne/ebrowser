@@ -447,3 +447,85 @@ pub mod auto_hide {
         }
     }
 }
+
+/// A Little Window strip's colours (Cra's LittleChromeTones). Without a page colour the strip is
+/// Little Arc's own gradient for the appearance the window opened in: Arc 1.172.1's dark one on a
+/// dark Mac, 1.174.3's light one on a light Mac, measured left to right. With a page colour the
+/// strip is that colour from end to end.
+pub mod little_strip {
+    use crate::palette::Rgba;
+
+    const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
+        Rgba { r: r as f64 / 255.0, g: g as f64 / 255.0, b: b as f64 / 255.0, a: 1.0 }
+    }
+
+    pub const DARK_LEFT: Rgba = rgb(0x24, 0x24, 0x38);
+    pub const DARK_RIGHT: Rgba = rgb(0x31, 0x23, 0x39);
+    pub const LIGHT_LEFT: Rgba = rgb(0xEB, 0xEC, 0xFE);
+    pub const LIGHT_RIGHT: Rgba = rgb(0xFE, 0xF5, 0xF5);
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Tones {
+        pub left: Rgba,
+        pub right: Rgba,
+        /// Dark ink on it, and the light appearance for the window's buttons.
+        pub light: bool,
+        /// The pill under the address: white or black at a little alpha, so it follows the strip.
+        pub pill: Rgba,
+        /// The address and "Open in".
+        pub text: Rgba,
+    }
+
+    /// `page`: the page's colour as sRGB components, if it has been read.
+    pub fn tones(page: Option<(f64, f64, f64)>, opened_dark: bool) -> Tones {
+        let (left, right, light) = match page {
+            Some((r, g, b)) => {
+                let c = Rgba { r, g, b, a: 1.0 };
+                (c, c, super::is_light(r, g, b))
+            }
+            None if opened_dark => (DARK_LEFT, DARK_RIGHT, false),
+            None => (LIGHT_LEFT, LIGHT_RIGHT, true),
+        };
+        // Arc's inks on its own strip; on a page's colour, plain black or white so they read on it.
+        let text = match (page.is_some(), light) {
+            (false, false) => rgb(163, 161, 169),
+            (false, true) => rgb(0x2F, 0x30, 0x33),
+            (true, false) => Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.88 },
+            (true, true) => Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.78 },
+        };
+        let pill = if light { Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.04 } } else { Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.09 } };
+        Tones { left, right, light, pill, text }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn without_a_page_colour_it_is_little_arcs_gradient_for_the_appearance() {
+            let dark = tones(None, true);
+            assert_eq!((dark.left, dark.right, dark.light), (DARK_LEFT, DARK_RIGHT, false));
+            assert_eq!(dark.text, rgb(163, 161, 169));
+            assert_eq!(dark.pill.r, 1.0);
+            let light = tones(None, false);
+            assert_eq!((light.left, light.right, light.light), (LIGHT_LEFT, LIGHT_RIGHT, true));
+            assert_eq!(light.text, rgb(0x2F, 0x30, 0x33));
+            assert_eq!(light.pill.r, 0.0);
+            // The gradient runs from a blue to a pink.
+            assert!(light.left.b > light.left.r && light.right.r > light.right.b);
+        }
+
+        #[test]
+        fn a_page_colour_fills_it_from_end_to_end() {
+            let teal = (60.0 / 255.0, 123.0 / 255.0, 125.0 / 255.0);
+            for dark in [true, false] {
+                let t = tones(Some(teal), dark);
+                assert_eq!(t.left, t.right);
+                assert!(!t.light);
+                assert_eq!(t.text.r, 1.0);
+            }
+            let white = tones(Some((1.0, 1.0, 1.0)), true);
+            assert!(white.light && white.text.r == 0.0);
+        }
+    }
+}

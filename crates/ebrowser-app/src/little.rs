@@ -20,7 +20,6 @@ use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 
 use crate::AppDelegate;
 use crate::ui::{self, FlippedView, rect};
-use ebrowser_core::palette::Rgba;
 
 /// Arc's Little Arc bar, measured at 2x.
 const BAR_HEIGHT: f64 = card::BAR_HEIGHT;
@@ -43,6 +42,10 @@ pub struct Little {
     target: LittleWindowTarget,
     /// Moved into a space: its page is a tab now, not archived.
     promoted: bool,
+    /// The strip's ground: Little Arc's gradient, or the page's colour from end to end.
+    gradient: Retained<objc2_quartz_core::CAGradientLayer>,
+    /// The appearance the window opened in, which Arc keeps for its strip while the window is open.
+    opened_dark: bool,
     /// Whether its floating strip is out (Settings ▸ Toolbar, `autoHideLittleWindowToolbar`).
     pub(crate) tracker: ebrowser_core::toolbar::auto_hide::Tracker,
 }
@@ -162,6 +165,16 @@ impl AppDelegate {
         bar.setWantsLayer(true);
         bar.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin);
         content.addSubview(&bar);
+        // Left to right, under everything in the strip, and as wide as the strip.
+        let gradient = objc2_quartz_core::CAGradientLayer::new();
+        gradient.setStartPoint(objc2_foundation::NSPoint::new(0.0, 0.5));
+        gradient.setEndPoint(objc2_foundation::NSPoint::new(1.0, 0.5));
+        gradient.setFrame(bar.bounds());
+        gradient.setAutoresizingMask(objc2_quartz_core::CAAutoresizingMask::LayerWidthSizable | objc2_quartz_core::CAAutoresizingMask::LayerHeightSizable);
+        if let Some(layer) = bar.layer() {
+            layer.insertSublayer_atIndex(&gradient, 0);
+        }
+        let opened_dark = ui::system_dark(mtm);
         let pill_w = (b.size.width - PILL_LEFT - PILL_GAP - OPEN_BUTTON_WIDTH - RIGHT_MARGIN).max(80.0);
         let pill = ui::fill_box(mtm, rect(PILL_LEFT, 8.0, pill_w, CONTROL_HEIGHT), Some(self.palette().selected_fill), 8.0);
         pill.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
@@ -192,7 +205,7 @@ impl AppDelegate {
         bar.addSubview(&open_in);
 
         let target = LittleWindowTarget::new(None, None);
-        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, bar, pill, field: field.clone(), open_in, target, promoted: false, tracker: Default::default() });
+        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, bar, pill, field: field.clone(), open_in, target, promoted: false, gradient, opened_dark, tracker: Default::default() });
         let index = self.ivars().little.windows.borrow().len() - 1;
         self.refresh_little_bar(index);
         window.makeKeyAndOrderFront(None);
@@ -377,32 +390,24 @@ impl AppDelegate {
     pub(crate) fn colour_little_strip(&self, index: usize, colour: Option<Retained<objc2_app_kit::NSColor>>) {
         let windows = self.ivars().little.windows.borrow();
         let Some(l) = windows.get(index) else { return };
-        let palette = self.palette();
-        let (fill, ink, pill, appearance) = match &colour {
-            Some(c) => {
-                let (r, g, b) = c
-                    .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
-                    .map(|c| (c.redComponent(), c.greenComponent(), c.blueComponent()))
-                    .unwrap_or((1.0, 1.0, 1.0));
-                let light = ebrowser_core::toolbar::is_light(r, g, b);
-                let ink = if light { Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.78 } } else { Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.88 } };
-                // Arc's pill: white 9 % on a dark strip, black 5 % on a light one.
-                let pill = if light { Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.05 } } else { Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.09 } };
-                let name = unsafe { if light { objc2_app_kit::NSAppearanceNameAqua } else { objc2_app_kit::NSAppearanceNameDarkAqua } };
-                (Some(c.clone()), ink, pill, objc2_app_kit::NSAppearance::appearanceNamed(name))
-            }
-            None => (None, palette.text_primary, palette.selected_fill, None),
-        };
-        if let Some(layer) = l.bar.layer() {
-            layer.setBackgroundColor(fill.as_ref().map(|c| c.CGColor()).as_deref());
-        }
-        // The rim around the page too.
-        l.window.setBackgroundColor(Some(&fill.unwrap_or_else(objc2_app_kit::NSColor::windowBackgroundColor)));
-        l.pill.setFillColor(&ui::ns_color(pill));
-        l.field.setTextColor(Some(&ui::ns_color(ink)));
+        let page = colour.as_ref().and_then(|c| c.colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())).map(|c| (c.redComponent(), c.greenComponent(), c.blueComponent()));
+        let tones = ebrowser_core::toolbar::little_strip::tones(page, l.opened_dark);
+        let cg = |c| ui::ns_color(c).CGColor();
+        let (left, right) = (cg(tones.left), cg(tones.right));
+        let colours = objc2_foundation::NSArray::from_retained_slice(&[
+            unsafe { Retained::cast_unchecked::<AnyObject>(left.clone()) },
+            unsafe { Retained::cast_unchecked::<AnyObject>(right) },
+        ]);
+        unsafe { l.gradient.setColors(Some(&colours)) };
+        // The rim around the page: the strip's left colour, as in Cra.
+        l.window.setBackgroundColor(Some(&ui::ns_color(tones.left)));
+        l.pill.setFillColor(&ui::ns_color(tones.pill));
+        l.field.setTextColor(Some(&ui::ns_color(tones.text)));
         let title = l.open_in.title().to_string();
-        ui::style_row_button(&l.open_in, &title, Some("arrow.up.forward.app"), ink, &NSFont::systemFontOfSize(12.0));
-        objc2_app_kit::NSAppearanceCustomization::setAppearance(&*l.window, appearance.as_deref());
+        ui::style_row_button(&l.open_in, &title, Some("arrow.up.forward.app"), tones.text, &NSFont::systemFontOfSize(12.0));
+        // The window's buttons and the menus drawn for the strip.
+        let name = unsafe { if tones.light { objc2_app_kit::NSAppearanceNameAqua } else { objc2_app_kit::NSAppearanceNameDarkAqua } };
+        objc2_app_kit::NSAppearanceCustomization::setAppearance(&*l.window, objc2_app_kit::NSAppearance::appearanceNamed(name).as_deref());
     }
 
     /// The "Open in" button's menu, for the Little Window numbered `window`: the spaces to move

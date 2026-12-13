@@ -233,9 +233,11 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       with its copy-link glyph, in the page's colour; always shown. Its address opens the command
       bar on the Peek's page. Little Window strip in its page's colour (Cra's LittleChromeTones):
       the strip and the rim take the page's colour, the pill a white or black wash, the address and
-      "Open in" ink that reads on it, and the window's buttons drawn for it. Not ported: the strip's
-      gradient and inks for a page that has no colour yet (the
-      window's own colours then)
+      "Open in" ink that reads on it, and the window's buttons drawn for it. Before the page has a
+      colour, Little Arc's own gradient for the appearance the window opened in (Arc 1.172.1's
+      #242438 to #312339 on a dark Mac, 1.174.3's #EBECFE to #FEF5F5 on a light one) with Arc's
+      inks; the rim takes its left colour. Not ported: Cra's later choice (#1178) of never taking
+      the page's colour, and the space's colour in "Open in <Space>"
 - [x] Default browser: the bundle takes http and https links; Settings ▸ General ▸ Make Default
       asks macOS (it confirms with you), as Cra does, and says who opens links now. Links from
       other apps go where Air Traffic Control says: settings.json's routes, else Settings ▸ Links

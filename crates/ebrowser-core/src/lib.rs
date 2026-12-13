@@ -3,6 +3,7 @@
 //! never touches AppKit or WebKit, so its tests run anywhere.
 
 pub mod archive;
+pub mod chromium_history;
 pub mod codec;
 pub mod cookies;
 pub mod command_bar;

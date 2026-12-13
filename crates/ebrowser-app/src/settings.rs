@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 
 use ebrowser_core::import::{self, ImportChoice};
+use ebrowser_core::chromium_history::{self, ChromiumPage};
 use ebrowser_core::cookies::{self, PlainCookie};
 use ebrowser_core::passwords;
 use ebrowser_core::settings::AutoArchiveThreshold;
@@ -51,6 +52,7 @@ const IMPORT_TODAY: isize = 11;
 const IMPORT_ARCHIVE: isize = 12;
 const IMPORT_PASSWORDS: isize = 13;
 const IMPORT_COOKIES: isize = 14;
+const IMPORT_HISTORY: isize = 15;
 /// How Remove on a "Never saved" row is marked: this, then the site.
 const NEVER_MARK: &str = "never:";
 
@@ -68,8 +70,8 @@ pub struct SettingsViews {
 #[derive(Default)]
 pub struct SettingsIvars {
     pub views: RefCell<Option<SettingsViews>>,
-    /// Import's checkboxes: spaces, Today, archive, passwords, cookies.
-    choices: Cell<[bool; 5]>,
+    /// Import's checkboxes: spaces, Today, archive, passwords, cookies, history.
+    choices: Cell<[bool; 6]>,
     /// What the last look at Arc's files found; None before the first.
     scan: RefCell<Option<ArcScan>>,
     /// An import is running on its own thread.
@@ -94,6 +96,7 @@ struct ArcRead {
     plan: Option<Result<import::ImportPlan, String>>,
     logins: Option<Result<(Vec<passwords::PlainLogin>, passwords::LoginKey), String>>,
     cookies: Option<Result<Vec<PlainCookie>, String>>,
+    history: Option<Result<Vec<ChromiumPage>, String>>,
 }
 
 /// Looks at Arc's files: whether it is here, and what its sidebar holds. Any thread.
@@ -106,11 +109,21 @@ fn scan_arc_files(dir: &std::path::Path) -> ArcScan {
             let n = plan.counts();
             let logins = passwords::chromium_profiles(&dir.join("User Data")).len();
             let cookies = cookies::count_chromium_cookies(&dir.join("User Data"), cookies::chromium_now());
-            let extras = match (logins > 0, cookies > 0) {
-                (true, true) => format!(", saved passwords and {cookies} {}", plural(cookies, "cookie", "cookies")),
-                (true, false) => ", and saved passwords".to_string(),
-                (false, true) => format!(", and {cookies} {}", plural(cookies, "cookie", "cookies")),
-                (false, false) => String::new(),
+            let pages = chromium_history::count_chromium_history(&dir.join("User Data"));
+            let mut more: Vec<String> = Vec::new();
+            if logins > 0 {
+                more.push("saved passwords".into());
+            }
+            if cookies > 0 {
+                more.push(format!("{cookies} {}", plural(cookies, "cookie", "cookies")));
+            }
+            if pages > 0 {
+                more.push(format!("{pages} history {}", plural(pages, "page", "pages")));
+            }
+            let extras = match more.split_last() {
+                None => String::new(),
+                Some((last, [])) => format!(", and {last}"),
+                Some((last, rest)) => format!(", {} and {last}", rest.join(", ")),
             };
             ArcScan::Found(format!(
                 "Found in Arc: {} {}, {} pinned {}, {} {}, {} {} in Today and {} archived {}{}.",
@@ -143,6 +156,15 @@ fn read_arc_cookies(dir: &std::path::Path, arc: &passwords::Key) -> Result<Vec<P
         Ok(found) => Ok(found),
         Err(passwords::ReadError::NotFound) => Err("No cookies in Arc.".into()),
         Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read Arc's cookies ({e}).")),
+    }
+}
+
+/// Arc's most typed and most recent pages. Any thread; no key is needed.
+fn read_arc_history(dir: &std::path::Path) -> Result<Vec<ChromiumPage>, String> {
+    match chromium_history::read_chromium_history(&dir.join("User Data")) {
+        Ok(found) => Ok(found),
+        Err(passwords::ReadError::NotFound) => Err("No history in Arc.".into()),
+        Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read Arc's history ({e}).")),
     }
 }
 
@@ -282,7 +304,7 @@ impl AppDelegate {
         let import_status = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
         import_status.setFrame(rect(LEFT, 44.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
         imp.addSubview(&import_status);
-        let choices = [true, true, true, true, true];
+        let choices = [true, true, true, true, true, true];
         self.ivars().settings_ui.choices.set(choices);
         imp.addSubview(&checkbox(mtm, "Spaces, pinned tabs, folders and favorites", choices[0], IMPORT_SPACES, target, sel!(settingsImportChoice:), 88.0));
         let today_box = checkbox(mtm, "Today's tabs", choices[1], IMPORT_TODAY, target, sel!(settingsImportChoice:), 114.0);
@@ -291,13 +313,14 @@ impl AppDelegate {
         imp.addSubview(&checkbox(mtm, "Archived tabs", choices[2], IMPORT_ARCHIVE, target, sel!(settingsImportChoice:), 140.0));
         imp.addSubview(&checkbox(mtm, "Passwords", choices[3], IMPORT_PASSWORDS, target, sel!(settingsImportChoice:), 166.0));
         imp.addSubview(&checkbox(mtm, "Cookies, to stay signed in to sites", choices[4], IMPORT_COOKIES, target, sel!(settingsImportChoice:), 192.0));
-        imp.addSubview(&note(mtm, "macOS asks for your password to let ebrowser read Arc's saved passwords and cookies. Arc's spaces come in as new spaces next to yours; nothing in Arc changes.", 220.0, 34.0));
+        imp.addSubview(&checkbox(mtm, "History", choices[5], IMPORT_HISTORY, target, sel!(settingsImportChoice:), 218.0));
+        imp.addSubview(&note(mtm, "macOS asks for your password to let ebrowser read Arc's saved passwords and cookies. Arc's spaces come in as new spaces next to yours; nothing in Arc changes.", 246.0, 34.0));
         let import_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Import from Arc"), Some(target), Some(sel!(settingsImport:)), mtm) };
-        import_button.setFrame(rect(LEFT - 6.0, 262.0, 160.0, 32.0));
+        import_button.setFrame(rect(LEFT - 6.0, 288.0, 160.0, 32.0));
         import_button.setKeyEquivalent(&NSString::from_str("\r"));
         imp.addSubview(&import_button);
         let import_result = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
-        import_result.setFrame(rect(LEFT, 304.0, WIDTH - 2.0 * LEFT - 20.0, 80.0));
+        import_result.setFrame(rect(LEFT, 328.0, WIDTH - 2.0 * LEFT - 20.0, 70.0));
         imp.addSubview(&import_result);
         add_tab(mtm, &tabs, "Import", &imp);
 
@@ -348,7 +371,7 @@ impl AppDelegate {
 
     pub(crate) fn settings_import_choice(&self, tag: isize, on: bool) {
         let mut c = self.ivars().settings_ui.choices.get();
-        let Some(i) = [IMPORT_SPACES, IMPORT_TODAY, IMPORT_ARCHIVE, IMPORT_PASSWORDS, IMPORT_COOKIES].iter().position(|t| *t == tag) else { return };
+        let Some(i) = [IMPORT_SPACES, IMPORT_TODAY, IMPORT_ARCHIVE, IMPORT_PASSWORDS, IMPORT_COOKIES, IMPORT_HISTORY].iter().position(|t| *t == tag) else { return };
         c[i] = on;
         self.ivars().settings_ui.choices.set(c);
         self.refresh_import_status();
@@ -383,7 +406,7 @@ impl AppDelegate {
         };
         v.today_box.setEnabled(c[0] && !importing);
         // Today's tabs come only with the spaces: alone, they are nothing to import.
-        v.import_button.setEnabled(found && !importing && (c[0] || c[2] || c[3] || c[4]));
+        v.import_button.setEnabled(found && !importing && (c[0] || c[2] || c[3] || c[4] || c[5]));
         v.import_status.setStringValue(&NSString::from_str(&text));
     }
 
@@ -394,7 +417,7 @@ impl AppDelegate {
         if self.ivars().settings_ui.importing.replace(true) {
             return;
         }
-        let [spaces, today, archive, logins, cookies] = self.ivars().settings_ui.choices.get();
+        let [spaces, today, archive, logins, cookies, history] = self.ivars().settings_ui.choices.get();
         if let Some(v) = self.ivars().settings_ui.views.borrow().as_ref() {
             v.import_result.setStringValue(&NSString::from_str("Importing from Arc…"));
         }
@@ -411,6 +434,7 @@ impl AppDelegate {
                     plan: (spaces || archive).then(|| import::arc_plan_from(&dir).map_err(|e| e.to_string())),
                     logins: logins.then(|| arc.clone().and_then(|k| read_arc_logins(&dir, key, &k))),
                     cookies: cookies.then(|| arc.clone().and_then(|k| read_arc_cookies(&dir, &k))),
+                    history: history.then(|| read_arc_history(&dir)),
                 }
             });
             crate::work::on_main(move |app| match read {
@@ -477,6 +501,22 @@ impl AppDelegate {
                     text += &format!("; {} could not be encrypted", r.failed);
                 }
                 lines.push(text + ".");
+            }
+            Some(Err(e)) => lines.push(e),
+            None => {}
+        }
+        match read.history {
+            Some(Ok(pages)) => {
+                let r = self.ivars().history.borrow_mut().import_pages(&pages);
+                self.save_history();
+                let mut text = format!("{} history {} added", r.added, plural(r.added, "page", "pages"));
+                if r.updated > 0 {
+                    text += &format!(", {} updated", r.updated);
+                }
+                lines.push(text + ".");
+                if self.library_page().is_some() {
+                    self.reload_library();
+                }
             }
             Some(Err(e)) => lines.push(e),
             None => {}

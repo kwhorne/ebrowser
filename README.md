@@ -192,8 +192,16 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       keep their dot, Secure, HttpOnly, SameSite and expiry come along (WebKit caps expiry at 400
       days, as Chromium does); session cookies last until quit. Values are wiped from our memory
       after, and never logged. `fixtures/make-arc-cookies.py` writes the made-up database
+- [x] History from Arc (Settings ▸ Import ▸ History): every profile's History read from a copy,
+      no key needed. Cra copies Chromium's whole History into its own Chromium profile and merges
+      the 1000 most typed addresses into history.json (ImportedTypedHistory); ebrowser has no
+      Chromium, and history.json keeps 5000 pages, so the typed addresses merge as in Cra (under
+      their root page, so the bar completes them) and the most recently visited pages come with
+      them, up to that limit. Hidden pages, pages not on the web and addresses with a user name or
+      password stay out; counts and the last visit only grow, a title fills only an empty one, so
+      importing again changes nothing. `fixtures/make-arc-history.py` writes the made-up database
 - [ ] Passwords: a picker for several logins per site, passkeys; import from Chrome, Safari, Firefox, Dia;
-      Arc's history, Air Traffic Control routes and profiles
+      Arc's Air Traffic Control routes and profiles
 - [ ] Settings: Cra's Profiles, Shortcuts, Icon, Advanced, Privacy and Extensions panes
 - [ ] Easels, Boosts, ...
 - [ ] App bundle (`.app`), signing

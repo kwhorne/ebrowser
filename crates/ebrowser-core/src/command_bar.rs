@@ -538,7 +538,7 @@ impl History {
         e.typed_count = Some(e.typed_count.unwrap_or(0) + 1);
     }
 
-    fn trim(&mut self) {
+    pub(crate) fn trim(&mut self) {
         if self.by_url.len() <= HISTORY_KEPT {
             return;
         }

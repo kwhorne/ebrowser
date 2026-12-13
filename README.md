@@ -4,6 +4,11 @@ A native macOS browser written in Rust, with Arc's sidebar instead of a tab stri
 [Cra](https://github.com/VictorKildahl/cra) (MIT, see [NOTICE](NOTICE)) from Swift on Chromium to
 Rust on WebKit.
 
+## Licence
+
+ebrowser is MIT licensed, see [LICENSE](LICENSE). It is a port of Cra, whose MIT licence and
+copyright notice are kept in [NOTICE](NOTICE), and copied into the app bundle.
+
 ## Decisions
 
 - **macOS only.** The UI is native AppKit through the `objc2` crates.

@@ -50,6 +50,7 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp packaging/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # Cra's MIT licence travels with the port.
 cp NOTICE "$APP/Contents/Resources/NOTICE"
+cp LICENSE "$APP/Contents/Resources/LICENSE"
 
 echo "==> signing with: $IDENTITY"
 if [ "$IDENTITY" = "-" ]; then

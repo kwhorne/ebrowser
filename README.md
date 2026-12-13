@@ -237,7 +237,9 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       inks, a white or black wash for the pill, and the window's buttons drawn for it; the rim
       takes its left colour. "Open in <Space>" names the space in its colour (its accent, else its
       first colour): 72 % of the way to white on the dark strip, darkened until it reads (WCAG 4.5:1)
-      on the light one
+      on the light one. Its menu lists the spaces as Arc's LittleBrowserMoveMenu does: the space it
+      names first, the others in the sidebar's order, each a 26 pt tile in the space's colour with
+      its emoji, then the name in 13 pt semibold (a plain menu: no "Search Spaces…" field yet)
 - [x] Default browser: the bundle takes http and https links; Settings ▸ General ▸ Make Default
       asks macOS (it confirms with you), as Cra does, and says who opens links now. Links from
       other apps go where Air Traffic Control says: settings.json's routes, else Settings ▸ Links

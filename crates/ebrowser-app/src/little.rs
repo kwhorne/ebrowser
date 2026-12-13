@@ -418,15 +418,34 @@ impl AppDelegate {
     }
 
     /// The "Open in" button's menu, for the Little Window numbered `window`: the spaces to move
-    /// the page to, in the sidebar's order. Each item names its space by id and its window by
+    /// the page to, as Arc's LittleBrowserMoveMenu lists them. The space "Open in" names comes
+    /// first, the others follow in the sidebar's order, each with a tile in its colour carrying its
+    /// emoji and its name in 13 pt semibold. Each item names its space by id and its window by
     /// number (`little_menu_mark`): a menu made before a space moved still opens the right one,
     /// and the shown menu, which AppKit may copy, still names its window.
     fn little_space_menu(&self, window: isize) -> Retained<NSMenu> {
+        use ebrowser_core::toolbar::little_strip::{TILE_EMOJI_SIZE, TILE_RADIUS, TILE_SIZE, TITLE_SIZE, menu_order, tile_fill};
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
-        let spaces = self.with_doc(|d| d.ordered_spaces().iter().map(|s| (s.id, s.title.clone())).collect::<Vec<_>>());
-        for (id, title) in spaces {
-            ui::marked_item(mtm, &menu, &format!("Open in {title}"), sel!(promoteLittleWindowTo:), self.as_any(), &format!("{id}|{window}"));
+        // The window's target and appearance; a window still being made targets the focused space.
+        let focused = self.ivars().space.get();
+        let (target, opened_dark) = {
+            let windows = self.ivars().little.windows.borrow();
+            match windows.iter().find(|l| l.window.windowNumber() == window) {
+                Some(l) => (focused.map(|s| l.target.space(s)), l.opened_dark),
+                None => (focused, ui::system_dark(mtm)),
+            }
+        };
+        let spaces = self.with_doc(|d| d.ordered_spaces().iter().map(|s| (s.id, s.title.clone(), s.emoji.clone(), s.theme.clone())).collect::<Vec<_>>());
+        let ids: Vec<_> = spaces.iter().map(|s| s.0).collect();
+        // The names in 13 pt semibold, in the menu's own ink, light or dark as the menu is drawn.
+        let font = NSFont::systemFontOfSize_weight(TITLE_SIZE, unsafe { objc2_app_kit::NSFontWeightSemibold });
+        for id in menu_order(&ids, target) {
+            let Some((_, title, emoji, theme)) = spaces.iter().find(|s| s.0 == id) else { continue };
+            let item = ui::marked_item(mtm, &menu, title, sel!(promoteLittleWindowTo:), self.as_any(), &format!("{id}|{window}"));
+            if let Some(tile) = ui::emoji_tile(TILE_SIZE, TILE_RADIUS, tile_fill(theme, opened_dark), emoji, TILE_EMOJI_SIZE) {
+                item.setAttributedTitle(Some(&ui::image_title(&tile, title, &font)));
+            }
         }
         menu
     }

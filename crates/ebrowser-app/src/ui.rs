@@ -56,6 +56,66 @@ pub fn attributed_parts(parts: &[(&str, Rgba)], font: &NSFont) -> Retained<NSAtt
     Retained::into_super(whole)
 }
 
+/// A `size`-pt square with `radius` corners in `fill`, `emoji` centred in it at `emoji_size`; drawn
+/// at twice the size for Retina screens (the tiles in a Little Window's "Open in" menu).
+pub fn emoji_tile(size: f64, radius: f64, fill: Rgba, emoji: &str, emoji_size: f64) -> Option<Retained<objc2_app_kit::NSImage>> {
+    use objc2_app_kit::{NSAttributedStringNSStringDrawing, NSBezierPath, NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage};
+    let px = (size * 2.0).round() as isize;
+    let rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            px,
+            px,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            0,
+            0,
+        )
+    }?;
+    // Points, not pixels: the context draws in the rep's size.
+    rep.setSize(NSSize::new(size, size));
+    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&context));
+    ns_color(fill).setFill();
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(0.0, 0.0, size, size), radius, radius).fill();
+    if !emoji.is_empty() {
+        let text = attributed(emoji, Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, &NSFont::systemFontOfSize(emoji_size));
+        let b = text.size();
+        text.drawAtPoint(objc2_foundation::NSPoint::new((size - b.width) / 2.0, (size - b.height) / 2.0));
+    }
+    NSGraphicsContext::restoreGraphicsState_class();
+    let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(size, size));
+    image.addRepresentation(&rep);
+    Some(image)
+}
+
+/// A menu item's title with `image` before `text`, vertically centred on the text's line. macOS 27
+/// leaves out menu items' own images, but draws one inside the title.
+pub fn image_title(image: &objc2_app_kit::NSImage, text: &str, font: &NSFont) -> Retained<NSAttributedString> {
+    use objc2_app_kit::{NSAttributedStringAttachmentConveniences, NSFontAttributeName, NSTextAttachment};
+    let attachment = NSTextAttachment::new();
+    attachment.setImage(Some(image));
+    let size = image.size();
+    // Centred on the text: from the baseline, half the image above the font's middle.
+    let middle = (font.capHeight()) / 2.0;
+    attachment.setBounds(rect(0.0, middle - size.height / 2.0, size.width, size.height));
+    let whole = objc2_foundation::NSMutableAttributedString::new();
+    whole.appendAttributedString(&NSAttributedString::attributedStringWithAttachment(&attachment));
+    let rest = unsafe {
+        NSAttributedString::new_with_attributes(
+            &NSString::from_str(&format!("  {text}")),
+            &objc2_foundation::NSDictionary::from_slices(&[NSFontAttributeName], &[font as &AnyObject]),
+        )
+    };
+    whole.appendAttributedString(&rest);
+    Retained::into_super(whole)
+}
+
 /// A borderless button reading `title` in `color`, with an optional SF Symbol before it.
 pub fn row_button(
     mtm: MainThreadMarker,

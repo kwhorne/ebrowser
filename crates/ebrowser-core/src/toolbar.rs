@@ -567,12 +567,52 @@ pub mod little_strip {
         }
     }
 
+    /// Arc's LittleBrowserMoveMenu (Cra's LittleMoveMenu): the "Open in" menu has one row per space,
+    /// a 26 pt tile in the space's colour with its emoji, then its name in 13 pt semibold. The space
+    /// "Open in" names comes first, the others follow in the sidebar's order.
+    pub const TILE_SIZE: f64 = 26.0;
+    pub const TILE_RADIUS: f64 = 6.0;
+    pub const TITLE_SIZE: f64 = 13.0;
+    /// The emoji in a tile (Arc 1.172.1).
+    pub const TILE_EMOJI_SIZE: f64 = 12.0;
+
+    /// The menu's spaces: `target` first, the rest as given.
+    pub fn menu_order<T: PartialEq + Copy>(spaces: &[T], target: Option<T>) -> Vec<T> {
+        let first = spaces.iter().copied().filter(|s| Some(*s) == target);
+        first.chain(spaces.iter().copied().filter(|s| Some(*s) != target)).collect()
+    }
+
+    /// A row's tile: the space's accent, else its first colour, else grey (#888888), for the
+    /// appearance the window opened in.
+    pub fn tile_fill(theme: &crate::theme::SpaceTheme, opened_dark: bool) -> Rgba {
+        let shown = theme.resolved(opened_dark);
+        let hex = shown.accent.as_deref().or(shown.colors.first().map(String::as_str));
+        let c = hex.and_then(crate::palette::hex::components).unwrap_or(Rgba { r: 136.0 / 255.0, g: 136.0 / 255.0, b: 136.0 / 255.0, a: 1.0 });
+        Rgba { a: 1.0, ..c }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
 
         fn theme(hex: &str) -> crate::theme::SpaceTheme {
             crate::theme::SpaceTheme::new(&[hex], 1.0, 0.0, "auto")
+        }
+
+        #[test]
+        fn the_menu_leads_with_the_space_open_in_names() {
+            assert_eq!(menu_order(&[1, 2, 3, 4], Some(3)), vec![3, 1, 2, 4]);
+            assert_eq!(menu_order(&[1, 2, 3], Some(1)), vec![1, 2, 3]);
+            // A space gone since: the sidebar's order.
+            assert_eq!(menu_order(&[1, 2, 3], Some(9)), vec![1, 2, 3]);
+            assert_eq!(menu_order(&[1, 2, 3], None), vec![1, 2, 3]);
+        }
+
+        #[test]
+        fn a_tile_takes_the_space_colour() {
+            let c = tile_fill(&theme("#F2C94C"), true);
+            assert!((c.r - 0xF2 as f64 / 255.0).abs() < 1e-9 && (c.g - 0xC9 as f64 / 255.0).abs() < 1e-9 && (c.b - 0x4C as f64 / 255.0).abs() < 1e-9);
+            assert_eq!(c.a, 1.0);
         }
 
         #[test]

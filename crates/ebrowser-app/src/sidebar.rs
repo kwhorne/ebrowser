@@ -329,18 +329,33 @@ impl AppDelegate {
             && let Some((image, ink)) = self.row_favicon(row.id, p.is_dark, 16.0) {
                 crate::ui::set_favicon(&button, &image, ink.as_deref());
             }
-        if let RowKind::Folder { expanded } = row.kind {
+        // A folder's glyph: a view of its own over the button, which keeps the room for it.
+        let glyph = if let RowKind::Folder { expanded } = row.kind {
             let (style, pick) = self.with_doc(|d| d.item(row.id).map(|f| (f.folder_icon, f.folder_icon_pick())).unwrap_or((None, None)));
             let (tint, fill, back) = folder_colours(p, style);
-            if let Some(image) = ui::folder_glyph(expanded, pick.as_ref(), &tint, &fill, &back) {
-                crate::ui::set_favicon(&button, &image, None);
-            }
-        }
+            let room = objc2_app_kit::NSImage::initWithSize(<objc2_app_kit::NSImage as objc2::AnyThread>::alloc(), objc2_foundation::NSSize::new(GLYPH_ROOM, 16.0));
+            crate::ui::set_favicon(&button, &room, None);
+            // As it was last drawn, so a folder that opened or closed since turns to its new state.
+            let before = self.ivars().folder_glyphs.borrow_mut().insert(row.id, expanded);
+            let glyph = crate::folder_glyph::FolderGlyph::new(mtm, rect(frame.origin.x + 8.0, y + (ROW_HEIGHT - GLYPH_ROOM) / 2.0, GLYPH_ROOM, GLYPH_ROOM), before.unwrap_or(expanded));
+            let mark = pick.and_then(|pick| ui::folder_mark(&pick, crate::folder_glyph::SIDE * 0.75 - 2.5, &tint));
+            glyph.colour(&tint, &fill, &back, mark.as_deref());
+            Some((glyph, expanded, before.is_some_and(|b| b != expanded)))
+        } else {
+            None
+        };
         button.setFrame(rect(frame.origin.x + 8.0, y, frame.size.width - 16.0, ROW_HEIGHT));
         ui::mark_control(&button, &RowTarget::Item(row.id).mark());
         unsafe { button.setMenu(Some(&self.row_menu(row.id))) };
         list.addSubview(&button);
         views.push(button.into_super().into_super());
+        if let Some((glyph, expanded, turns)) = glyph {
+            list.addSubview(&glyph);
+            if turns {
+                glyph.show(expanded, true);
+            }
+            views.push(glyph.into_super());
+        }
         views
     }
 
@@ -597,6 +612,9 @@ impl AppDelegate {
         obj
     }
 }
+
+/// The room a folder's glyph takes on its row, its 16 pt icon in the middle.
+const GLYPH_ROOM: f64 = 18.0;
 
 /// Arc's folder glyph's colours: (outline, front, back). A white or black folder takes Cra's; Auto
 /// follows the sidebar: on a dark one Cra's white at 85 % (outline) and 14 % (fill) flattened onto

@@ -175,73 +175,13 @@ pub fn emoji_image(emoji: &str, side: f64) -> Option<Retained<objc2_app_kit::NSI
     })
 }
 
-/// Arc's folder glyph (Cra's FolderGlyphView, drawn still): a back panel with its tab and a front
-/// panel, outlined in `tint`, filled in `fill` and `back`; open, the front leans down toward you as
-/// Arc's turns. The folder's icon sits on the front in `tint`, an emoji in its own colours. 18 pt
-/// square, the 16 pt glyph in the middle, so the outline isn't cut.
-pub fn folder_glyph(expanded: bool, pick: Option<&ebrowser_core::sidebar::FolderIconPick>, tint: &NSColor, fill: &NSColor, back: &NSColor) -> Option<Retained<objc2_app_kit::NSImage>> {
-    use ebrowser_core::sidebar::FolderIconPick;
-    use objc2_app_kit::NSBezierPath;
-    let (w, h, m) = (16.0_f64, 16.0_f64, 1.0_f64);
-    let side = w + 2.0 * m;
-    // Cra's geometry runs top-down; the bitmap's y runs up.
-    let at = |x: f64, y: f64| NSPoint::new(m + x, side - m - y);
-    let r = (w / 7.0).round();
-    let tab_h = (h * 0.25).round();
-    let t = (tab_h / 1.5).floor();
-    let line = 1.25;
-    // The emblem: what the folder wears, drawn before the panels so its size is known.
-    let emblem_side = (w.min(h - tab_h) - 2.5) * if expanded { 0.85 } else { 1.0 };
-    let emblem: Option<Retained<objc2_app_kit::NSImage>> = match pick {
-        Some(FolderIconPick::Emoji(e)) => emoji_image(e, emblem_side),
-        Some(p) => space_symbol_in(&p.picker_id(), (emblem_side / 1.2).floor(), unsafe { objc2_app_kit::NSFontWeightMedium }, tint),
-        None => None,
-    };
-    drawn(side, || {
-        let back_path = NSBezierPath::bezierPath();
-        back_path.moveToPoint(at(r, 0.0));
-        back_path.lineToPoint(at(0.41 * w, 0.0));
-        back_path.lineToPoint(at(0.58 * w, t));
-        back_path.lineToPoint(at(w - r, t));
-        back_path.curveToPoint_controlPoint1_controlPoint2(at(w, t + r), at(w, t), at(w, t));
-        back_path.lineToPoint(at(w, h - r));
-        back_path.curveToPoint_controlPoint1_controlPoint2(at(w - r, h), at(w, h), at(w, h));
-        back_path.lineToPoint(at(r, h));
-        back_path.curveToPoint_controlPoint1_controlPoint2(at(0.0, h - r), at(0.0, h), at(0.0, h));
-        back_path.lineToPoint(at(0.0, r));
-        back_path.curveToPoint_controlPoint1_controlPoint2(at(r, 0.0), at(0.0, 0.0), at(0.0, 0.0));
-        back_path.closePath();
-        back_path.setLineWidth(line);
-        back.setFill();
-        back_path.fill();
-        tint.setStroke();
-        back_path.stroke();
-        // The front: a rounded panel under the tab; open, its top edge drops and slides right.
-        let top = if expanded { tab_h + (h - tab_h) * 0.32 } else { tab_h };
-        let lean = if expanded { 1.5 } else { 0.0 };
-        let front = NSBezierPath::bezierPath();
-        front.moveToPoint(at(lean + r, top));
-        front.lineToPoint(at(w + lean - r, top));
-        front.curveToPoint_controlPoint1_controlPoint2(at(w, top + r), at(w + lean * 0.6, top), at(w + lean * 0.3, top + r * 0.5));
-        front.lineToPoint(at(w, h - r));
-        front.curveToPoint_controlPoint1_controlPoint2(at(w - r, h), at(w, h), at(w, h));
-        front.lineToPoint(at(r, h));
-        front.curveToPoint_controlPoint1_controlPoint2(at(0.0, h - r), at(0.0, h), at(0.0, h));
-        front.lineToPoint(at(lean * 0.5, top + r));
-        front.curveToPoint_controlPoint1_controlPoint2(at(lean + r, top), at(lean * 0.6, top), at(lean * 0.8, top));
-        front.closePath();
-        front.setLineWidth(line);
-        fill.setFill();
-        front.fill();
-        tint.setStroke();
-        front.stroke();
-        if let Some(image) = &emblem {
-            let s = image.size();
-            let (cx, cy) = (w / 2.0 + lean * 0.5, (top + h) / 2.0);
-            let o = at(cx - s.width / 2.0, cy + s.height / 2.0);
-            image.drawInRect(rect(o.x, o.y, s.width, s.height));
-        }
-    })
+/// A folder's icon as printed on its glyph's front: `side` pt, Arc's glyphs and symbols in `tint`,
+/// an emoji in its own colours.
+pub fn folder_mark(pick: &ebrowser_core::sidebar::FolderIconPick, side: f64, tint: &NSColor) -> Option<Retained<objc2_app_kit::NSImage>> {
+    match pick {
+        ebrowser_core::sidebar::FolderIconPick::Emoji(e) => emoji_image(e, side),
+        p => space_symbol_in(&p.picker_id(), (side / 1.2).floor(), unsafe { objc2_app_kit::NSFontWeightMedium }, tint),
+    }
 }
 
 /// A space's picture (PNG bytes `Space::is_stored_picture` let through) at `side` points, in full

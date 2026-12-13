@@ -16,6 +16,7 @@ mod drag;
 mod library;
 mod little;
 mod little_menu;
+mod folder_glyph;
 mod icon_picker;
 mod owner;
 mod passwords;
@@ -136,6 +137,8 @@ struct Ivars {
     icon_picker: icon_picker::PickerIvars,
     /// The sidebar header's button: what Change Space Icon… hangs its picker from.
     space_header: RefCell<Option<Retained<NSButton>>>,
+    /// Whether each folder's glyph was last drawn open, so a rebuilt row turns it.
+    folder_glyphs: RefCell<std::collections::HashMap<Id, bool>>,
     logins: passwords::LoginIvars,
     settings_ui: settings::SettingsIvars,
     /// Links from other apps, and the default browser.

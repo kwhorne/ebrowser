@@ -31,11 +31,17 @@ pub(crate) struct GlyphLayers {
     mark: Retained<CALayer>,
     /// The icon alone in the glyph's place (More folder icons' Replace Folder).
     alone: Retained<CALayer>,
+    /// Arc's peeked folder: three 2 pt dots on a 4 pt pitch in the closed body.
+    dots: Retained<CAShapeLayer>,
 }
 
 pub(crate) struct GlyphIvars {
     layers: GlyphLayers,
     expanded: Cell<bool>,
+    /// Whether the folder keeps tabs in sight while closed, and whether an icon is on it: Arc's dots
+    /// show on a closed, peeked folder without one.
+    peeked: Cell<bool>,
+    marked: Cell<bool>,
 }
 
 define_class!(
@@ -99,8 +105,9 @@ impl FolderGlyph {
             front_hole: CAShapeLayer::new(),
             mark: CALayer::new(),
             alone: CALayer::new(),
+            dots: CAShapeLayer::new(),
         };
-        let this = Self::alloc(mtm).set_ivars(GlyphIvars { layers, expanded: Cell::new(expanded) });
+        let this = Self::alloc(mtm).set_ivars(GlyphIvars { layers, expanded: Cell::new(expanded), peeked: Cell::new(false), marked: Cell::new(false) });
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         view.setWantsLayer(true);
         view.build();
@@ -144,8 +151,10 @@ impl FolderGlyph {
         l.alone.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResizeAspect });
         l.alone.setHidden(true);
         l.icon.addSublayer(&l.alone);
+        l.dots.setHidden(true);
         if let Some(root) = self.layer() {
             root.addSublayer(&l.icon);
+            root.addSublayer(&l.dots);
         }
     }
 
@@ -171,6 +180,7 @@ impl FolderGlyph {
             &l.front_hole,
             &l.mark,
             &l.alone,
+            &l.dots,
         ] {
             layer.setContentsScale(scale);
         }
@@ -231,6 +241,15 @@ impl FolderGlyph {
         l.mark.setBounds(cg((0.0, 0.0, side, side)));
         l.mark.setPosition(CGPoint::new(fb.size.width / 2.0, fb.size.height / 2.0));
         l.alone.setFrame(cg((0.0, 0.0, w, h)));
+        // In the middle of the closed front panel, on whole points (Cra's dotPath).
+        l.dots.setFrame(b);
+        let dots = CGMutablePath::new();
+        let y = (l.icon.frame().origin.y + front.1 + front.3 / 2.0).floor() - 1.0;
+        for i in -1..=1 {
+            let x = (b.size.width / 2.0).floor() + f64::from(i) * 4.0 - 1.0;
+            unsafe { CGMutablePath::add_ellipse_in_rect(Some(&dots), none, cg((x, y, 2.0, 2.0))) };
+        }
+        l.dots.setPath(Some(&dots));
         CATransaction::commit();
     }
 
@@ -254,6 +273,23 @@ impl FolderGlyph {
         l.alone.setHidden(!replaced);
         l.back_holder.setHidden(replaced);
         l.front.setHidden(replaced);
+        l.dots.setFillColor(Some(&tint.CGColor()));
+        self.ivars().marked.set(mark.is_some());
+        self.update_dots();
+        CATransaction::commit();
+    }
+
+    /// Whether the closed folder keeps tabs in sight under it: Arc's three dots.
+    pub(crate) fn set_peeked(&self, peeked: bool) {
+        self.ivars().peeked.set(peeked);
+        self.update_dots();
+    }
+
+    fn update_dots(&self) {
+        let i = self.ivars();
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        i.layers.dots.setHidden(!i.peeked.get() || i.expanded.get() || i.marked.get());
         CATransaction::commit();
     }
 
@@ -285,5 +321,6 @@ impl FolderGlyph {
         l.front_shade.setOpacity(if open { 1.0 } else { 0.0 });
         l.back_shade.setOpacity(if open { 1.0 } else { 0.2 });
         CATransaction::commit();
+        self.update_dots();
     }
 }

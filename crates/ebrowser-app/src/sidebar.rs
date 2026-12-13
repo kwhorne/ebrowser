@@ -622,6 +622,9 @@ impl AppDelegate {
         let side = if replaces { crate::folder_glyph::SIDE } else { crate::folder_glyph::SIDE * 0.75 - 2.5 };
         let mark = pick.and_then(|pick| ui::folder_mark(&pick, side, &tint));
         glyph.colour(&tint, &fill, &back, mark.as_deref(), replaces);
+        // Arc's dots: the closed folder keeps tabs in sight under it.
+        let peeked = self.with_doc(|d| !d.peeked_tabs(id, &self.ivars().prefs.borrow()).is_empty());
+        glyph.set_peeked(peeked);
     }
 
     /// Redraws a folder's glyph where it is: the sidebar waits while a picker hangs from the row.

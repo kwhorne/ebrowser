@@ -387,6 +387,29 @@ impl WindowPrefs {
         }
     }
 
+    /// A folder opened or closed by its row (Cra's setExpanded): open, it shows everything;
+    /// closed again, only the open tab (`selected`, when inside it) stays in sight, as in Arc.
+    pub fn set_folder_expanded(&mut self, doc: &SidebarDocument, folder: &SidebarItem, expanded: bool, selected: Option<Id>) {
+        self.set_expanded(folder, expanded);
+        let inside = selected.filter(|t| doc.folder_chain(*t).contains(&folder.id));
+        self.peeked_folders = crate::folder_peek::expanding(folder.id, expanded, inside, &self.peeked_folders);
+    }
+
+    /// A tab coming on screen: in a closed folder it shows under the outermost closed one (Arc,
+    /// Cra's noteShown).
+    pub fn peek_shown_tab(&mut self, doc: &SidebarDocument, tab: Id) {
+        let chain = doc.folder_chain(tab);
+        let peeks = crate::folder_peek::opening(tab, &chain, |f| doc.item(f).is_some_and(|i| self.is_expanded(i)), &self.peeked_folders);
+        self.peeked_folders = peeks;
+    }
+
+    /// A tab closed or gone from the sidebar no longer shows under a closed folder.
+    pub fn unpeek(&mut self, tab: Id) {
+        if self.peeked_folders.values().any(|t| t.contains(&tab)) {
+            self.peeked_folders = crate::folder_peek::removing(tab, &self.peeked_folders);
+        }
+    }
+
     pub fn is_pinned_collapsed(&self, space: Id) -> bool {
         self.collapsed_pinned_spaces.contains(&space)
     }
@@ -450,9 +473,53 @@ impl SidebarDocument {
                 out.push(SidebarRow { id: item.id, depth, kind: RowKind::Folder { expanded } });
                 if expanded {
                     self.push_rows(item.id, depth + 1, prefs, out);
+                } else {
+                    // Its open tabs kept in sight, one level under it (Arc); a pane shows as its split.
+                    let mut shown = Vec::new();
+                    for tab in self.peeked_tabs(item.id, prefs) {
+                        let parent = self.item(tab).and_then(|t| t.parent_id).and_then(|p| self.item(p));
+                        let (id, kind) = match parent.filter(|p| p.is_split()) {
+                            Some(split) => (split.id, RowKind::Split),
+                            None => (tab, RowKind::Tab),
+                        };
+                        if !shown.contains(&id) {
+                            shown.push(id);
+                            out.push(SidebarRow { id, depth: depth + 1, kind });
+                        }
+                    }
                 }
             }
         }
+    }
+
+    /// The folders around `tab`, from the outermost in, up to its container.
+    pub fn folder_chain(&self, tab: Id) -> Vec<Id> {
+        let mut chain = Vec::new();
+        let mut at = self.item(tab).and_then(|t| t.parent_id);
+        while let Some(id) = at {
+            if chain.len() > 32 || chain.contains(&id) {
+                break;
+            }
+            match self.item(id) {
+                Some(f) if f.is_folder() => {
+                    chain.push(id);
+                    at = f.parent_id;
+                }
+                Some(s) if s.is_split() => at = s.parent_id,
+                _ => break,
+            }
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// The tabs a closed folder lists under itself (Cra's peekedTabs), in sidebar order.
+    pub fn peeked_tabs(&self, folder: Id, prefs: &WindowPrefs) -> Vec<Id> {
+        if !prefs.peeked_folders.contains_key(&folder) {
+            return Vec::new();
+        }
+        let inside: Vec<Id> = self.tabs_under(folder).iter().map(|t| t.id).collect();
+        crate::folder_peek::listed(folder, &prefs.peeked_folders, &inside)
     }
 
     /// The tab a click on a row opens: the tab, or a split's focused pane (its first when the
@@ -515,6 +582,40 @@ mod tests {
         assert_eq!(renamed_title("Personal", "Personal"), None);
         assert_eq!(renamed_title("   ", "Personal"), None);
         assert_eq!(renamed_title(&"x".repeat(80), "a").unwrap().len(), 60);
+    }
+
+    /// Cra's FolderPeek in the sidebar: Pinned ▸ outer ▸ inner ▸ tab, both closed.
+    #[test]
+    fn a_closed_folder_keeps_its_open_tab_in_sight() {
+        let mut doc = SidebarDocument::fresh();
+        let pinned = doc.spaces[0].pinned_container_id;
+        let outer = doc.create_folder("Outer", pinned, None).unwrap();
+        let inner = doc.create_folder("Inner", outer, None).unwrap();
+        let tab = doc.add_tab(inner, "https://a.example/", true).unwrap();
+        let other = doc.add_tab(pinned, "https://b.example/", true).unwrap();
+        assert_eq!(doc.folder_chain(tab), vec![outer, inner]);
+        assert!(doc.folder_chain(other).is_empty());
+        let mut prefs = WindowPrefs::default();
+        let rows = |doc: &SidebarDocument, prefs: &WindowPrefs| doc.rows(pinned, prefs).iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>();
+        assert_eq!(rows(&doc, &prefs), vec![(other, 0), (outer, 0)]);
+        // Picked (from the command bar, say): one level under the outermost closed folder.
+        prefs.peek_shown_tab(&doc, tab);
+        assert_eq!(rows(&doc, &prefs), vec![(other, 0), (outer, 0), (tab, 1)]);
+        // Opened, the folder shows all of it; closed again on the open tab, only that tab.
+        let o = doc.item(outer).unwrap().clone();
+        prefs.set_folder_expanded(&doc, &o, true, Some(tab));
+        assert!(prefs.peeked_folders.is_empty());
+        assert_eq!(rows(&doc, &prefs), vec![(other, 0), (outer, 0), (inner, 1)]);
+        prefs.set_folder_expanded(&doc, &o, false, Some(tab));
+        assert_eq!(rows(&doc, &prefs), vec![(other, 0), (outer, 0), (tab, 1)]);
+        // Another tab picked: it stays (Cra #557); closed, it goes.
+        prefs.peek_shown_tab(&doc, other);
+        assert_eq!(rows(&doc, &prefs).len(), 3);
+        prefs.unpeek(tab);
+        assert_eq!(rows(&doc, &prefs), vec![(other, 0), (outer, 0)]);
+        // Closed with a tab outside it open: nothing in sight.
+        prefs.set_folder_expanded(&doc, &o, false, Some(other));
+        assert!(prefs.peeked_folders.is_empty());
     }
 
     #[test]

@@ -100,7 +100,11 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       Emoji | Icon with Inside Folder | Replace Folder under it, the icon on the folder's front or
       alone in its place (`folderEmoji`, `folderIconReplaces`); off, an emoji isn't drawn
 - [x] Favorites (tiles), Pinned (⌘D, folded by clicking the space's name), folders (open/close,
-      New Folder, rename, delete), right-click menus on rows and spaces
+      New Folder, rename, delete), right-click menus on rows and spaces. A closed folder keeps the
+      open tab in sight (Cra's FolderPeek, Arc's `peekedFolders` in windows.json): picked inside
+      closed folders, the tab is listed one level under the outermost and the folder's glyph gets
+      Arc's three dots; opening the folder shows all of it, closing it keeps only the open tab, and
+      closing the tab takes it out
 - [x] Favicons: the page's own icon per tab, site icons fetched for rows not loaded (no cookies;
       no local addresses from public pages, checked on the one lookup the connection uses, so
       DNS rebinding can't get past it; never the Fetch standard's bad ports, on any hop; no

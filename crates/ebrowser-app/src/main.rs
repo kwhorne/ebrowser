@@ -1585,10 +1585,12 @@ impl AppDelegate {
     fn open_row(&self, id: Id) {
         let folder = self.with_doc(|d| d.item(id).filter(|i| i.is_folder()).cloned());
         if let Some(folder) = folder {
-            let mut prefs = self.ivars().prefs.borrow_mut();
-            let open = prefs.is_expanded(&folder);
-            prefs.set_expanded(&folder, !open);
-            drop(prefs);
+            let selected = self.ivars().selected.get();
+            self.with_doc(|d| {
+                let mut prefs = self.ivars().prefs.borrow_mut();
+                let open = prefs.is_expanded(&folder);
+                prefs.set_folder_expanded(d, &folder, !open, selected);
+            });
             self.reload_sidebar();
         } else if let Some(tab) = self.with_doc(|d| d.tab_for_row(id)) {
             self.select(tab);
@@ -1644,6 +1646,13 @@ impl AppDelegate {
 
     /// Pages that left the sidebar stop.
     fn forget_pages(&self, ids: &[Id]) {
+        // Closed or gone, a tab no longer shows under a closed folder.
+        {
+            let mut prefs = self.ivars().prefs.borrow_mut();
+            for id in ids {
+                prefs.unpeek(*id);
+            }
+        }
         let gone: Vec<Retained<WKWebView>> = {
             let mut pages = self.ivars().pages.borrow_mut();
             ids.iter().filter_map(|id| pages.remove(id)).collect()
@@ -1807,6 +1816,8 @@ impl AppDelegate {
                 tab.time_last_active_at = Some(Timestamp::now());
             }
         });
+        // In a closed folder the tab shows under the outermost closed one (Arc).
+        self.with_doc(|d| self.ivars().prefs.borrow_mut().peek_shown_tab(d, id));
         // In a split, the pane with the keyboard; the split shows with it.
         self.with_doc(|d| d.set_split_focus(id));
         self.show_panes(id);

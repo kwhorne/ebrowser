@@ -30,6 +30,25 @@ The rule is the same as in Cra: code that decides something without a window or 
 
 Data is stored in `~/Library/Application Support/ebrowser/`.
 
+## The app bundle
+
+    scripts/bundle.sh                # target/bundle/ebrowser.app, signed
+    EBROWSER_NOTARY_PROFILE=<profile> scripts/bundle.sh --notarize
+                                     # also notarized, stapled, and zipped for sharing
+
+- A release build for Apple silicon (no Intel), macOS 14 or later, bundle id `no.gets.ebrowser`.
+- Signed with the Developer ID in `scripts/bundle.sh` (override with `EBROWSER_SIGN_IDENTITY`;
+  `-` signs ad hoc for this Mac only), with the hardened runtime and a timestamp.
+- Entitlements (`packaging/ebrowser.entitlements`): camera, microphone and location only, so web
+  sites can ask for them behind macOS's prompts. WebKit runs pages in its own processes, so no
+  JIT or library-validation exceptions.
+- Notarizing needs a notarytool profile in the Keychain, made once with
+  `xcrun notarytool store-credentials <profile> --apple-id <apple id> --team-id <team>`.
+- The icon is drawn by `packaging/make-icon.swift`:
+  `swift packaging/make-icon.swift /tmp/AppIcon.iconset && iconutil -c icns /tmp/AppIcon.iconset -o packaging/AppIcon.icns`.
+- A signed build is a new app to the Keychain: macOS asks once before it reads the
+  "ebrowser Safe Storage" item an unsigned `cargo run` build made.
+
 ## Status
 
 - [x] `sidebar.json`: spaces, containers, tabs, folders, splits, live folders and themes, loaded and

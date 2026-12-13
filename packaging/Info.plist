@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>ebrowser</string>
+	<key>CFBundleExecutable</key>
+	<string>ebrowser</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>__BUNDLE_ID__</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>ebrowser</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__BUILD__</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>__MIN_MACOS__</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Web sites you visit can ask to use the camera.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Web sites you visit can ask to use the microphone.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Web sites you visit can ask for your location.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Web sites you visit can ask for your location.</string>
+	<key>NSAppDataUsageDescription</key>
+	<string>ebrowser reads Arc's spaces, tabs, bookmarks and passwords when you import them. Nothing leaves your Mac.</string>
+</dict>
+</plist>

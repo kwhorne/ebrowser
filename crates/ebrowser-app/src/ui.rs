@@ -47,6 +47,15 @@ pub fn attributed(text: &str, color: Rgba, font: &NSFont) -> Retained<NSAttribut
     unsafe { NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(text), Some(&attrs)) }
 }
 
+/// `parts` one after another, each in its own colour.
+pub fn attributed_parts(parts: &[(&str, Rgba)], font: &NSFont) -> Retained<NSAttributedString> {
+    let whole = objc2_foundation::NSMutableAttributedString::new();
+    for (text, color) in parts {
+        whole.appendAttributedString(&attributed(text, *color, font));
+    }
+    Retained::into_super(whole)
+}
+
 /// A borderless button reading `title` in `color`, with an optional SF Symbol before it.
 pub fn row_button(
     mtm: MainThreadMarker,

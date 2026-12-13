@@ -497,9 +497,105 @@ pub mod little_strip {
         Tones { left, right, light, pill, text }
     }
 
+    /// WCAG 2's minimum contrast for text, which Cra's readable colours step to.
+    pub const MINIMUM_CONTRAST: f64 = 4.5;
+
+    fn luminance(c: Rgba) -> f64 {
+        let lin = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+
+    /// WCAG 2 contrast ratio of two sRGB colours (1 to 21).
+    pub fn contrast(a: Rgba, b: Rgba) -> f64 {
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    fn hsl(c: Rgba) -> (f64, f64, f64) {
+        let (mx, mn) = (c.r.max(c.g).max(c.b), c.r.min(c.g).min(c.b));
+        let (d, l) = (mx - mn, (mx + mn) / 2.0);
+        let s = if d < 0.00001 { 0.0 } else if l > 0.5 { d / (2.0 - mx - mn) } else { d / (mx + mn) };
+        (crate::palette::hsb(c).0, s, l)
+    }
+
+    fn at(h: f64, s: f64, l: f64) -> Rgba {
+        let chroma = (1.0 - (2.0 * l - 1.0).abs()) * s;
+        let m = l - chroma / 2.0;
+        let o = crate::palette::from_hsb(h, 1.0, 1.0);
+        Rgba { r: m + o.r * chroma, g: m + o.g * chroma, b: m + o.b * chroma, a: 1.0 }
+    }
+
+    /// `c` with its HSL lightness stepped until it reads on `bg`, hue and saturation kept (Cra's
+    /// AskOnPageTone.readable). A colour that reads is kept.
+    pub fn readable(c: Rgba, bg: Rgba, lighter: bool) -> Rgba {
+        let (mut h, s, mut l) = hsl(c);
+        if s == 0.0 {
+            h = 0.0;
+        }
+        while contrast(at(h, s, l), bg) < MINIMUM_CONTRAST {
+            if lighter {
+                if l >= 1.0 {
+                    break;
+                }
+                l = (l + 0.005).min(1.0);
+            } else {
+                if l <= 0.0 {
+                    break;
+                }
+                l = (l - 0.005).max(0.0);
+            }
+        }
+        at(h, s, l)
+    }
+
+    /// The space's name in "Open in <Space>" (Cra's LittleStripTones and LittleChromeTones): the
+    /// space's colour (its accent, else its first colour, as the space shows for the appearance). On
+    /// the dark strip it is taken 72 % of the way to white; on the light strip it is darkened until it
+    /// reads on the strip, as Arc 1.174.3 shows a mint space's green as #0F7636.
+    pub fn space_name(theme: &crate::theme::SpaceTheme, opened_dark: bool) -> Rgba {
+        let shown = theme.resolved(opened_dark);
+        let hex = shown.accent.as_deref().or(shown.colors.first().map(String::as_str));
+        let tones = tones(None, opened_dark);
+        if tones.light {
+            let c = hex.and_then(crate::palette::hex::components).unwrap_or(Rgba { r: 0.5, g: 0.5, b: 0.5, a: 1.0 });
+            // Where the name sits: the strip's right end.
+            readable(Rgba { a: 1.0, ..c }, tones.right, false)
+        } else {
+            let c = hex.and_then(crate::palette::hex::components).unwrap_or(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
+            let mix = |v: f64| v + (1.0 - v) * 0.72;
+            Rgba { r: mix(c.r), g: mix(c.g), b: mix(c.b), a: 1.0 }
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        fn theme(hex: &str) -> crate::theme::SpaceTheme {
+            crate::theme::SpaceTheme::new(&[hex], 1.0, 0.0, "auto")
+        }
+
+        #[test]
+        fn the_space_name_takes_the_space_colour_lightened_on_the_dark_strip() {
+            // Arc: the yellow "Victor" space's #F2C94C-ish colour as #FCEDBC, 72 % to white.
+            let c = space_name(&theme("#F2C94C"), true);
+            assert!((c.r - (0xF2 as f64 / 255.0 + (1.0 - 0xF2 as f64 / 255.0) * 0.72)).abs() < 1e-9);
+            assert!(c.r > 0.95 && c.b > 0.8, "{c:?}");
+            assert!(contrast(c, DARK_RIGHT) >= MINIMUM_CONTRAST);
+        }
+
+        #[test]
+        fn the_space_name_is_darkened_until_it_reads_on_the_light_strip() {
+            let mint = crate::palette::hex::components("#3DDC84").unwrap();
+            let c = space_name(&theme("#3DDC84"), false);
+            assert!(contrast(c, LIGHT_RIGHT) >= MINIMUM_CONTRAST);
+            // Still a green, and darker than the space's own.
+            assert!(c.g > c.r && c.g > c.b && c.g < mint.g, "{c:?}");
+            // A colour that reads already is kept.
+            let navy = crate::palette::hex::components("#1F2A6B").unwrap();
+            let kept = readable(navy, LIGHT_RIGHT, false);
+            assert!((kept.r - navy.r).abs() < 0.01 && (kept.b - navy.b).abs() < 0.01);
+        }
 
         #[test]
         fn without_a_page_colour_it_is_little_arcs_gradient_for_the_appearance() {

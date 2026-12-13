@@ -403,7 +403,15 @@ impl AppDelegate {
         l.pill.setFillColor(&ui::ns_color(tones.pill));
         l.field.setTextColor(Some(&ui::ns_color(tones.text)));
         let title = l.open_in.title().to_string();
-        ui::style_row_button(&l.open_in, &title, Some("arrow.up.forward.app"), tones.text, &NSFont::systemFontOfSize(12.0));
+        let font = NSFont::systemFontOfSize(12.0);
+        ui::style_row_button(&l.open_in, &title, Some("arrow.up.forward.app"), tones.text, &font);
+        // "Open in" in the strip's ink, the space's name in the space's colour (Arc's Little Arc).
+        let space = self.ivars().space.get().map(|s| l.target.space(s));
+        let theme = space.and_then(|s| self.with_doc(|d| d.space(s).map(|s| s.theme.clone())));
+        if let (Some(theme), Some(name)) = (theme, title.strip_prefix(" Open in ")) {
+            let ink = ebrowser_core::toolbar::little_strip::space_name(&theme, l.opened_dark);
+            l.open_in.setAttributedTitle(&ui::attributed_parts(&[(" Open in ", tones.text), (name, ink)], &font));
+        }
         // The window's buttons and the menus drawn for the strip.
         let name = unsafe { if tones.light { objc2_app_kit::NSAppearanceNameAqua } else { objc2_app_kit::NSAppearanceNameDarkAqua } };
         objc2_app_kit::NSAppearanceCustomization::setAppearance(&*l.window, objc2_app_kit::NSAppearance::appearanceNamed(name).as_deref());

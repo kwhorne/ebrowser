@@ -235,7 +235,9 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       gradient for the appearance the window opened in, never the page's colour, as Arc 1.174.3
       has it (#242438 to #312339 on a dark Mac, #EBECFE to #FEF5F5 on a light one), with Arc's
       inks, a white or black wash for the pill, and the window's buttons drawn for it; the rim
-      takes its left colour. Not ported: the space's colour in "Open in <Space>"
+      takes its left colour. "Open in <Space>" names the space in its colour (its accent, else its
+      first colour): 72 % of the way to white on the dark strip, darkened until it reads (WCAG 4.5:1)
+      on the light one
 - [x] Default browser: the bundle takes http and https links; Settings ▸ General ▸ Make Default
       asks macOS (it confirms with you), as Cra does, and says who opens links now. Links from
       other apps go where Air Traffic Control says: settings.json's routes, else Settings ▸ Links

@@ -9,7 +9,7 @@ use ebrowser_core::chromium_history::{self, ChromiumPage};
 use ebrowser_core::cookies::{self, PlainCookie};
 use ebrowser_core::default_browser;
 use ebrowser_core::passwords;
-use ebrowser_core::settings::AutoArchiveThreshold;
+use ebrowser_core::settings::{AutoArchiveThreshold, TabSleepThreshold};
 use ebrowser_core::typed::SearchEngine;
 use ebrowser_core::{Id, Timestamp};
 use objc2::rc::Retained;
@@ -25,11 +25,12 @@ use crate::ui::{FlippedView, label, rect};
 use crate::{AppDelegate, data_folder, home_directory};
 
 const WIDTH: f64 = 620.0;
-const HEIGHT: f64 = 580.0;
+const HEIGHT: f64 = 688.0;
 const LEFT: f64 = 32.0;
 
 pub const ENGINES: [SearchEngine; 5] = [SearchEngine::Google, SearchEngine::Duckduckgo, SearchEngine::Bing, SearchEngine::Kagi, SearchEngine::Startpage];
 const ARCHIVE_LABELS: [&str; 6] = ["12 hours", "24 hours", "7 days", "30 days", "90 days", "180 days"];
+const SLEEP_LABELS: [&str; 6] = ["15 minutes", "30 minutes", "1 hour", "2 hours", "4 hours", "8 hours"];
 
 /// The switches, by tag.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,10 +44,11 @@ pub enum Switch {
     AutoHideLittleStrip = 7,
     MoreFolderIcons = 8,
     ShowLoadedTabsInClosedFolders = 9,
+    TabSleep = 10,
 }
 
 impl Switch {
-    const ALL: [Switch; 9] = [
+    const ALL: [Switch; 10] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -56,6 +58,7 @@ impl Switch {
         Switch::AutoHideLittleStrip,
         Switch::MoreFolderIcons,
         Switch::ShowLoadedTabsInClosedFolders,
+        Switch::TabSleep,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -298,13 +301,22 @@ impl AppDelegate {
         // Cra's own, not in Arc (Discussion #1031).
         general.addSubview(&checkbox(mtm, "Show loaded tabs in closed folders", settings.show_loaded_tabs_in_closed_folders, Switch::ShowLoadedTabsInClosedFolders as isize, target, sel!(settingsToggle:), 296.0));
         general.addSubview(&note(mtm, "A closed folder keeps every tab whose page is loaded in sight under it, not only the tab you're on. Off, as in Arc, it shows only the tab you're on.", 320.0, 34.0));
-        general.addSubview(&heading(mtm, "Default Browser", 368.0));
+        // Tab sleeping (Cra #153): Arc's 4 hours and nothing more unless you ask.
+        general.addSubview(&heading(mtm, "Memory", 368.0));
+        general.addSubview(&checkbox(mtm, "Free memory from unused tabs", settings.tab_sleep_timer_enabled, Switch::TabSleep as isize, target, sel!(settingsToggle:), 396.0));
+        let sleep_label = label(mtm, "After", &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
+        sleep_label.setFrame(rect(LEFT + 20.0, 430.0, 150.0, 20.0));
+        general.addSubview(&sleep_label);
+        let sleep_after = TabSleepThreshold::ALL.iter().position(|t| *t == settings.tab_sleep_after).unwrap_or(4);
+        general.addSubview(&popup(mtm, &SLEEP_LABELS, sleep_after, target, sel!(settingsSleepAfter:), LEFT + 170.0, 426.0));
+        general.addSubview(&note(mtm, "A tab you haven't used for a while is forced out of memory and reloads when you open it, with its back and forward history. Tabs playing sound, recording or loading stay in memory; at 4 hours or more, so do the 10 tabs you used last.", 460.0, 48.0));
+        general.addSubview(&heading(mtm, "Default Browser", 528.0));
         let default_note = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
         default_note.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-        default_note.setFrame(rect(LEFT, 394.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
+        default_note.setFrame(rect(LEFT, 554.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
         general.addSubview(&default_note);
         let default_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Make Default"), Some(target), Some(sel!(settingsMakeDefault:)), mtm) };
-        default_button.setFrame(rect(LEFT - 6.0, 432.0, 220.0, 32.0));
+        default_button.setFrame(rect(LEFT - 6.0, 592.0, 220.0, 32.0));
         general.addSubview(&default_button);
         add_tab(mtm, &tabs, "General", &general);
 
@@ -430,6 +442,12 @@ impl AppDelegate {
         self.save_settings();
     }
 
+    pub(crate) fn settings_sleep_after(&self, index: isize) {
+        let Some(t) = usize::try_from(index).ok().and_then(|i| TabSleepThreshold::ALL.get(i)) else { return };
+        self.ivars().settings.borrow_mut().tab_sleep_after = *t;
+        self.save_settings();
+    }
+
     pub(crate) fn settings_toggle(&self, tag: isize, on: bool) {
         let Some(switch) = Switch::from_tag(tag) else { return };
         {
@@ -444,6 +462,7 @@ impl AppDelegate {
                 Switch::AutoHideLittleStrip => s.auto_hide_little_window_toolbar = on,
                 Switch::MoreFolderIcons => s.more_folder_icons = on,
                 Switch::ShowLoadedTabsInClosedFolders => s.show_loaded_tabs_in_closed_folders = on,
+                Switch::TabSleep => s.tab_sleep_timer_enabled = on,
             }
         }
         self.save_settings();

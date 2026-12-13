@@ -25,6 +25,7 @@ mod settings;
 mod sidebar;
 mod split;
 mod system;
+mod tab_sleep;
 mod ui;
 mod work;
 
@@ -108,6 +109,8 @@ struct Ivars {
     /// The sidebar's rows as laid out, and the views made for those in view.
     sidebar_rows: RefCell<crate::sidebar::SidebarRows>,
     pages: RefCell<HashMap<Id, Retained<WKWebView>>>,
+    /// Tab sleeping: when pages went out of sight, and the lists of those put to sleep.
+    sleep: tab_sleep::SleepState,
     /// Pages whose title is observed (attach_page), until retire_page lets them go.
     watched_pages: RefCell<Vec<Retained<WKWebView>>>,
     history: RefCell<History>,
@@ -165,6 +168,7 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
             self.launch();
+            self.start_tab_sleep();
             // Links another app opened to start ebrowser come now that there is a window.
             self.ready_for_links();
         }
@@ -528,6 +532,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(unloadRow:))]
+        fn unload_row(&self, sender: &NSMenuItem) {
+            if let Some(id) = ui::marked_id(sender).and_then(|id| self.with_doc(|d| d.tab_for_row(id))) {
+                self.unload_tab(id);
+            }
+        }
+
         #[unsafe(method(renameRow:))]
         fn rename_row(&self, sender: &NSMenuItem) {
             if let Some(id) = ui::marked_id(sender) {
@@ -726,6 +737,11 @@ define_class!(
         #[unsafe(method(settingsArchiveAfter:))]
         fn settings_archive_after_action(&self, sender: &NSPopUpButton) {
             self.settings_archive_after(sender.indexOfSelectedItem());
+        }
+
+        #[unsafe(method(settingsSleepAfter:))]
+        fn settings_sleep_after_action(&self, sender: &NSPopUpButton) {
+            self.settings_sleep_after(sender.indexOfSelectedItem());
         }
 
         #[unsafe(method(settingsToggle:))]
@@ -1536,6 +1552,10 @@ impl AppDelegate {
         if action == Some(sel!(changeSpaceIcon:)) {
             return self.ivars().space.get().is_some() && self.ivars().space_header.borrow().as_ref().is_some_and(|h| h.window().is_some());
         }
+        // Unload Tab: dimmed while the tab has no page (never loaded, or asleep).
+        if action == Some(sel!(unloadRow:)) {
+            return ui::marked_id(item).and_then(|id| self.with_doc(|d| d.tab_for_row(id))).is_some_and(|t| self.is_awake(t));
+        }
         if action == Some(sel!(closeLibrary:)) {
             return self.library_page().is_some() || self.peek_is_open() || self.bar_is_open();
         }
@@ -1653,6 +1673,7 @@ impl AppDelegate {
                 prefs.unpeek(*id);
             }
         }
+        self.forget_sleep(ids);
         let gone: Vec<Retained<WKWebView>> = {
             let mut pages = self.ivars().pages.borrow_mut();
             ids.iter().filter_map(|id| pages.remove(id)).collect()
@@ -1816,6 +1837,7 @@ impl AppDelegate {
                 w.focused_space_id = Some(space);
                 w.selected_tab_per_space.insert(space, id);
             }
+        self.note_shown(id);
         self.with_doc(|d| {
             if let Some(tab) = d.tab_mut(id) {
                 tab.time_last_active_at = Some(Timestamp::now());
@@ -1973,10 +1995,12 @@ impl AppDelegate {
         page.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         self.attach_page(&page);
         unsafe { page.setAllowsBackForwardNavigationGestures(true) };
+        // A page put to sleep comes back with its back and forward list; another loads its address.
         let url = self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone()));
-        if let Some(url) = url {
-            load(&page, &url);
-        }
+        if !self.wake_page(id, &page)
+            && let Some(url) = url {
+                load(&page, &url);
+            }
         self.ivars().pages.borrow_mut().insert(id, page.clone());
         page
     }

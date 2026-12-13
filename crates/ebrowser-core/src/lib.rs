@@ -29,6 +29,7 @@ pub mod sidebar_header;
 pub mod spaces;
 pub mod split;
 pub mod store;
+pub mod tab_sleep;
 pub mod theme;
 pub mod toolbar;
 pub mod typed;

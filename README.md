@@ -109,6 +109,13 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       (Cra's own, off as in Arc), every tab with a loaded page stays in sight under its closed
       folder too. Closing the tab on screen hands over to the row in sight below
       it, else above, never to a tab hidden in a closed folder (Cra #105)
+- [x] Tab sleeping (Cra's TabSleepPolicy, #136 and #153): Settings ▸ General ▸ Memory's "Free memory
+      from unused tabs" closes the page of a tab out of sight past its time (Arc's 4 hours by
+      default; 15 minutes to 8 hours), keeping the 10 tabs used last at 4 hours or more, and any
+      page loading, recording or playing media; a pass a minute asks at most 16. "Unload Tab" in a
+      tab's right-click menu (Cra's own) closes its page now, the open tab handing over to the one
+      shown before. The tab stays, and opened again its page comes back with its back and forward
+      list (WKWebView's interactionState, in memory until quit)
 - [x] Favicons: the page's own icon per tab, site icons fetched for rows not loaded (no cookies;
       no local addresses from public pages, checked on the one lookup the connection uses, so
       DNS rebinding can't get past it; never the Fetch standard's bad ports, on any hop; no

@@ -471,6 +471,7 @@ impl AppDelegate {
             } else {
                 item(&menu, "Open in Split View", sel!(openRowInSplit:));
             }
+            item(&menu, "Unload Tab", sel!(unloadRow:));
             item(&menu, if pinned { "Close Tab" } else { "Archive Tab" }, sel!(closeRow:));
         }
         if is_folder {

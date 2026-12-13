@@ -492,6 +492,29 @@ impl SidebarDocument {
         }
     }
 
+    /// The tab that takes a closed tab's place among the rows in sight (Cra's shownTabs, #105):
+    /// the nearest below it, else above, among its container's tabs as the sidebar shows them:
+    /// open folders' tabs, a closed folder's tabs kept in sight, a split's focused pane, never a
+    /// tab hidden in a closed folder. None when `closing` isn't among them.
+    pub fn close_successor_in_sight(&self, closing: Id, prefs: &WindowPrefs) -> Option<Id> {
+        let mut root = self.item(closing)?.parent_id?;
+        for _ in 0..64 {
+            let item = self.item(root)?;
+            if item.container().is_some() {
+                break;
+            }
+            root = item.parent_id?;
+        }
+        let shown: Vec<(Id, Id)> = self
+            .rows(root, prefs)
+            .iter()
+            .filter(|r| matches!(r.kind, RowKind::Tab | RowKind::Split))
+            .filter_map(|r| self.tab_for_row(r.id).map(|t| (r.id, t)))
+            .collect();
+        let i = shown.iter().position(|(row, tab)| *row == closing || *tab == closing)?;
+        shown.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| shown.get(j))).map(|(_, tab)| *tab)
+    }
+
     /// The folders around `tab`, from the outermost in, up to its container.
     pub fn folder_chain(&self, tab: Id) -> Vec<Id> {
         let mut chain = Vec::new();
@@ -616,6 +639,33 @@ mod tests {
         // Closed with a tab outside it open: nothing in sight.
         prefs.set_folder_expanded(&doc, &o, false, Some(other));
         assert!(prefs.peeked_folders.is_empty());
+    }
+
+    /// Cra #105: a close hands over to a row in sight, never to a tab hidden in a closed folder.
+    #[test]
+    fn a_close_hands_over_to_a_tab_in_sight() {
+        let mut doc = SidebarDocument::fresh();
+        let today = doc.spaces[0].today_container_id;
+        let c = doc.add_tab(today, "https://c.example/", true).unwrap();
+        let folder = doc.create_folder("F", today, Some(0)).unwrap();
+        let a = doc.add_tab(today, "https://a.example/", true).unwrap();
+        let x = doc.add_tab(folder, "https://x.example/", false).unwrap();
+        let y = doc.add_tab(folder, "https://y.example/", false).unwrap();
+        // Today: a, F[x, y], c; F closed.
+        let mut prefs = WindowPrefs::default();
+        assert_eq!(doc.close_successor_in_sight(a, &prefs), Some(c), "past the closed folder");
+        assert_eq!(doc.close_successor_in_sight(c, &prefs), Some(a));
+        // y in sight under the closed F: its neighbours are the rows around it, not x inside.
+        prefs.peek_shown_tab(&doc, y);
+        assert_eq!(doc.close_successor_in_sight(y, &prefs), Some(c));
+        assert_ne!(doc.close_successor(folder, y), Some(c), "the folder's siblings would pick x");
+        // Opened: x is in sight, right above y.
+        let f = doc.item(folder).unwrap().clone();
+        prefs.set_folder_expanded(&doc, &f, true, Some(y));
+        assert_eq!(doc.close_successor_in_sight(x, &prefs), Some(y));
+        // A tab hidden in a closed folder isn't among the rows: no answer.
+        prefs.set_folder_expanded(&doc, &f, false, None);
+        assert_eq!(doc.close_successor_in_sight(x, &prefs), None);
     }
 
     #[test]

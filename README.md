@@ -104,7 +104,8 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       open tab in sight (Cra's FolderPeek, Arc's `peekedFolders` in windows.json): picked inside
       closed folders, the tab is listed one level under the outermost and the folder's glyph gets
       Arc's three dots; opening the folder shows all of it, closing it keeps only the open tab, and
-      closing the tab takes it out
+      closing the tab takes it out. Closing the tab on screen hands over to the row in sight below
+      it, else above, never to a tab hidden in a closed folder (Cra #105)
 - [x] Favicons: the page's own icon per tab, site icons fetched for rows not loaded (no cookies;
       no local addresses from public pages, checked on the one lookup the connection uses, so
       DNS rebinding can't get past it; never the Fetch standard's bad ports, on any hop; no

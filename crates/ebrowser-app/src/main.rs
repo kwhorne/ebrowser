@@ -1771,7 +1771,11 @@ impl AppDelegate {
             self.save_archive();
             other_pane.filter(|t| self.with_doc(|d| d.item(*t).is_some()))
         } else {
-            let next = parent.and_then(|p| self.with_doc(|d| d.close_successor(p, id).and_then(|n| d.tab_for_row(n))));
+            // A row in sight takes its place, never a tab hidden in a closed folder (Arc).
+            let next = self.with_doc(|d| {
+                d.close_successor_in_sight(id, &self.ivars().prefs.borrow())
+                    .or_else(|| parent.and_then(|p| d.close_successor(p, id).and_then(|n| d.tab_for_row(n))))
+            });
             let mut archive = self.ivars().archive.borrow_mut();
             self.with_doc(|d| d.archive_tab(&mut archive, id, ArchiveReason::Manual, Timestamp::now()));
             drop(archive);

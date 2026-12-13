@@ -6,6 +6,7 @@ mod cookies;
 mod favicons;
 mod floating;
 mod full_screen;
+mod header;
 mod icon_fetch;
 mod drag;
 mod library;
@@ -128,6 +129,7 @@ struct Ivars {
     links: system::LinkIvars,
     /// macOS full screen.
     full: full_screen::FullScreenIvars,
+    header: header::HeaderIvars,
 }
 
 define_class!(
@@ -756,6 +758,11 @@ define_class!(
         }
 
         /// ⌘S.
+        #[unsafe(method(sidebarMore:))]
+        fn sidebar_more(&self, sender: &AnyObject) {
+            self.show_sidebar_more(sender);
+        }
+
         #[unsafe(method(hideOrShowSidebar:))]
         fn toggle_sidebar_action(&self, _sender: Option<&AnyObject>) {
             self.toggle_sidebar();
@@ -1230,6 +1237,7 @@ impl AppDelegate {
             // Only on a docked sidebar, as apply_sidebar_layout has it.
             handle.setHidden(!self.sidebar_visible() || self.library_page().is_some());
         }
+        self.layout_sidebar_header();
     }
 
     fn save_ranking(&self) {
@@ -1879,6 +1887,7 @@ impl AppDelegate {
             }
         }
         sidebar.addSubview(&address);
+        self.build_sidebar_header(&sidebar);
 
         let list_top = TITLEBAR_INSET + 44.0;
         let scroll = NSScrollView::initWithFrame(

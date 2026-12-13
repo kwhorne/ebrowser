@@ -23,6 +23,7 @@ pub mod palette;
 pub mod passwords;
 pub mod settings;
 pub mod sidebar;
+pub mod sidebar_header;
 pub mod spaces;
 pub mod split;
 pub mod store;

@@ -104,6 +104,7 @@ impl AppDelegate {
         }
         let p = self.palette();
         self.apply_palette(&p);
+        self.refresh_sidebar_header(&p);
         self.refresh_floating_ground();
         self.refresh_little_menus();
         let Some(list) = self.ivars().sidebar_list.borrow().clone() else { return };

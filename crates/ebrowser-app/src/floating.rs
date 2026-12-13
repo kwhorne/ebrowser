@@ -147,6 +147,7 @@ impl AppDelegate {
         }
         window_buttons(&window, window_buttons_hidden(!docked && !out, self.full_screen(), self.leaving_full_screen()));
         self.round_panes();
+        self.layout_sidebar_header();
         if let Some(handle) = self.ivars().drag.handle.borrow().as_ref() {
             handle.setHidden(!docked || self.library_page().is_some());
         }

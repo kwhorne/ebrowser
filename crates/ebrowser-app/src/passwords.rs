@@ -418,6 +418,8 @@ impl AppDelegate {
             };
             unsafe {
                 controller.addUserScript(&script);
+                // Typed fields, for tab sleeping to leave such a page awake.
+                controller.addUserScript(&crate::tab_sleep::typed_script(mtm));
                 controller.addScriptMessageHandler_contentWorld_name(
                     ProtocolObject::from_ref(&*LoginFiller::new(mtm)),
                     &world,

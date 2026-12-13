@@ -112,7 +112,10 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
 - [x] Tab sleeping (Cra's TabSleepPolicy, #136 and #153): Settings ▸ Tabs ▸ Memory's "Free memory
       from unused tabs" closes the page of a tab out of sight past its time (Arc's 4 hours by
       default; 15 minutes to 8 hours), keeping the 10 tabs used last at 4 hours or more, and any
-      page loading, recording or playing media; a pass a minute asks at most 16. "Free memory when
+      page loading, recording or playing media; a pass a minute asks at most 16. A page holding
+      text you typed (trusted input only, still there on the address it was typed on, noted in
+      ebrowser's own script world) or with its own onbeforeunload stays awake, as in Cra, and is
+      asked again after 10 minutes. "Free memory when
       the Mac runs short" (off by default) reads macOS's pressure level each pass, as Cra does
       (kern.memorystatus_vm_pressure_level), and while it is short closes the pages hidden longest,
       none left in the last 5 minutes: 3 every other minute at warning, 9 a minute at critical. "Unload Tab" in a

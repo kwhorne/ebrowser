@@ -10,14 +10,62 @@ use ebrowser_core::Id;
 use ebrowser_core::tab_sleep::{self, PROTECTED_RECENT_TABS, Page, PageState, Policy, Pressure};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{DefinedClass, Message};
-use objc2_foundation::NSTimer;
-use objc2_web_kit::{WKMediaCaptureState, WKMediaPlaybackState, WKWebView};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message};
+use objc2_foundation::{NSError, NSString, NSTimer};
+use objc2_web_kit::{WKContentWorld, WKMediaCaptureState, WKMediaPlaybackState, WKUserScript, WKUserScriptInjectionTime, WKWebView};
 
 use crate::AppDelegate;
 
 /// How many tabs the window remembers having shown, newest first.
 const SHOWN_BEFORE: usize = 50;
+/// A page that said no is asked again after this long (Cra's refusalBackoff).
+const REFUSAL_BACKOFF: f64 = 10.0 * 60.0;
+
+/// In ebrowser's own script world, before the page's scripts: the fields the user typed into,
+/// trusted input only (values a framework sets don't count), with the address they were typed on
+/// (Cra's PageScript `typed`). The page can't see it.
+const TYPED_SCRIPT: &str = r#"(() => {
+  if (window.__ebrowserTyped) return;
+  const typed = window.__ebrowserTyped = new Map();
+  addEventListener('input', e => {
+    const t = e.isTrusted && e.composedPath()[0];
+    if (t instanceof Element) typed.set(t, location.href);
+  }, true);
+})();"#;
+
+/// In the same world: 'typed' while a field the user typed into still holds text on the address
+/// it was typed on, else '' (Cra's sleepProbe).
+const TYPED_PROBE: &str = r#"(() => {
+  const edited = e => e.isContentEditable ? e.textContent.trim() !== ''
+    : e.type === 'checkbox' || e.type === 'radio' ? e.checked !== e.defaultChecked
+    : e.tagName === 'SELECT' ? [...e.options].some(o => o.selected !== o.defaultSelected)
+    : (e.value ?? '') !== '';
+  const typed = window.__ebrowserTyped;
+  if (!typed) return '';
+  for (const [e, href] of typed) {
+    if (!e.isConnected || href !== location.href) { typed.delete(e); continue; }
+    if (edited(e)) return 'typed';
+  }
+  return '';
+})()"#;
+
+/// In the page's world, leaving nothing behind: the page's own onbeforeunload (Cra's
+/// beforeUnloadProbe; listeners a framework adds don't count).
+const BEFORE_UNLOAD_PROBE: &str = "typeof window.onbeforeunload === 'function' ? 'beforeunload' : ''";
+
+/// The script that notes typed fields, for every page's configuration.
+pub(crate) fn typed_script(mtm: MainThreadMarker) -> Retained<WKUserScript> {
+    let world = unsafe { WKContentWorld::defaultClientWorld(mtm) };
+    unsafe {
+        WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(TYPED_SCRIPT),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            true,
+            &world,
+        )
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct SleepState {
@@ -29,6 +77,8 @@ pub(crate) struct SleepState {
     shown_before: RefCell<Vec<Id>>,
     last_pass: Cell<Option<f64>>,
     last_pressure_sweep: Cell<Option<f64>>,
+    /// Pages that said no (typed text, their own onbeforeunload), asked again after this.
+    probe_after: RefCell<HashMap<Id, f64>>,
 }
 
 fn now() -> f64 {
@@ -64,9 +114,11 @@ impl AppDelegate {
         s.shown_before.borrow_mut().retain(|t| !ids.contains(t));
         let mut hidden = s.hidden_at.borrow_mut();
         let mut states = s.states.borrow_mut();
+        let mut probe_after = s.probe_after.borrow_mut();
         for id in ids {
             hidden.remove(id);
             states.remove(id);
+            probe_after.remove(id);
         }
     }
 
@@ -125,19 +177,71 @@ impl AppDelegate {
             if tab_sleep::hold(&page_state(&page, hidden.get(&id).copied()), cutoff).is_some() {
                 continue;
             }
+            // A page that said no lately waits, and takes no place in the pass.
+            if self.ivars().sleep.probe_after.borrow().get(&id).is_some_and(|after| *after > now) {
+                continue;
+            }
             asked += 1;
-            // A page playing sound or video stays (Cra's audible hold); WebKit says so on the main thread.
-            let this = self.retain();
-            let asked_page = page.clone();
-            let answer = block2::RcBlock::new(move |state: WKMediaPlaybackState| {
-                let same = this.ivars().pages.borrow().get(&id).is_some_and(|p| *p == asked_page);
-                if state != WKMediaPlaybackState::Playing && same && !this.visible_tabs().contains(&id) {
-                    this.sleep_page(id);
-                    this.reload_sidebar();
-                }
-            });
-            unsafe { page.requestMediaPlaybackStateWithCompletionHandler(&answer) };
+            self.ask_to_sleep(id, page);
         }
+    }
+
+    /// Whether `page` may still go to sleep: its tab's page, out of sight.
+    fn still_sleepable(&self, id: Id, page: &WKWebView) -> bool {
+        self.ivars().pages.borrow().get(&id).is_some_and(|p| &**p == page) && !self.visible_tabs().contains(&id)
+    }
+
+    /// Asks a candidate, in turn, whether it plays (Cra's audible hold), holds text the user typed,
+    /// or has its own onbeforeunload; with none of those it goes to sleep. A page that says no is
+    /// asked again after REFUSAL_BACKOFF.
+    fn ask_to_sleep(&self, id: Id, page: Retained<WKWebView>) {
+        let this = self.retain();
+        let asked = page.clone();
+        let answer = block2::RcBlock::new(move |state: WKMediaPlaybackState| {
+            if state == WKMediaPlaybackState::Playing || !this.still_sleepable(id, &asked) {
+                return;
+            }
+            let then = this.clone();
+            let probed = asked.clone();
+            this.probe(&asked, TYPED_PROBE, false, move |clean| {
+                if !clean {
+                    return then.refused(id);
+                }
+                if !then.still_sleepable(id, &probed) {
+                    return;
+                }
+                let last = then.clone();
+                let last_page = probed.clone();
+                then.probe(&probed, BEFORE_UNLOAD_PROBE, true, move |clean| {
+                    if !clean {
+                        return last.refused(id);
+                    }
+                    if last.still_sleepable(id, &last_page) {
+                        last.sleep_page(id);
+                        last.reload_sidebar();
+                    }
+                });
+            });
+        });
+        unsafe { page.requestMediaPlaybackStateWithCompletionHandler(&answer) };
+    }
+
+    /// A page said no: it is asked again later.
+    fn refused(&self, id: Id) {
+        self.ivars().sleep.probe_after.borrow_mut().insert(id, now() + REFUSAL_BACKOFF);
+    }
+
+    /// Runs `js` in the page's main frame, in ebrowser's world or the page's own, and tells `then`
+    /// whether it answered a clean "". Anything else (an answer, an error, no string) says no.
+    fn probe(&self, page: &WKWebView, js: &str, page_world: bool, then: impl Fn(bool) + 'static) {
+        let mtm = self.mtm();
+        let world = unsafe { if page_world { WKContentWorld::pageWorld(mtm) } else { WKContentWorld::defaultClientWorld(mtm) } };
+        let block = block2::RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+            let clean = error.is_null()
+                && unsafe { result.as_ref() }.and_then(|r| r.downcast_ref::<NSString>()).is_some_and(|s| s.length() == 0);
+            then(clean);
+        });
+        unsafe { page.evaluateJavaScript_inFrame_inContentWorld_completionHandler(&NSString::from_str(js), None, &world, Some(&block)) };
     }
 
     /// Closes a tab's page, keeping its back and forward list for when the tab opens again.

@@ -175,8 +175,15 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       Update when the user is saved with another password; nothing when it is saved already. A
       form with three password fields saves the new one. The password waits in memory only, for
       at most 60 seconds, and goes with its page when that closes
-- [ ] Passwords: a picker for several logins per site, showing or
-      copying a password behind Touch ID, passkeys; import from Chrome, Safari, Firefox, Dia;
+- [x] Show and Copy in Settings ▸ Passwords, behind the Mac's owner check (Touch ID, an Apple
+      Watch or the login password, as macOS offers), which then holds for 60 seconds as in
+      Chromium's password manager, which Cra uses. One password shows at a time, selectable, and
+      hides after 60 seconds or when Settings closes, when the next Show or Copy asks again. A
+      copy is marked concealed for clipboard managers (org.nspasteboard.ConcealedType) and leaves
+      the clipboard after 90 seconds, or at quit, unless something else was copied since. Debug
+      builds take `EBROWSER_TEST_OWNER=allow|deny` and `EBROWSER_TEST_PASTEBOARD=<name>`, so tests
+      neither wait on Touch ID nor touch the real clipboard
+- [ ] Passwords: a picker for several logins per site, passkeys; import from Chrome, Safari, Firefox, Dia;
       Arc's cookies (staying signed in), history, Air Traffic Control routes and profiles
 - [ ] Settings: Cra's Profiles, Shortcuts, Icon, Advanced, Privacy and Extensions panes
 - [ ] Easels, Boosts, ...

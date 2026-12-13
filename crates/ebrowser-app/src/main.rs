@@ -8,6 +8,7 @@ mod icon_fetch;
 mod drag;
 mod library;
 mod little;
+mod owner;
 mod passwords;
 mod peek;
 mod settings;
@@ -143,6 +144,8 @@ define_class!(
 
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
+            // A copied password still on the clipboard goes too: no timer runs after this.
+            self.forget_revealed(true);
             self.save();
             self.save_windows();
             // Files are written on the disk thread: the last of them before the process ends.
@@ -196,6 +199,12 @@ define_class!(
         fn window_will_close(&self, notification: &NSNotification) {
             let window = notification.object().and_then(|o| o.downcast::<NSWindow>().ok());
             if window.as_ref().is_some_and(|w| self.little_window_closed(w)) {
+                return;
+            }
+            // Settings closed: a shown password hides, and the next Show or Copy asks again.
+            // A copy stays on the clipboard until its timer: it was copied to be pasted.
+            if window.as_ref().is_some_and(|w| self.is_settings_window(w)) {
+                self.forget_revealed(false);
                 return;
             }
             let main = window.as_ref().is_some_and(|w| self.ivars().window.borrow().as_ref().is_some_and(|m| m == w));
@@ -615,6 +624,18 @@ define_class!(
         #[unsafe(method(settingsRemoveLogin:))]
         fn settings_remove_login_action(&self, sender: &NSButton) {
             self.remove_login(sender);
+        }
+
+        /// Show or Hide on a saved password, behind the owner check.
+        #[unsafe(method(settingsShowLogin:))]
+        fn settings_show_login_action(&self, sender: &NSButton) {
+            self.toggle_shown_password(sender);
+        }
+
+        /// Copy on a saved password, behind the owner check.
+        #[unsafe(method(settingsCopyLogin:))]
+        fn settings_copy_login_action(&self, sender: &NSButton) {
+            self.copy_password(sender);
         }
 
         /// ⌥⌘N.

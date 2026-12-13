@@ -72,6 +72,8 @@ pub struct SettingsIvars {
     scan: RefCell<Option<ArcScan>>,
     /// An import is running on its own thread.
     importing: Cell<bool>,
+    /// Show and Copy on saved passwords.
+    pub owner: crate::owner::OwnerIvars,
 }
 
 /// What a look at Arc's files, off the main thread, found.
@@ -198,6 +200,8 @@ impl AppDelegate {
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
+        // Its close hides a shown password (windowWillClose:).
+        window.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(self)));
         window.setTitle(&NSString::from_str("Settings"));
         window.center();
         let Some(content) = window.contentView() else { return };
@@ -464,7 +468,7 @@ impl AppDelegate {
     }
 
     /// Passwords: a row per login, site and user, with Remove.
-    fn refresh_logins(&self) {
+    pub(crate) fn refresh_logins(&self) {
         let mtm = self.mtm();
         let views = self.ivars().settings_ui.views.borrow();
         let Some(v) = views.as_ref() else { return };
@@ -476,20 +480,41 @@ impl AppDelegate {
         v.logins_count.setStringValue(&NSString::from_str(&format!("{n} saved {}", plural(n, "password", "passwords"))));
         let width = v.logins_scroll.contentSize().width;
         let row_h = 40.0;
+        let shown = self.ivars().settings_ui.owner.shown.borrow();
+        let text_w = width - 300.0;
         for (i, l) in store.logins.iter().enumerate() {
             let y = i as f64 * row_h;
             let site = label(mtm, &l.site(), &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
-            site.setFrame(rect(12.0, y + 4.0, width - 120.0, 17.0));
+            site.setFrame(rect(12.0, y + 4.0, text_w, 17.0));
             v.logins.addSubview(&site);
             let who = if l.username.is_empty() { "No user name".to_string() } else { l.username.clone() };
             let user = label(mtm, &who, &NSFont::systemFontOfSize(11.0), &NSColor::secondaryLabelColor());
-            user.setFrame(rect(12.0, y + 21.0, width - 120.0, 15.0));
+            user.setFrame(rect(12.0, y + 21.0, text_w, 15.0));
             v.logins.addSubview(&user);
-            let remove = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Remove"), Some(self.as_any()), Some(sel!(settingsRemoveLogin:)), mtm) };
-            remove.setFrame(rect(width - 96.0, y + 6.0, 84.0, 28.0));
-            crate::ui::mark_control(&remove, &l.id.to_string());
-            v.logins.addSubview(&remove);
+            // Shown: the password follows the user name, selectable, until it hides again.
+            let showing = shown.as_ref().filter(|(id, _)| *id == l.id);
+            if let Some((_, password)) = showing {
+                // The width the name needs, up to half the room.
+                let need = user.cell().map_or(text_w / 2.0, |c| c.cellSize().width.ceil());
+                let after = (need + 12.0).min(text_w / 2.0);
+                user.setFrame(rect(12.0, y + 21.0, after - 4.0, 15.0));
+                let font = NSFont::monospacedSystemFontOfSize_weight(11.0, unsafe { objc2_app_kit::NSFontWeightRegular });
+                let pw = label(mtm, password, &font, &NSColor::labelColor());
+                pw.setSelectable(true);
+                pw.setFrame(rect(12.0 + after, y + 21.0, (text_w - after).max(40.0), 15.0));
+                v.logins.addSubview(&pw);
+            }
+            let button = |title: &str, action, x: f64| {
+                let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(self.as_any()), Some(action), mtm) };
+                b.setFrame(rect(x, y + 6.0, 84.0, 28.0));
+                crate::ui::mark_control(&b, &l.id.to_string());
+                v.logins.addSubview(&b);
+            };
+            button(if showing.is_some() { "Hide" } else { "Show" }, sel!(settingsShowLogin:), width - 276.0);
+            button("Copy", sel!(settingsCopyLogin:), width - 186.0);
+            button("Remove", sel!(settingsRemoveLogin:), width - 96.0);
         }
+        drop(shown);
         let empty = n == 0;
         let mut y = n as f64 * row_h;
         if empty {
@@ -517,6 +542,23 @@ impl AppDelegate {
         }
         let height = y.max(v.logins_scroll.contentSize().height);
         v.logins.setFrameSize(objc2_foundation::NSSize::new(width, height));
+    }
+
+    /// A line under the count, for a moment (a copy's notice); empty puts the count back.
+    pub(crate) fn set_logins_note(&self, note: &str) {
+        let views = self.ivars().settings_ui.views.borrow();
+        let Some(v) = views.as_ref() else { return };
+        let text = if note.is_empty() {
+            let n = self.ivars().logins.store.borrow().logins.len();
+            format!("{n} saved {}", plural(n, "password", "passwords"))
+        } else {
+            note.to_string()
+        };
+        v.logins_count.setStringValue(&NSString::from_str(&text));
+    }
+
+    pub(crate) fn is_settings_window(&self, window: &NSWindow) -> bool {
+        self.ivars().settings_ui.views.borrow().as_ref().is_some_and(|v| &*v.window == window)
     }
 
     /// Remove on a row: the button is marked with the login's id, or with the site never saved.

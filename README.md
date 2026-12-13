@@ -89,7 +89,12 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       beside the search field to browse Suggested, All Symbols or one of the SF Symbols app's
       categories (the tab opens on All for a symbol past the suggestions); Return picks a
       symbol search's first match, Esc clears a search and then closes; the Image tab takes a
-      picture from Choose Image… or dropped on its tile, scaled once to a 96 px PNG
+      picture from Choose Image… or dropped on its tile, scaled once to a 96 px PNG. A tab's or a
+      favorite's Change Icon… opens the same picker: the pick is drawn into a picture kept in the
+      favicon cache under a key of its own (custom-emoji-/-symbol-/-), and Use Site Icon goes back.
+      A folder's Change Icon… is Arc's folder picker: an Icon title, Remove while it has one, Arc's
+      24 glyphs first, then the space symbols, with the search and the category menu; folder rows
+      draw Arc's folder glyph (still, closed or open) with the icon on its front
 - [x] Favorites (tiles), Pinned (⌘D, folded by clicking the space's name), folders (open/close,
       New Folder, rename, delete), right-click menus on rows and spaces
 - [x] Favicons: the page's own icon per tab, site icons fetched for rows not loaded (no cookies;

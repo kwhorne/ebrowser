@@ -1131,6 +1131,35 @@ define_class!(
             }
         }
 
+        #[unsafe(method(changeRowIcon:))]
+        fn change_row_icon(&self, sender: &NSMenuItem) {
+            let Some(id) = ui::mark_of(sender).and_then(|m| m.parse::<Id>().ok()) else { return };
+            let (folder, tab, favorite) = self.with_doc(|d| {
+                let item = d.item(id);
+                (
+                    item.is_some_and(|i| i.is_folder()),
+                    item.is_some_and(|i| i.is_tab()),
+                    matches!(d.root_container(id), Some(ebrowser_core::ContainerKind::Favorites { .. })),
+                )
+            });
+            let target = if folder {
+                icon_picker::Target::Folder(id)
+            } else if tab {
+                icon_picker::Target::Tab(id)
+            } else {
+                return;
+            };
+            let Some(view) = self.row_view(id) else { return };
+            let anchor = if favorite { icon_picker::Anchor::Tile(view) } else { icon_picker::Anchor::Row(view) };
+            self.show_icon_picker_for(target, anchor);
+        }
+
+        #[unsafe(method(resetRowIcon:))]
+        fn reset_row_icon(&self, sender: &NSMenuItem) {
+            let Some(id) = ui::mark_of(sender).and_then(|m| m.parse::<Id>().ok()) else { return };
+            self.reset_tab_icon(id);
+        }
+
         #[unsafe(method(iconPickerTab:))]
         fn icon_picker_tab(&self, sender: &NSSegmentedControl) {
             self.icon_picker_tab_chosen(sender.selectedSegment());

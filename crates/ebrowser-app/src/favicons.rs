@@ -121,6 +121,16 @@ impl FaviconCache {
         Some((image, None))
     }
 
+    /// Throws away the icon kept under exactly `key`: a tab's own icon it no longer wears.
+    pub fn forget(&self, key: &str) {
+        self.images.borrow_mut().remove(key);
+        self.glyph_tone.borrow_mut().clear();
+        let file = self.folder.join(key::file_name(key));
+        crate::work::on_disk(move || {
+            let _ = std::fs::remove_file(&file);
+        });
+    }
+
     /// Keeps a PNG under `key`, on disk too when `persist`.
     pub fn store(&self, png: &[u8], key: &str, persist: bool) {
         let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png)) else { return };

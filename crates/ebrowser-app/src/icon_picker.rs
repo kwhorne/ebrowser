@@ -30,7 +30,16 @@ use objc2_foundation::{NSArray, NSAttributedString, NSData, NSDictionary, NSObje
 use crate::AppDelegate;
 use crate::ui::{self, FlippedView, rect};
 
-/// What a pick makes the space's icon.
+/// What the picker sets the icon of: a space (Change Space Icon…), a folder (Arc's folder picker:
+/// only its Icon grid, Arc's 24 glyphs first), or a tab (Emoji | Icon | Image, as a space's).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Target {
+    Space(Id),
+    Folder(Id),
+    Tab(Id),
+}
+
+/// What a pick makes the icon.
 pub(crate) enum NewIcon {
     Emoji(String),
     Symbol(String),
@@ -56,7 +65,10 @@ impl GridCell {
     fn tip(&self) -> &str {
         match self {
             GridCell::Emoji(e) => e.name,
-            GridCell::Symbol(s) => s,
+            GridCell::Symbol(s) => match ebrowser_core::sidebar::FolderIconPick::from_picker_id(s) {
+                Some(ebrowser_core::sidebar::FolderIconPick::Arc(glyph)) => glyph.title(),
+                _ => s,
+            },
         }
     }
 }
@@ -64,7 +76,7 @@ impl GridCell {
 /// The picker while it is open.
 pub(crate) struct IconPicker {
     popover: Retained<NSPopover>,
-    space: Id,
+    target: Target,
     tab: Tab,
     root: Retained<FlippedView>,
     tabs: Retained<NSSegmentedControl>,
@@ -387,11 +399,16 @@ fn text(s: &str, color: &NSColor, font: &NSFont) -> Retained<NSAttributedString>
 /// size, so it stays crisp.
 fn normalized(url: &NSURL) -> Option<Vec<u8>> {
     let source = NSImage::initWithContentsOfURL(NSImage::alloc(), url)?;
+    let bytes = png_of(&source, ebrowser_core::sidebar::Space::ICON_PIXELS as f64)?;
+    ebrowser_core::sidebar::Space::is_stored_picture(&bytes).then_some(bytes)
+}
+
+/// `source` drawn into a `side` px square PNG, centred and scaled to fit.
+fn png_of(source: &NSImage, side: f64) -> Option<Vec<u8>> {
     let size = source.size();
     if size.width <= 0.0 || size.height <= 0.0 {
         return None;
     }
-    let side = ebrowser_core::sidebar::Space::ICON_PIXELS as f64;
     let scale = (side / size.width).min(side / size.height);
     let (w, h) = ((size.width * scale).round(), (size.height * scale).round());
     if w < 1.0 || h < 1.0 {
@@ -421,8 +438,24 @@ fn normalized(url: &NSURL) -> Option<Vec<u8>> {
     source.drawInRect_fromRect_operation_fraction(rect((side - w) / 2.0, (side - h) / 2.0, w, h), NSRect::ZERO, NSCompositingOperation::SourceOver, 1.0);
     NSGraphicsContext::restoreGraphicsState_class();
     let data: Retained<NSData> = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
-    let bytes = data.to_vec();
-    ebrowser_core::sidebar::Space::is_stored_picture(&bytes).then_some(bytes)
+    Some(data.to_vec())
+}
+
+/// A tab's own icon as Cra keeps it (TabCustomIcon): an emoji or a symbol drawn into a 128 px
+/// picture, the symbol in black so it turns light on a dark sidebar; a picture as it is.
+fn custom_icon_png(icon: &NewIcon) -> Option<(Vec<u8>, &'static str)> {
+    match icon {
+        NewIcon::Emoji(e) => {
+            let image = ui::emoji_image(e, 128.0)?;
+            Some((png_of(&image, 128.0)?, rules::CUSTOM_EMOJI_PREFIX))
+        }
+        NewIcon::Symbol(name) => {
+            let image = ui::space_symbol_in(name, 96.0, unsafe { objc2_app_kit::NSFontWeightMedium }, &NSColor::blackColor())?;
+            Some((png_of(&image, 128.0)?, rules::CUSTOM_SYMBOL_PREFIX))
+        }
+        NewIcon::Picture(bytes) => Some((bytes.clone(), rules::CUSTOM_IMAGE_PREFIX)),
+        NewIcon::None => None,
+    }
 }
 
 /// Every SF Symbol this Mac offers, with the SF Symbols app's keywords, from macOS' own metadata
@@ -491,10 +524,13 @@ fn system_symbols() -> Option<SymbolCatalog> {
     (!rows.is_empty()).then(|| SymbolCatalog::new(rows, &categories))
 }
 
-/// Where a picker hangs from: under the header's icon, or over the dock's.
+/// Where a picker hangs from: under the header's icon, over the dock's, under a row's icon or a
+/// favorite's tile.
 pub(crate) enum Anchor {
     Header(Retained<NSView>),
     Dock(Retained<NSView>),
+    Row(Retained<NSView>),
+    Tile(Retained<NSView>),
 }
 
 impl AppDelegate {
@@ -512,9 +548,36 @@ impl AppDelegate {
 
     /// Change Space Icon… for `space`, hung from `anchor`.
     pub(crate) fn show_icon_picker(&self, space: Id, anchor: Anchor) {
+        self.show_icon_picker_for(Target::Space(space), anchor);
+    }
+
+    /// The suggestions the Icon tab opens on: a folder's start with Arc's 24 glyphs.
+    fn icon_picker_suggestions(&self) -> Vec<String> {
+        match self.ivars().icon_picker.picker.borrow().as_ref().map(|p| p.target) {
+            Some(Target::Folder(_)) => rules::folder_picker_suggestions(),
+            _ => rules::picker_symbols().into_iter().map(str::to_string).collect(),
+        }
+    }
+
+    /// Change Icon… for a space, a folder or a tab, hung from `anchor`.
+    pub(crate) fn show_icon_picker_for(&self, target: Target, anchor: Anchor) {
         self.close_icon_picker();
-        let Some((emoji, symbol, picture)) = self.with_doc(|d| d.space(space).map(|s| (s.emoji.clone(), s.symbol.clone(), s.icon_image.clone()))) else {
-            return;
+        let current = self.with_doc(|d| match target {
+            Target::Space(id) => d.space(id).map(|s| (s.emoji.clone(), s.symbol.clone(), s.icon_image.clone())),
+            Target::Folder(id) => d.item(id).filter(|i| i.is_folder()).map(|f| match f.folder_icon_pick() {
+                Some(ebrowser_core::sidebar::FolderIconPick::Emoji(e)) => (e, None, None),
+                Some(pick) => (String::new(), Some(pick.picker_id()), None),
+                None => (String::new(), None, None),
+            }),
+            // Cra opens a tab's on nothing picked: its icon is a picture of the pick.
+            Target::Tab(id) => d.item(id).filter(|i| i.is_tab()).map(|_| (String::new(), None, None)),
+        });
+        let Some((emoji, symbol, picture)) = current else { return };
+        let folder = matches!(target, Target::Folder(_));
+        let has_icon = match target {
+            Target::Folder(_) => symbol.is_some() || !emoji.is_empty(),
+            Target::Tab(id) => self.with_doc(|d| d.item(id).and_then(|i| i.tab()).is_some_and(|t| t.custom_icon_key.is_some())),
+            Target::Space(_) => true,
         };
         let mtm = self.mtm();
         let root = FlippedView::new(mtm, rect(0.0, 0.0, SIZE, SIZE));
@@ -536,11 +599,29 @@ impl AppDelegate {
         trash.setBordered(false);
         trash.setToolTip(Some(&NSString::from_str("Remove Icon")));
         trash.setContentTintColor(Some(&NSColor::labelColor()));
-        let left = (SIZE - (rules::TABS_WIDTH + rules::TRASH_GAP + 18.0)) / 2.0;
-        tabs.setFrame(rect(left, rules::TABS_TOP, rules::TABS_WIDTH, th));
-        trash.setFrame(rect(left + rules::TABS_WIDTH + rules::TRASH_GAP, rules::TABS_TOP + (th - 18.0) / 2.0, 18.0, 18.0));
-        root.addSubview(&tabs);
-        root.addSubview(&trash);
+        if folder {
+            // Arc's folder picker: an "Icon" title, and Remove while the folder has one.
+            let title = ui::label(mtm, "Icon", &NSFont::boldSystemFontOfSize(13.0), &NSColor::labelColor());
+            let tw = title.intrinsicContentSize().width.ceil() + 4.0;
+            let tl = title.intrinsicContentSize().height.ceil();
+            let whole = tw + if has_icon { rules::TRASH_GAP + 18.0 } else { 0.0 };
+            let left = (SIZE - whole) / 2.0;
+            title.setFrame(rect(left, rules::TABS_TOP + (th - tl) / 2.0, tw, tl));
+            tabs.setFrame(rect(left, rules::TABS_TOP, rules::TABS_WIDTH, th));
+            tabs.setHidden(true);
+            trash.setFrame(rect(left + tw + rules::TRASH_GAP, rules::TABS_TOP + (th - 18.0) / 2.0, 18.0, 18.0));
+            root.addSubview(&tabs);
+            root.addSubview(&title);
+            if has_icon {
+                root.addSubview(&trash);
+            }
+        } else {
+            let left = (SIZE - (rules::TABS_WIDTH + rules::TRASH_GAP + 18.0)) / 2.0;
+            tabs.setFrame(rect(left, rules::TABS_TOP, rules::TABS_WIDTH, th));
+            trash.setFrame(rect(left + rules::TABS_WIDTH + rules::TRASH_GAP, rules::TABS_TOP + (th - 18.0) / 2.0, 18.0, 18.0));
+            root.addSubview(&tabs);
+            root.addSubview(&trash);
+        }
 
         let field = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
         field.setBezeled(false);
@@ -563,10 +644,10 @@ impl AppDelegate {
         popover.setContentViewController(Some(&controller));
         popover.setDelegate(Some(ProtocolObject::from_ref(self)));
 
-        let tab = Tab::opening(picture.is_some(), symbol.is_some());
+        let tab = if folder { Tab::Icon } else { Tab::opening(picture.is_some(), symbol.is_some()) };
         *self.ivars().icon_picker.picker.borrow_mut() = Some(IconPicker {
             popover: popover.clone(),
-            space,
+            target,
             tab,
             root: root.clone(),
             tabs,
@@ -586,14 +667,16 @@ impl AppDelegate {
         // Under the header's icon, its arrow pointing up at it; over the dock's (Cra).
         // A button's coordinates run top-down: its bottom edge is MaxY.
         let (view, below) = match &anchor {
-            Anchor::Header(v) => (v.clone(), true),
+            Anchor::Header(v) | Anchor::Row(v) | Anchor::Tile(v) => (v.clone(), true),
             Anchor::Dock(v) => (v.clone(), false),
         };
         let edge = if below == view.isFlipped() { NSRectEdge::MaxY } else { NSRectEdge::MinY };
         let b = view.bounds();
         let at = match anchor {
             Anchor::Header(_) => rect(0.0, 0.0, b.size.height.min(b.size.width), b.size.height),
-            Anchor::Dock(_) => b,
+            // Under a row's icon, its arrow pointing up at it (Cra's iconRect).
+            Anchor::Row(_) => rect(0.0, 0.0, 22.0_f64.min(b.size.width), b.size.height),
+            Anchor::Dock(_) | Anchor::Tile(_) => b,
         };
         popover.showRelativeToRect_ofView_preferredEdge(at, &view, edge);
         // The search field takes the keys: the popover's own window, not the browser's.
@@ -665,7 +748,11 @@ impl AppDelegate {
             boxed.setFrame(rect(rules::SEARCH_INSET, top, narrower, side));
             p.field.setFrame(rect(fx, top + (side - fh) / 2.0, rules::SEARCH_INSET + narrower - 8.0 - fx, fh));
             if fresh {
-                let suggestions = rules::picker_symbols();
+                let suggestions: Vec<String> = match p.target {
+                    Target::Folder(_) => rules::folder_picker_suggestions(),
+                    _ => rules::picker_symbols().into_iter().map(str::to_string).collect(),
+                };
+                let suggestions: Vec<&str> = suggestions.iter().map(String::as_str).collect();
                 p.scope = self.symbol_catalog().opening_scope(p.symbol.as_deref(), &suggestions);
             }
             let button = unsafe { NSButton::buttonWithImage_target_action(&NSImage::new(), Some(self.as_any()), Some(sel!(iconPickerScopeMenu:)), mtm) };
@@ -744,7 +831,8 @@ impl AppDelegate {
                 (cells, Some(emoji), anchor, "No Emoji")
             }
             Tab::Icon => {
-                let suggestions = rules::picker_symbols();
+                let suggestions = self.icon_picker_suggestions();
+                let suggestions: Vec<&str> = suggestions.iter().map(String::as_str).collect();
                 let results = self.symbol_catalog().picker_results(&query, &scope, &suggestions);
                 let anchor = if opening { symbol.as_ref().and_then(|s| results.iter().position(|r| r == s)) } else { None };
                 (results.into_iter().map(GridCell::Symbol).collect(), symbol, anchor, "No Symbols")
@@ -782,8 +870,10 @@ impl AppDelegate {
             (p.tab, p.field.stringValue().to_string(), p.scope.clone())
         };
         if command == sel!(insertNewline:) {
+            let suggestions = self.icon_picker_suggestions();
+            let suggestions: Vec<&str> = suggestions.iter().map(String::as_str).collect();
             if tab == Tab::Icon
-                && let Some(pick) = self.symbol_catalog().return_pick(&query, &scope, &rules::picker_symbols())
+                && let Some(pick) = self.symbol_catalog().return_pick(&query, &scope, &suggestions)
             {
                 self.set_space_icon(NewIcon::Symbol(pick));
             }
@@ -904,7 +994,7 @@ impl AppDelegate {
 
     /// Choose Image…: a picture from a file chooser, outside the picker's popover.
     pub(crate) fn icon_picker_choose_image(&self) {
-        let Some(space) = self.ivars().icon_picker.picker.borrow().as_ref().map(|p| p.space) else { return };
+        let Some(target) = self.ivars().icon_picker.picker.borrow().as_ref().map(|p| p.target) else { return };
         let panel = NSOpenPanel::openPanel(self.mtm());
         panel.setAllowsMultipleSelection(false);
         panel.setCanChooseDirectories(false);
@@ -914,14 +1004,15 @@ impl AppDelegate {
             let types: Vec<Retained<NSString>> = ["png", "svg", "jpg", "jpeg", "heic", "gif", "tiff", "webp", "pdf"].iter().map(|t| NSString::from_str(t)).collect();
             panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
         }
-        panel.setMessage(Some(&NSString::from_str("Choose a PNG or SVG for this space's icon")));
+        let whose = if matches!(target, Target::Tab(_)) { "tab" } else { "space" };
+        panel.setMessage(Some(&NSString::from_str(&format!("Choose a PNG or SVG for this {whose}'s icon"))));
         panel.setPrompt(Some(&NSString::from_str("Choose")));
         if panel.runModal() != objc2_app_kit::NSModalResponseOK {
             return;
         }
         let Some(url) = panel.URL() else { return };
         match normalized(&url) {
-            Some(bytes) => self.set_icon_of(space, NewIcon::Picture(bytes)),
+            Some(bytes) => self.set_icon_of(target, NewIcon::Picture(bytes)),
             None => self.icon_picker_unreadable(),
         }
     }
@@ -947,13 +1038,76 @@ impl AppDelegate {
         }
     }
 
-    /// The open picker's space takes `icon`, and the picker closes.
+    /// The open picker's space, folder or tab takes `icon`, and the picker closes.
     pub(crate) fn set_space_icon(&self, icon: NewIcon) {
-        let Some(space) = self.ivars().icon_picker.picker.borrow().as_ref().map(|p| p.space) else { return };
-        self.set_icon_of(space, icon);
+        let Some(target) = self.ivars().icon_picker.picker.borrow().as_ref().map(|p| p.target) else { return };
+        self.set_icon_of(target, icon);
     }
 
-    fn set_icon_of(&self, space: Id, icon: NewIcon) {
+    fn set_icon_of(&self, target: Target, icon: NewIcon) {
+        match target {
+            Target::Space(space) => self.set_space_icon_of(space, icon),
+            Target::Folder(folder) => {
+                use ebrowser_core::sidebar::FolderIconPick;
+                let pick = match icon {
+                    NewIcon::Symbol(id) => FolderIconPick::from_picker_id(&id),
+                    NewIcon::Emoji(e) => Some(FolderIconPick::Emoji(e)),
+                    NewIcon::Picture(_) => return,
+                    NewIcon::None => None,
+                };
+                self.close_icon_picker();
+                let changed = self.with_doc(|d| match d.item_mut(folder).filter(|f| f.is_folder()) {
+                    Some(f) => {
+                        f.set_folder_icon_pick(pick);
+                        true
+                    }
+                    None => false,
+                });
+                if changed {
+                    self.save();
+                    self.reload_sidebar();
+                }
+            }
+            Target::Tab(tab) => self.set_tab_icon_of(tab, icon),
+        }
+    }
+
+    /// A tab's own icon (Cra's TabCustomIcon): the pick drawn into a picture kept in the favicon
+    /// cache under a key of its own, so every place that shows the tab's icon shows it; Remove goes
+    /// back to the site's. The picture it had before is thrown away.
+    fn set_tab_icon_of(&self, tab: Id, icon: NewIcon) {
+        let stored = match &icon {
+            NewIcon::None => None,
+            other => match custom_icon_png(other) {
+                Some((png, prefix)) => {
+                    let key = format!("{prefix}{}", Id::new().to_string().to_lowercase());
+                    self.ivars().favicons.store(&png, &key, true);
+                    Some(key)
+                }
+                None => {
+                    objc2_app_kit::NSBeep();
+                    return;
+                }
+            },
+        };
+        self.close_icon_picker();
+        let old = self.with_doc(|d| {
+            let t = d.item_mut(tab).and_then(|i| i.tab_mut())?;
+            std::mem::replace(&mut t.custom_icon_key, stored)
+        });
+        if let Some(old) = old.filter(|k| rules::is_custom_icon_key(k)) {
+            self.ivars().favicons.forget(&old);
+        }
+        self.save();
+        self.reload_sidebar();
+    }
+
+    /// Use Site Icon: the tab's own icon goes, and its site's shows again.
+    pub(crate) fn reset_tab_icon(&self, tab: Id) {
+        self.set_tab_icon_of(tab, NewIcon::None);
+    }
+
+    fn set_space_icon_of(&self, space: Id, icon: NewIcon) {
         self.close_icon_picker();
         let changed = self.with_doc(|d| {
             let Some(s) = d.space_mut(space) else { return false };

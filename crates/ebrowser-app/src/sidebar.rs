@@ -329,6 +329,13 @@ impl AppDelegate {
             && let Some((image, ink)) = self.row_favicon(row.id, p.is_dark, 16.0) {
                 crate::ui::set_favicon(&button, &image, ink.as_deref());
             }
+        if let RowKind::Folder { expanded } = row.kind {
+            let (style, pick) = self.with_doc(|d| d.item(row.id).map(|f| (f.folder_icon, f.folder_icon_pick())).unwrap_or((None, None)));
+            let (tint, fill, back) = folder_colours(p, style);
+            if let Some(image) = ui::folder_glyph(expanded, pick.as_ref(), &tint, &fill, &back) {
+                crate::ui::set_favicon(&button, &image, None);
+            }
+        }
         button.setFrame(rect(frame.origin.x + 8.0, y, frame.size.width - 16.0, ROW_HEIGHT));
         ui::mark_control(&button, &RowTarget::Item(row.id).mark());
         unsafe { button.setMenu(Some(&self.row_menu(row.id))) };
@@ -452,9 +459,32 @@ impl AppDelegate {
         }
         if is_folder {
             item(&menu, "Rename Folder…", sel!(renameRow:));
+            item(&menu, "Change Icon…", sel!(changeRowIcon:));
             item(&menu, "Delete Folder", sel!(deleteRow:));
         }
+        // A tab's own icon (Arc 1.17x opens the space's picker over a favorite or a tab's row);
+        // Use Site Icon while it has one.
+        let (plain_tab, custom) = self.with_doc(|d| {
+            let t = d.item(id).and_then(|i| i.tab());
+            (t.is_some(), t.is_some_and(|t| t.custom_icon_key.is_some()))
+        });
+        if plain_tab {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            item(&menu, "Change Icon…", sel!(changeRowIcon:));
+            if custom {
+                item(&menu, "Use Site Icon", sel!(resetRowIcon:));
+            }
+        }
         menu
+    }
+
+    /// The button of the row or favorite tile for `id`, in the sidebar's list.
+    pub(crate) fn row_view(&self, id: Id) -> Option<Retained<objc2_app_kit::NSView>> {
+        let list = self.ivars().sidebar_list.borrow().clone()?;
+        let mark = RowTarget::Item(id).mark();
+        list.subviews().to_vec().into_iter().find(|v| {
+            v.downcast_ref::<objc2_app_kit::NSButton>().is_some_and(|b| b.action() == Some(sel!(rowClicked:)) && ui::mark_of(b).as_deref() == Some(mark.as_str()))
+        })
     }
 
     /// Right-click on the space's name or its dock button.
@@ -565,6 +595,26 @@ impl AppDelegate {
     pub(crate) fn as_any(&self) -> &AnyObject {
         let obj: &objc2::runtime::NSObject = self;
         obj
+    }
+}
+
+/// Arc's folder glyph's colours: (outline, front, back). A white or black folder takes Cra's; Auto
+/// follows the sidebar: on a dark one Cra's white at 85 % (outline) and 14 % (fill) flattened onto
+/// it; on a light one a darker shade of it for the outline over a lighter front.
+fn folder_colours(p: &SidebarPalette, style: Option<ebrowser_core::sidebar::FolderIconStyle>) -> (Retained<objc2_app_kit::NSColor>, Retained<objc2_app_kit::NSColor>, Retained<objc2_app_kit::NSColor>) {
+    use ebrowser_core::palette::Rgba;
+    use ebrowser_core::sidebar::FolderIconStyle;
+    use objc2_app_kit::NSColor;
+    let mix = |c: Rgba, to: f64, k: f64| Rgba { r: c.r + (to - c.r) * k, g: c.g + (to - c.g) * k, b: c.b + (to - c.b) * k, a: 1.0 };
+    let g = p.ground;
+    match style {
+        Some(FolderIconStyle::White) => (NSColor::colorWithWhite_alpha(1.0, 0.92), NSColor::colorWithWhite_alpha(1.0, 0.22), NSColor::colorWithWhite_alpha(1.0, 0.22)),
+        Some(FolderIconStyle::Black) => (NSColor::colorWithWhite_alpha(0.0, 0.8), NSColor::colorWithWhite_alpha(0.0, 0.12), NSColor::colorWithWhite_alpha(0.0, 0.12)),
+        None if p.is_dark => {
+            let fill = ui::ns_color(mix(g, 1.0, 0.14));
+            (ui::ns_color(mix(g, 1.0, 0.85)), fill.clone(), fill)
+        }
+        None => (ui::ns_color(mix(g, 0.0, 0.55)), ui::ns_color(mix(g, 1.0, 0.7)), ui::ns_color(mix(g, 0.0, 0.1))),
     }
 }
 

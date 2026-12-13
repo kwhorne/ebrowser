@@ -368,6 +368,82 @@ pub enum FolderSymbol {
     Cloud, Paw, Cutlery, Airplane, Music, Video, Code, Skull,
 }
 
+impl FolderSymbol {
+    /// Arc's order.
+    pub const ALL: [FolderSymbol; 24] = [
+        FolderSymbol::Star, FolderSymbol::Bookmark, FolderSymbol::Heart, FolderSymbol::Bolt,
+        FolderSymbol::Triangle, FolderSymbol::Asterisk, FolderSymbol::Bell, FolderSymbol::Lightbulb,
+        FolderSymbol::Chat, FolderSymbol::People, FolderSymbol::Tools, FolderSymbol::Egg,
+        FolderSymbol::Circle, FolderSymbol::Moon, FolderSymbol::Planet, FolderSymbol::Leaf,
+        FolderSymbol::Cloud, FolderSymbol::Paw, FolderSymbol::Cutlery, FolderSymbol::Airplane,
+        FolderSymbol::Music, FolderSymbol::Video, FolderSymbol::Code, FolderSymbol::Skull,
+    ];
+
+    /// Its name in sidebar.json.
+    pub fn name(self) -> &'static str {
+        const NAMES: [&str; 24] = [
+            "star", "bookmark", "heart", "bolt", "triangle", "asterisk", "bell", "lightbulb", "chat", "people", "tools", "egg",
+            "circle", "moon", "planet", "leaf", "cloud", "paw", "cutlery", "airplane", "music", "video", "code", "skull",
+        ];
+        NAMES[Self::ALL.iter().position(|s| *s == self).expect("listed")]
+    }
+
+    pub fn from_name(name: &str) -> Option<FolderSymbol> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// Arc's glyph for it: a character of the Ionicons font Arc draws it with.
+    pub fn ionicon(self) -> char {
+        const GLYPHS: [char; 24] = [
+            '\u{f53b}', '\u{f193}', '\u{f33d}', '\u{f2e3}', '\u{f598}', '\u{f3f7}', '\u{f42d}', '\u{f1a8}',
+            '\u{f1f3}', '\u{f451}', '\u{f262}', '\u{f29b}', '\u{f29e}', '\u{f40f}', '\u{f472}', '\u{f373}',
+            '\u{f23b}', '\u{f448}', '\u{f4e1}', '\u{f109}', '\u{f415}', '\u{f5a4}', '\u{f24d}', '\u{f52c}',
+        ];
+        GLYPHS[Self::ALL.iter().position(|s| *s == self).expect("listed")]
+    }
+
+    /// Its name in the picker's tooltip (Arc's).
+    pub fn title(self) -> &'static str {
+        const TITLES: [&str; 24] = [
+            "Star", "Bookmark", "Heart", "Lightning", "Triangle", "Asterisk", "Bell", "Lightbulb", "Chat", "People", "Tools", "Egg",
+            "Circle", "Moon", "Planet", "Leaf", "Cloud", "Paw", "Cutlery", "Airplane", "Music", "Video", "Code", "Skull",
+        ];
+        TITLES[Self::ALL.iter().position(|x| *x == self).expect("listed")]
+    }
+}
+
+/// What Change Icon… puts on a folder's front (Cra's FolderIconPick): one of Arc's 24 glyphs, any
+/// SF Symbol the picker's search finds, or an emoji (Cra's "More folder icons").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderIconPick {
+    Arc(FolderSymbol),
+    System(String),
+    Emoji(String),
+}
+
+impl FolderIconPick {
+    /// The picker grid's id: an SF Symbol by its name, an Arc glyph as "folder:<name>", an emoji as
+    /// "emoji:<emoji>". No SF Symbol has a colon in its name, and several share one with an Arc
+    /// glyph (star, bolt).
+    pub fn picker_id(&self) -> String {
+        match self {
+            FolderIconPick::Arc(s) => format!("folder:{}", s.name()),
+            FolderIconPick::System(n) => n.clone(),
+            FolderIconPick::Emoji(e) => format!("emoji:{e}"),
+        }
+    }
+
+    pub fn from_picker_id(id: &str) -> Option<FolderIconPick> {
+        if let Some(name) = id.strip_prefix("folder:") {
+            return FolderSymbol::from_name(name).map(FolderIconPick::Arc);
+        }
+        if let Some(e) = id.strip_prefix("emoji:") {
+            return (!e.is_empty()).then(|| FolderIconPick::Emoji(e.to_string()));
+        }
+        (!id.is_empty()).then(|| FolderIconPick::System(id.to_string()))
+    }
+}
+
 /// A group's colour on Open folders on cards: one of Dia's 8, or a Display P3 0xRRGGBB of one's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GroupColor {
@@ -598,6 +674,32 @@ impl SidebarItem {
     pub fn is_tab(&self) -> bool {
         self.tab().is_some()
     }
+    /// The folder's icon, any kind (Cra's folderIconPick). Only a Cra with the search writes
+    /// folderSystemSymbol and clears folderSymbol as it does, so a folder with both was edited by
+    /// hand or merged: the SF Symbol is the newer pick, and an emoji newer still.
+    pub fn folder_icon_pick(&self) -> Option<FolderIconPick> {
+        if let Some(e) = self.folder_emoji.as_ref().filter(|e| !e.is_empty()) {
+            return Some(FolderIconPick::Emoji(e.clone()));
+        }
+        if let Some(n) = self.folder_system_symbol.as_ref().filter(|n| !n.is_empty()) {
+            return Some(FolderIconPick::System(n.clone()));
+        }
+        self.folder_symbol.map(FolderIconPick::Arc)
+    }
+
+    /// Sets the folder's icon, clearing the other kinds; None removes it.
+    pub fn set_folder_icon_pick(&mut self, pick: Option<FolderIconPick>) {
+        self.folder_symbol = None;
+        self.folder_system_symbol = None;
+        self.folder_emoji = None;
+        match pick {
+            Some(FolderIconPick::Arc(s)) => self.folder_symbol = Some(s),
+            Some(FolderIconPick::System(n)) => self.folder_system_symbol = Some(n),
+            Some(FolderIconPick::Emoji(e)) => self.folder_emoji = Some(e),
+            None => {}
+        }
+    }
+
     pub fn is_folder(&self) -> bool {
         matches!(self.data, ItemData::Folder)
     }

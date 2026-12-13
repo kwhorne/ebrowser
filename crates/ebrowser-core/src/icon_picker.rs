@@ -262,6 +262,31 @@ pub fn category_title(id: &str) -> String {
     }
 }
 
+/// The folder picker's grid before anything is typed (Cra's FolderIconPick.pickerSuggestions):
+/// Arc's 24 folder glyphs in Arc's order, then the space picker's symbols, so a folder can match
+/// its space; less the three a space draws as Arc's own artwork, which on a folder would be the
+/// plain SF Symbol.
+pub fn folder_picker_suggestions() -> Vec<String> {
+    use crate::sidebar::{FolderIconPick, FolderSymbol, SpaceIcon};
+    FolderSymbol::ALL
+        .into_iter()
+        .map(|s| FolderIconPick::Arc(s).picker_id())
+        .chain(picker_symbols().into_iter().filter(|s| SpaceIcon::ionicon(s).is_none()).map(str::to_string))
+        .collect()
+}
+
+/// A tab's own icon from Change Icon… is kept in the favicon cache under a key of its own (Cra's
+/// TabCustomIcon): its prefix says what was picked. A symbol is drawn in black, so it turns light on
+/// a dark sidebar as a site's dark glyph does; an emoji and a picture keep their colours.
+pub const CUSTOM_EMOJI_PREFIX: &str = "custom-emoji-";
+pub const CUSTOM_SYMBOL_PREFIX: &str = "custom-symbol-";
+pub const CUSTOM_IMAGE_PREFIX: &str = "custom-";
+
+/// Whether a favicon key is a tab's own icon from Change Icon….
+pub fn is_custom_icon_key(key: &str) -> bool {
+    key.starts_with(CUSTOM_IMAGE_PREFIX)
+}
+
 /// The SF Symbols the Mac draws, searched by name and by the SF Symbols app's keywords, and browsed
 /// by its categories (Cra's SFSymbolCatalog). The app reads them from macOS' own metadata; with
 /// none, only the picker's own list is searched, by name.
@@ -586,6 +611,42 @@ mod tests {
         assert_eq!(c.return_pick("star", &s, &suggestions).as_deref(), Some("star"));
         assert_eq!(c.return_pick("", &s, &suggestions), None);
         assert_eq!(c.return_pick("zzzz", &s, &suggestions), None);
+    }
+
+    #[test]
+    fn the_folder_picker_opens_on_arcs_24_glyphs_then_the_space_symbols() {
+        use crate::sidebar::{FolderIconPick, FolderSymbol};
+        let s = folder_picker_suggestions();
+        assert_eq!(s[0], "folder:star");
+        assert_eq!(s[23], "folder:skull");
+        assert_eq!(s.len(), 24 + picker_symbols().len() - 3);
+        // Planet, pizza and skull are Arc's artwork on a space only.
+        assert!(!s.iter().any(|x| x == "globe.americas.fill" || x == "theatermasks.fill"));
+        assert_eq!(FolderIconPick::from_picker_id("folder:bolt"), Some(FolderIconPick::Arc(FolderSymbol::Bolt)));
+        assert_eq!(FolderIconPick::from_picker_id("bolt"), Some(FolderIconPick::System("bolt".into())));
+        assert_eq!(FolderIconPick::from_picker_id("emoji:🍕"), Some(FolderIconPick::Emoji("🍕".into())));
+        assert_eq!(FolderIconPick::from_picker_id("folder:nosuch"), None);
+        assert_eq!(FolderIconPick::from_picker_id("emoji:"), None);
+        assert_eq!(FolderIconPick::from_picker_id(""), None);
+        assert_eq!(FolderSymbol::Bolt.title(), "Lightning");
+        assert_eq!(FolderSymbol::Planet.ionicon(), '\u{f472}');
+        for s in FolderSymbol::ALL {
+            assert_eq!(FolderSymbol::from_name(s.name()), Some(s));
+        }
+    }
+
+    #[test]
+    fn a_folders_pick_clears_the_other_kinds() {
+        use crate::sidebar::{FolderIconPick, FolderSymbol, SidebarItem};
+        let mut f = SidebarItem::new_folder("F", None);
+        f.folder_symbol = Some(FolderSymbol::Star);
+        f.folder_system_symbol = Some("leaf".into());
+        // Both set: the SF Symbol is the newer pick.
+        assert_eq!(f.folder_icon_pick(), Some(FolderIconPick::System("leaf".into())));
+        f.set_folder_icon_pick(Some(FolderIconPick::Arc(FolderSymbol::Moon)));
+        assert_eq!((f.folder_symbol, f.folder_system_symbol.as_deref()), (Some(FolderSymbol::Moon), None));
+        f.set_folder_icon_pick(None);
+        assert_eq!(f.folder_icon_pick(), None);
     }
 
     #[test]

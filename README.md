@@ -80,7 +80,9 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       space remembers its tab; Cra's ten theme presets and Auto, drawn with Cra's palette and Oklab
       gradient over the whole window. A space's icon heads its name and marks it in the dock: its
       picture (a PNG of at most 384 px, as Cra stores it) in full colour, else its SF Symbol in the
-      text's colour, else its emoji, else a dot in the dock
+      text's colour, else its emoji, else a dot in the dock. Arc's planet, pizza and skull, which
+      have no SF Symbol, are drawn from Ionicons as Arc draws them (the bundle carries the font;
+      a build run from target/ shows the SF Symbol stand-in)
 - [x] Favorites (tiles), Pinned (⌘D, folded by clicking the space's name), folders (open/close,
       New Folder, rename, delete), right-click menus on rows and spaces
 - [x] Favicons: the page's own icon per tab, site icons fetched for rows not loaded (no cookies;

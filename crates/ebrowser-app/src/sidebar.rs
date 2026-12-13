@@ -175,7 +175,7 @@ impl AppDelegate {
         let button = row_button(mtm, &header, None, p.section_title, &font, self.as_any(), sel!(togglePinnedSection:));
         match space.icon() {
             SpaceIcon::Symbol(name) => {
-                if let Some(image) = ui::sized_symbol(name, 12.0, unsafe { NSFontWeightSemibold }) {
+                if let Some(image) = ui::space_symbol(name, 12.0, unsafe { NSFontWeightSemibold }) {
                     ui::set_favicon(&button, &image, Some(&ui::ns_color(p.section_title)));
                 }
             }
@@ -499,7 +499,7 @@ impl AppDelegate {
             b.setAlignment(objc2_app_kit::NSTextAlignment::Center);
             match icons.iter().find(|(i, _)| i == id).and_then(|(_, icon)| icon.as_ref()) {
                 Some(SpaceIconImage::Symbol(name)) => {
-                    if let Some(image) = ui::sized_symbol(name, 13.0, unsafe { objc2_app_kit::NSFontWeightMedium }) {
+                    if let Some(image) = ui::space_symbol(name, 13.0, unsafe { objc2_app_kit::NSFontWeightMedium }) {
                         b.setImage(Some(&image));
                         b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
                         b.setContentTintColor(Some(&ui::ns_color(colour)));

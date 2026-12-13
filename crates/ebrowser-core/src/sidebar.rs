@@ -826,6 +826,21 @@ pub enum SpaceIcon<'a> {
     None,
 }
 
+impl SpaceIcon<'_> {
+    /// Arc's planet, pizza and skull have no SF Symbol. A space keeps the stand-in's name (what Cra's
+    /// import and picker store, and what older Cra and the iPhone draw), and the Mac draws Arc's own
+    /// glyph from the Ionicons font for it, as Arc does (Cra's IoniconSpaceGlyph, #944). The glyph's
+    /// character in that font for a stored symbol, None for a real SF Symbol.
+    pub fn ionicon(symbol: &str) -> Option<char> {
+        match symbol {
+            "globe.americas.fill" => Some('\u{f472}'),
+            "birthday.cake.fill" => Some('\u{f46f}'),
+            "theatermasks.fill" => Some('\u{f52c}'),
+            _ => None,
+        }
+    }
+}
+
 impl Space {
     /// The side of the square a chosen picture is scaled to before it is stored (Cra: 96 px).
     pub const ICON_PIXELS: u32 = 96;
@@ -1189,6 +1204,16 @@ mod tests {
         assert!(!Space::is_stored_picture(b"%PDF-1.7 not a picture at all"));
         assert!(!Space::is_stored_picture(b"<svg xmlns='http://www.w3.org/2000/svg'/>"));
         assert!(!Space::is_stored_picture(&png(96, 96)[..20]));
+    }
+
+    #[test]
+    fn arcs_planet_pizza_and_skull_are_drawn_from_ionicons() {
+        assert_eq!(SpaceIcon::ionicon("globe.americas.fill"), Some('\u{f472}'));
+        assert_eq!(SpaceIcon::ionicon("birthday.cake.fill"), Some('\u{f46f}'));
+        assert_eq!(SpaceIcon::ionicon("theatermasks.fill"), Some('\u{f52c}'));
+        // Every other icon Arc's picker has is a real SF Symbol.
+        assert_eq!(SpaceIcon::ionicon("star.fill"), None);
+        assert_eq!(SpaceIcon::ionicon("leaf.fill"), None);
     }
 
     #[test]

@@ -62,7 +62,48 @@ pub fn attributed_parts(parts: &[(&str, Rgba)], font: &NSFont) -> Retained<NSAtt
 /// tiles in a Little Window's "Open in" menu).
 pub fn space_tile(size: f64, radius: f64, fill: Rgba, icon: ebrowser_core::sidebar::SpaceIcon, glyph_size: f64, ink: Rgba) -> Option<Retained<objc2_app_kit::NSImage>> {
     use ebrowser_core::sidebar::SpaceIcon;
-    use objc2_app_kit::{NSAttributedStringNSStringDrawing, NSBezierPath, NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage, NSImageSymbolConfiguration};
+    use objc2_app_kit::{NSAttributedStringNSStringDrawing, NSBezierPath, NSImage, NSImageSymbolConfiguration};
+    drawn(size, || {
+        ns_color(fill).setFill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(0.0, 0.0, size, size), radius, radius).fill();
+        let centred = |w: f64, h: f64| rect((size - w) / 2.0, (size - h) / 2.0, w, h);
+        let text_centred = |text: &NSAttributedString| {
+            let b = text.size();
+            text.drawAtPoint(objc2_foundation::NSPoint::new((size - b.width) / 2.0, (size - b.height) / 2.0));
+        };
+        match icon {
+            SpaceIcon::Emoji(emoji) => {
+                text_centred(&attributed(emoji, Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, &NSFont::systemFontOfSize(glyph_size)));
+            }
+            SpaceIcon::Symbol(name) => {
+                if let Some((c, font)) = ionicon(name, glyph_size) {
+                    text_centred(&attributed(&c.to_string(), ink, &font));
+                    return;
+                }
+                let weight = unsafe { objc2_app_kit::NSFontWeightMedium };
+                let colours = NSArray::from_retained_slice(&[ns_color(ink)]);
+                let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(glyph_size, weight)
+                    .configurationByApplyingConfiguration(&NSImageSymbolConfiguration::configurationWithPaletteColors(&colours));
+                if let Some(image) = symbol(name).and_then(|i| i.imageWithSymbolConfiguration(&config)) {
+                    let s = image.size();
+                    image.drawInRect(centred(s.width, s.height));
+                }
+            }
+            SpaceIcon::Picture(data) => {
+                let bytes = objc2_foundation::NSData::with_bytes(data);
+                if let Some(image) = NSImage::initWithData(NSImage::alloc(), &bytes) {
+                    let side = (glyph_size * 1.25).round();
+                    image.drawInRect(centred(side, side));
+                }
+            }
+            SpaceIcon::None => {}
+        }
+    })
+}
+
+/// A `size`-pt square image drawn by `draw` into a bitmap at twice the size, for Retina screens.
+fn drawn(size: f64, draw: impl FnOnce()) -> Option<Retained<objc2_app_kit::NSImage>> {
+    use objc2_app_kit::{NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage};
     let px = (size * 2.0).round() as isize;
     let rep = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
@@ -84,37 +125,36 @@ pub fn space_tile(size: f64, radius: f64, fill: Rgba, icon: ebrowser_core::sideb
     let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
     NSGraphicsContext::saveGraphicsState_class();
     NSGraphicsContext::setCurrentContext(Some(&context));
-    ns_color(fill).setFill();
-    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(0.0, 0.0, size, size), radius, radius).fill();
-    let centred = |w: f64, h: f64| rect((size - w) / 2.0, (size - h) / 2.0, w, h);
-    match icon {
-        SpaceIcon::Emoji(emoji) => {
-            let text = attributed(emoji, Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, &NSFont::systemFontOfSize(glyph_size));
-            let b = text.size();
-            text.drawAtPoint(objc2_foundation::NSPoint::new((size - b.width) / 2.0, (size - b.height) / 2.0));
-        }
-        SpaceIcon::Symbol(name) => {
-            let weight = unsafe { objc2_app_kit::NSFontWeightMedium };
-            let colours = NSArray::from_retained_slice(&[ns_color(ink)]);
-            let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(glyph_size, weight)
-                .configurationByApplyingConfiguration(&NSImageSymbolConfiguration::configurationWithPaletteColors(&colours));
-            if let Some(image) = symbol(name).and_then(|i| i.imageWithSymbolConfiguration(&config)) {
-                let s = image.size();
-                image.drawInRect(centred(s.width, s.height));
-            }
-        }
-        SpaceIcon::Picture(data) => {
-            let bytes = objc2_foundation::NSData::with_bytes(data);
-            if let Some(image) = NSImage::initWithData(NSImage::alloc(), &bytes) {
-                let side = (glyph_size * 1.25).round();
-                image.drawInRect(centred(side, side));
-            }
-        }
-        SpaceIcon::None => {}
-    }
+    draw();
     NSGraphicsContext::restoreGraphicsState_class();
     let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(size, size));
     image.addRepresentation(&rep);
+    Some(image)
+}
+
+/// Arc's own glyph for a space symbol that stands in for one (planet, pizza, skull), and the font
+/// to draw it in, the height an SF Symbol of `point_size` takes (Ionicons fill their em square; an SF
+/// Symbol is about 1.2 times as tall). None for a real SF Symbol, or when the app's bundle doesn't
+/// carry the font (a build run from target/): then the SF Symbol stand-in is drawn.
+fn ionicon(symbol: &str, point_size: f64) -> Option<(char, Retained<NSFont>)> {
+    let c = ebrowser_core::sidebar::SpaceIcon::ionicon(symbol)?;
+    // Contents/Resources/fonts/Ionicons.ttf, registered for the app by ATSApplicationFontsPath.
+    let font = NSFont::fontWithName_size(&NSString::from_str("ionicons"), (point_size * 1.2).ceil())?;
+    Some((c, font))
+}
+
+/// A space's SF Symbol at `size` points and `weight` as a template its button tints, or Arc's own
+/// Ionicons glyph where the symbol stands in for one.
+pub fn space_symbol(name: &str, size: f64, weight: f64) -> Option<Retained<objc2_app_kit::NSImage>> {
+    use objc2_app_kit::NSAttributedStringNSStringDrawing;
+    let Some((c, font)) = ionicon(name, size) else { return sized_symbol(name, size, weight) };
+    let side = (size * 1.2).ceil();
+    let image = drawn(side, || {
+        let text = attributed(&c.to_string(), Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, &font);
+        let b = text.size();
+        text.drawAtPoint(objc2_foundation::NSPoint::new((side - b.width) / 2.0, (side - b.height) / 2.0));
+    })?;
+    image.setTemplate(true);
     Some(image)
 }
 

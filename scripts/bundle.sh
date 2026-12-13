@@ -48,6 +48,8 @@ sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" -e "s/__BUNDLE_ID__/$B
 plutil -lint -s "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp packaging/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# Arc's own space glyphs (planet, pizza, skull), registered for the app by ATSApplicationFontsPath.
+cp -R packaging/fonts "$APP/Contents/Resources/fonts"
 # Cra's MIT licence travels with the port.
 cp NOTICE "$APP/Contents/Resources/NOTICE"
 cp LICENSE "$APP/Contents/Resources/LICENSE"

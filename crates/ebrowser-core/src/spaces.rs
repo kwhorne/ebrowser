@@ -403,6 +403,17 @@ impl WindowPrefs {
         self.peeked_folders = peeks;
     }
 
+    /// Items moved into a folder (Cra's peekOpenTabs): an open tab among them, or inside them,
+    /// stays in sight under the closed folder it went into, as when a folder closes around one.
+    pub fn peek_open_tabs(&mut self, doc: &SidebarDocument, ids: &[Id]) {
+        let open: Vec<Id> = self.windows.iter().flat_map(|w| w.selected_tab_per_space.values().copied()).collect();
+        for tab in open {
+            if ids.iter().any(|id| *id == tab || doc.is_under(tab, *id)) {
+                self.peek_shown_tab(doc, tab);
+            }
+        }
+    }
+
     /// A tab closed or gone from the sidebar no longer shows under a closed folder.
     pub fn unpeek(&mut self, tab: Id) {
         if self.peeked_folders.values().any(|t| t.contains(&tab)) {
@@ -666,6 +677,30 @@ mod tests {
         // A tab hidden in a closed folder isn't among the rows: no answer.
         prefs.set_folder_expanded(&doc, &f, false, None);
         assert_eq!(doc.close_successor_in_sight(x, &prefs), None);
+    }
+
+    /// Cra's dropIntoFolder: a closed folder keeps an open tab it took in sight; others go inside.
+    #[test]
+    fn a_closed_folder_keeps_an_open_tab_dropped_on_it_in_sight() {
+        let mut doc = SidebarDocument::fresh();
+        let space = doc.spaces[0].id;
+        let today = doc.spaces[0].today_container_id;
+        let folder = doc.create_folder("F", today, Some(0)).unwrap();
+        let open = doc.add_tab(today, "https://a.example/", false).unwrap();
+        let other = doc.add_tab(today, "https://b.example/", false).unwrap();
+        let mut prefs = WindowPrefs::default();
+        prefs.windows[0].selected_tab_per_space.insert(space, open);
+        for id in [open, other] {
+            assert!(doc.move_item(id, folder, Some(0), false));
+            prefs.peek_open_tabs(&doc, &[id]);
+        }
+        let rows: Vec<Id> = doc.rows(today, &prefs).iter().map(|r| r.id).collect();
+        assert_eq!(rows, vec![folder, open], "the open tab in sight, the other inside");
+        // Into an open folder: nothing to keep in sight.
+        let f = doc.item(folder).unwrap().clone();
+        prefs.set_folder_expanded(&doc, &f, true, None);
+        prefs.peek_open_tabs(&doc, &[open]);
+        assert!(prefs.peeked_folders.is_empty());
     }
 
     #[test]

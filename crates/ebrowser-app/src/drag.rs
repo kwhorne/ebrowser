@@ -666,6 +666,8 @@ impl AppDelegate {
                     w.selected_tab_per_space.retain(|s, t| *s == space || *t != d.item);
                 }
             }
+            // An open tab let go in a closed folder stays in sight under it (Cra's dropIntoFolder).
+            self.with_doc(|doc| self.ivars().prefs.borrow_mut().peek_open_tabs(doc, &[d.item]));
             // The tab shown goes on showing where it went: in another space, or after paging
             // through spaces on the way.
             let tab = self.with_doc(|doc| doc.tab_for_row(d.item));

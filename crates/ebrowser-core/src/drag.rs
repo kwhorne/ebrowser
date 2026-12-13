@@ -286,7 +286,17 @@ impl SidebarDocument {
             }
             Some(DropTarget::Into(folder)) if inside(folder, dragged) => target = None,
             // A pane onto its own split's row stays where it is.
-            Some(DropTarget::Into(split)) if self.item(dragged).and_then(|i| i.parent_id) == Some(split) => target = None,
+            Some(DropTarget::Into(split))
+                if self.item(split).is_some_and(|i| i.is_split()) && self.item(dragged).and_then(|i| i.parent_id) == Some(split) =>
+            {
+                target = None
+            }
+            _ => {}
+        }
+        // Where the move itself would refuse it (live folders, tab groups), no marker either.
+        match target {
+            Some(DropTarget::Insert { parent, .. }) if !self.may_move(dragged, parent) => target = None,
+            Some(DropTarget::Into(folder)) if !self.item(folder).is_some_and(|i| i.is_split()) && !self.may_move(dragged, folder) => target = None,
             _ => {}
         }
         // A tab group lives in Today only (move_item holds it to that): elsewhere is no place.
@@ -573,6 +583,30 @@ mod tests {
         // Between Today's rows: fine.
         let b_top = rows.iter().find(|r| r.item == f.b).unwrap().top;
         assert_eq!(f.doc.resolve_drop(group, at(b_top + 30.0), &rows, &sections, &mut hold).target, Some(DropTarget::Insert { parent: f.today, index: 2 }));
+    }
+
+    #[test]
+    fn a_tab_drops_into_its_own_folder_and_live_folders_take_nothing() {
+        let mut f = fixture();
+        let (rows, sections) = layout(&f, true);
+        let mut hold = SplitHold::default();
+        // Its own folder's row, middle: into it (to its top), as for any folder.
+        assert_eq!(f.doc.resolve_drop(f.in_folder, at(16.0), &rows, &sections, &mut hold).target, Some(DropTarget::Into(f.folder)));
+
+        // The folder fills itself: no marker for a tab from Today, into it or between its rows.
+        f.doc.item_mut(f.folder).unwrap().live_folder = Some(crate::live_folder::LiveFolderData::default());
+        let in_folder_top = rows.iter().find(|r| r.item == f.in_folder).unwrap().top;
+        assert_eq!(f.doc.resolve_drop(f.a, at(16.0), &rows, &sections, &mut hold).target, None);
+        assert_eq!(f.doc.resolve_drop(f.a, at(in_folder_top + 2.0), &rows, &sections, &mut hold).target, None);
+        // Nor for the live folder among Today's rows, nor for a folder that holds one.
+        let b_top = rows.iter().find(|r| r.item == f.b).unwrap().top;
+        assert_eq!(f.doc.resolve_drop(f.folder, at(b_top + 30.0), &rows, &sections, &mut hold).target, None);
+        let outer = f.doc.create_folder("Outer", f.pinned, None).unwrap();
+        // Into a plain folder in Pinned it may go.
+        assert!(f.doc.move_item(f.folder, outer, None, false));
+        assert!(!f.doc.may_move(outer, f.today), "a folder holding a live folder unpacks into Today");
+        assert!(!f.doc.move_item(outer, f.today, Some(0), false));
+        assert!(f.doc.item(f.folder).is_some_and(|i| i.live_folder.is_some()));
     }
 
     /// A tab group at the end of Today.

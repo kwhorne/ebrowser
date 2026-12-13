@@ -57,7 +57,9 @@ impl SidebarDocument {
             standalone_window_id: None,
             search_engine: None,
         });
-        self.items.extend(containers);
+        for c in containers {
+            self.push_item(c);
+        }
         self.space_order.push(id);
         id
     }
@@ -128,9 +130,6 @@ impl SidebarDocument {
         false
     }
 
-    /// Moves `id` into `new_parent` at `index` (the end when None). In Pinned or Favorites a tab's
-    /// current page becomes its home. A plain folder moved into Today unpacks into its tabs unless
-    /// `folder_cards`; a tab group stays in Today. Returns whether anything moved.
     /// The live folder `id` is, or is in (Cra's `liveFolder(containing:)`).
     pub fn live_folder_containing(&self, id: Id) -> Option<Id> {
         let mut current = Some(id);
@@ -157,31 +156,62 @@ impl SidebarDocument {
         if let Some(t) = self.item_mut(id).and_then(|i| i.tab_mut()) {
             t.live_item_url = None;
             t.live_subtitle = None;
+            t.live_gone_at = None;
         }
     }
 
-    pub fn move_item(&mut self, id: Id, new_parent: Id, index: Option<usize>, folder_cards: bool) -> bool {
-        let Some(item) = self.item(id).cloned() else { return false };
-        let Some(target) = self.item(new_parent) else { return false };
+    /// Whether `id` may go into `new_parent` at all (Cra's checks in `moveItem`), as `move_item`
+    /// and the sidebar's drop marker both ask: not into itself or a split; a tab group only into
+    /// Today, and holding tabs and splits only; nothing into a live folder from outside it; and
+    /// a live folder, or what holds one, never into Today, where folders unpack.
+    pub fn may_move(&self, id: Id, new_parent: Id) -> bool {
+        let (Some(item), Some(target)) = (self.item(id), self.item(new_parent)) else { return false };
         if id == new_parent || self.is_under(new_parent, id) || target.is_split() {
             return false;
         }
-        let into_today = matches!(self.root_kind(new_parent), Some(ContainerKind::Today { .. }));
         if item.is_tab_group() && !matches!(target.container(), Some(ContainerKind::Today { .. })) {
             return false;
         }
-        // A tab group holds tabs and splits only (Cra's GroupNesting).
         if target.is_tab_group() && !(item.is_tab() || item.is_split()) {
             return false;
         }
-        // A live folder fills itself: nothing is dropped into it, and it never unpacks into Today.
+        if self.live_folder_containing(new_parent).is_some() && item.parent_id != Some(new_parent) {
+            return false;
+        }
+        let into_today = matches!(self.root_kind(new_parent), Some(ContainerKind::Today { .. }));
+        if into_today && (item.is_live_folder() || self.tabs_and_folders_under(id).any(|i| i.is_live_folder())) {
+            return false;
+        }
+        true
+    }
+
+    /// The items under `id`, each once.
+    fn tabs_and_folders_under(&self, id: Id) -> impl Iterator<Item = &SidebarItem> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut stack: Vec<Id> = self.item(id).map(|i| i.children.clone()).unwrap_or_default();
+        while let Some(c) = stack.pop() {
+            if !seen.insert(c) {
+                continue;
+            }
+            if let Some(it) = self.item(c) {
+                stack.extend(it.children.iter().copied());
+                out.push(it);
+            }
+        }
+        out.into_iter()
+    }
+
+    /// Moves `id` into `new_parent` at `index` (the end when None). In Pinned or Favorites a tab's
+    /// current page becomes its home. A plain folder moved into Today unpacks into its tabs unless
+    /// `folder_cards`; a tab group stays in Today. Returns whether anything moved.
+    pub fn move_item(&mut self, id: Id, new_parent: Id, index: Option<usize>, folder_cards: bool) -> bool {
+        if !self.may_move(id, new_parent) {
+            return false;
+        }
+        let Some(item) = self.item(id).cloned() else { return false };
+        let into_today = matches!(self.root_kind(new_parent), Some(ContainerKind::Today { .. }));
         let from = item.parent_id;
-        if self.live_folder_containing(new_parent).is_some() && from != Some(new_parent) {
-            return false;
-        }
-        if item.is_live_folder() && into_today {
-            return false;
-        }
         // Taken out of a live folder: it stays out there (Arc: hiddenItems), and is a plain tab.
         if from != Some(new_parent)
             && let Some(live) = from.and_then(|f| self.live_folder_containing(f)) {

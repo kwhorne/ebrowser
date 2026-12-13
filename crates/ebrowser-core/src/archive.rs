@@ -240,9 +240,14 @@ impl SidebarDocument {
         // Closed out of a live folder: the item stays out (Arc: hiddenItems).
         if let (Some(f), Some(url)) = (folder, item.tab().and_then(|t| t.live_item_url.clone()))
             && let Some(live) = self.item_mut(f).and_then(|it| it.live_folder.as_mut())
-                && !live.hidden_items.contains(&url) {
-                    live.hidden_items.push(url);
-                }
+        {
+            if !live.hidden_items.contains(&url) {
+                live.hidden_items.push(url);
+            }
+            // Arc keeps a short list; old pull requests are long closed.
+            let over = live.hidden_items.len().saturating_sub(200);
+            live.hidden_items.drain(..over);
+        }
         let split = item.parent_id.filter(|p| self.item(*p).is_some_and(SidebarItem::is_split));
         self.remove_item(id);
         // A split left with one pane gives way to it.

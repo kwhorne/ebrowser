@@ -314,8 +314,6 @@ fn read_login_data(db: &Path, key: &Key) -> Result<Vec<PlainLogin>, ReadError> {
     Ok(out)
 }
 
-/// The realm a page's logins are kept under: "https://example.com/", lower case, an IPv6 host in
-/// brackets, with a port when it isn't the scheme's own.
 /// A sign-in page's address as a login keeps it (Chromium's origin_url): without the query and
 /// fragment, which often carry session tokens or one-time codes, and without user and password.
 pub fn page_address(url: &str) -> String {
@@ -336,6 +334,8 @@ fn page_address_de<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::
     Ok(page_address(&s))
 }
 
+/// The realm a page's logins are kept under: "https://example.com/", lower case, an IPv6 host in
+/// brackets, with a port when it isn't the scheme's own.
 pub fn realm(scheme: &str, host: &str, port: Option<u16>) -> String {
     let scheme = scheme.to_ascii_lowercase();
     let mut host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
@@ -450,7 +450,7 @@ impl LoginStore {
             }
             let mut saved = SavedLogin {
                 id: Id::new(),
-                origin_url: l.origin_url.clone(),
+                origin_url: page_address(&l.origin_url),
                 signon_realm: l.signon_realm.clone(),
                 username: l.username.clone(),
                 username_element: l.username_element.clone(),
@@ -646,6 +646,12 @@ mod tests {
         // A file holds no clear password.
         let json = serde_json::to_string(&store).unwrap();
         assert!(!json.contains("correct horse") && !json.contains("work secret"));
+        // An imported login keeps its page without query or fragment.
+        let mut odd = logins[0].clone();
+        odd.signon_realm = "https://id.example/".into();
+        odd.origin_url = "https://id.example/login?code=1#t=2".into();
+        store.import(&[odd], &ours, "Arc");
+        assert_eq!(store.matching("https://id.example/")[0].origin_url, "https://id.example/login");
     }
 
     #[test]

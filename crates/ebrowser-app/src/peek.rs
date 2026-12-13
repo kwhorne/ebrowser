@@ -331,15 +331,21 @@ impl AppDelegate {
         // A page WebKit is about to load has no address yet: about:blank until it commits one.
         let url = unsafe { page.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).filter(|u| !u.is_empty()).unwrap_or_else(|| "about:blank".into());
         let title = unsafe { page.title() }.map(|s| s.to_string()).unwrap_or_default();
-        let space = space.or(self.ivars().space.get())?;
-        let today = self.with_doc(|d| d.space(space).map(|s| s.today_container_id))?;
-        let id = self.with_doc(|d| {
-            let id = d.add_tab(today, &url, true)?;
-            if let Some(item) = d.item_mut(id) {
-                item.note_page_title(&title, false, false);
-            }
-            Some(id)
-        })?;
+        let today = space.or(self.ivars().space.get()).and_then(|space| self.with_doc(|d| d.space(space).map(|s| s.today_container_id)));
+        let id = today.and_then(|today| {
+            self.with_doc(|d| {
+                let id = d.add_tab(today, &url, true)?;
+                if let Some(item) = d.item_mut(id) {
+                    item.note_page_title(&title, false, false);
+                }
+                Some(id)
+            })
+        });
+        let Some(id) = id else {
+            // No tab for it: the page stops here rather than being kept by its observer.
+            self.retire_page(&page);
+            return None;
+        };
         self.attach_page(&page);
         page.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         self.ivars().pages.borrow_mut().insert(id, page);

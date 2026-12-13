@@ -26,7 +26,7 @@ const REVEAL_DURATION: f64 = 0.22;
 
 pub struct FloatIvars {
     /// The sidebar is out over the page.
-    out: Cell<bool>,
+    pub(crate) out: Cell<bool>,
     dwell: RefCell<RevealDwell>,
     off_edge: RefCell<OffEdge>,
     timer: RefCell<Option<Retained<NSTimer>>>,

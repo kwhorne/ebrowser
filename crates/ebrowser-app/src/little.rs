@@ -171,6 +171,9 @@ impl AppDelegate {
             let grown = card::expanded(Rect::new(f.origin.x, f.origin.y, f.size.width, f.size.height), card::open_size(saved), visible);
             window.setFrame_display_animate(ns(grown), true, true);
         }
+        // The animation runs events: Little Windows may have closed meanwhile, so this one's place
+        // is looked up again (and if it closed, no page is made for it).
+        let index = self.little_index(&window)?;
         let content = window.contentView()?;
         let b = content.bounds();
         let page = match configuration {

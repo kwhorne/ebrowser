@@ -123,7 +123,7 @@ fn scan_arc_files(dir: &std::path::Path) -> ArcScan {
 /// reads may wait on macOS asking the user.
 fn read_arc_logins(dir: &std::path::Path, own: Option<passwords::LoginKey>) -> Result<(Vec<passwords::PlainLogin>, passwords::LoginKey), String> {
     let secret = crate::passwords::arc_secret()?;
-    let arc = passwords::chromium_key(&secret).ok_or("Arc's Keychain secret is unusable.")?;
+    let arc = zeroize::Zeroizing::new(passwords::chromium_key(&secret).ok_or("Arc's Keychain secret is unusable.")?);
     let own = own.or_else(crate::passwords::read_own_key).ok_or("Passwords: ebrowser could not use its Keychain item.")?;
     match passwords::read_chromium_logins(&dir.join("User Data"), &arc) {
         Ok(found) => Ok((found, own)),

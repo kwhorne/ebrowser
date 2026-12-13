@@ -1035,7 +1035,7 @@ impl AppDelegate {
         }
         if repaired.changed {
             save_file(&path, &doc);
-            save_file(&data_folder().join("windows.json"), &prefs);
+            save_file(&data_folder().join("windows.json"), &prefs.without_incognito());
         }
         let (archive, _) = load_file(&data_folder().join("archive.json"), ebrowser_core::archive::Archive::new);
         let (history, _) = load_file::<Vec<HistoryEntry>>(&data_folder().join("history.json"), Vec::new);
@@ -1106,6 +1106,10 @@ impl AppDelegate {
         let (w, h) = (content.bounds().size.width, content.bounds().size.height);
         let mut f = sidebar.frame();
         f.size.width = width;
+        // Hidden and tucked away left of the window: it stays wholly off as it widens.
+        if !self.sidebar_visible() && !self.ivars().float.out.get() {
+            f.origin.x = -width - 2.0 * ebrowser_core::floating::geometry::MARGIN;
+        }
         sidebar.setFrame(f);
         if self.sidebar_visible() {
             page_area.setFrame(rect(width, PAGE_INSET, (w - width - PAGE_INSET).max(0.0), (h - 2.0 * PAGE_INSET).max(0.0)));

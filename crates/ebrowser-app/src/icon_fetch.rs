@@ -13,6 +13,7 @@
 
 use std::io::Read;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -53,7 +54,13 @@ fn public_only() -> Allow {
 struct CheckedResolver {
     lookup: Lookup,
     allow: Allow,
+    /// Lookups under way, at most `MOST_LOOKUPS`.
+    underway: Arc<AtomicUsize>,
 }
+
+/// At most this many lookups at once per agent: a name server that doesn't answer leaves each
+/// thread waiting as long as macOS does (over a minute) after we stopped waiting.
+const MOST_LOOKUPS: usize = 8;
 
 impl std::fmt::Debug for CheckedResolver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -66,18 +73,34 @@ impl CheckedResolver {
     /// server that doesn't answer must not hold a pool thread for as long as macOS would wait.
     fn checked(&self, host: &str, port: u16, limit: Duration) -> Result<Vec<SocketAddr>, ureq::Error> {
         let host = host.trim_start_matches('[').trim_end_matches(']').to_string();
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        let lookup = self.lookup.clone();
-        // On a thread of its own, which ends when the system gives up if we stopped waiting.
-        std::thread::Builder::new()
-            .name("ebrowser-lookup".into())
-            .spawn(move || {
-                let _ = tx.send(lookup(&host, port));
-            })
-            .map_err(ureq::Error::Io)?;
-        let found = match rx.recv_timeout(limit) {
-            Ok(found) => found.map_err(|_| ureq::Error::HostNotFound)?,
-            Err(_) => return Err(ureq::Error::Timeout(ureq::Timeout::Resolve)),
+        let found = if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            // An address needs no lookup, and no thread.
+            vec![SocketAddr::new(ip, port)]
+        } else {
+            if limit.is_zero() {
+                return Err(ureq::Error::Timeout(ureq::Timeout::Resolve));
+            }
+            let underway = self.underway.clone();
+            if underway.fetch_add(1, Ordering::SeqCst) >= MOST_LOOKUPS {
+                underway.fetch_sub(1, Ordering::SeqCst);
+                return Err(ureq::Error::Timeout(ureq::Timeout::Resolve));
+            }
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let lookup = self.lookup.clone();
+            // On a thread of its own, which ends when the system gives up if we stopped waiting.
+            let spawned = std::thread::Builder::new().name("ebrowser-lookup".into()).spawn(move || {
+                let found = lookup(&host, port);
+                underway.fetch_sub(1, Ordering::SeqCst);
+                let _ = tx.send(found);
+            });
+            if let Err(e) = spawned {
+                self.underway.fetch_sub(1, Ordering::SeqCst);
+                return Err(ureq::Error::Io(e));
+            }
+            match rx.recv_timeout(limit) {
+                Ok(found) => found.map_err(|_| ureq::Error::HostNotFound)?,
+                Err(_) => return Err(ureq::Error::Timeout(ureq::Timeout::Resolve)),
+            }
         };
         if found.is_empty() {
             return Err(ureq::Error::HostNotFound);
@@ -116,7 +139,7 @@ fn agent(lookup: Lookup, allow: Allow) -> Agent {
         .timeout_global(Some(REQUEST_TIMEOUT))
         .tls_config(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build())
         .build();
-    Agent::with_parts(config, DefaultConnector::default(), CheckedResolver { lookup, allow })
+    Agent::with_parts(config, DefaultConnector::default(), CheckedResolver { lookup, allow, underway: Arc::default() })
 }
 
 /// For pages on the public internet, and for those on this machine or its network.
@@ -295,6 +318,37 @@ mod tests {
         let got = get_with(&agent, "http://slow.example.net/favicon.ico", PAGE, 100, Instant::now() + Duration::from_millis(300));
         assert_eq!(got, Err(()));
         assert!(started.elapsed() < Duration::from_secs(2), "waited {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn an_address_needs_no_lookup_and_lookups_are_capped() {
+        // An address is checked as it is; the lookup is never asked.
+        let never: Lookup = Arc::new(|_, _| panic!("looked up an address"));
+        let r = CheckedResolver { lookup: never, allow: public_only(), underway: Arc::default() };
+        assert!(r.checked("127.0.0.1", 80, Duration::from_secs(1)).is_err());
+        assert!(r.checked("[::1]", 80, Duration::from_secs(1)).is_err());
+        assert_eq!(r.checked("93.184.215.14", 80, Duration::ZERO).ok(), Some(vec![SocketAddr::from(([93, 184, 215, 14], 80))]));
+
+        // A name server that never answers: eight lookups wait, the ninth is turned down at once.
+        let stuck: Lookup = Arc::new(|_, _| {
+            std::thread::sleep(Duration::from_secs(2));
+            Err(std::io::Error::other("no answer"))
+        });
+        let r = Arc::new(CheckedResolver { lookup: stuck, allow: Arc::new(|_| true), underway: Arc::default() });
+        let waiting: Vec<_> = (0..MOST_LOOKUPS)
+            .map(|_| {
+                let r = r.clone();
+                std::thread::spawn(move || r.checked("slow.example.net", 80, Duration::from_millis(400)).is_err())
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        assert!(r.checked("slow.example.net", 80, Duration::from_secs(1)).is_err());
+        assert!(started.elapsed() < Duration::from_millis(50), "the ninth waited {:?}", started.elapsed());
+        assert!(r.checked("slow.example.net", 80, Duration::ZERO).is_err());
+        for w in waiting {
+            assert!(w.join().unwrap());
+        }
     }
 
     #[test]

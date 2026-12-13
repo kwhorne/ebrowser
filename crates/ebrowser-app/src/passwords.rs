@@ -3,6 +3,7 @@
 //! or the field for the user before it, gets the focus in a page's main frame; the app answers
 //! with the saved login for that frame's own origin, never one the page names.
 
+use zeroize::Zeroizing;
 use std::cell::{OnceCell, RefCell};
 use std::time::Instant;
 
@@ -232,22 +233,22 @@ impl LoginFiller {
 }
 
 /// A debug build can be given its secrets, so a test never reads this Mac's Keychain.
-fn test_secret(name: &str) -> Option<String> {
-    if cfg!(debug_assertions) { std::env::var(name).ok().filter(|s| !s.is_empty()) } else { None }
+fn test_secret(name: &str) -> Option<Zeroizing<String>> {
+    if cfg!(debug_assertions) { std::env::var(name).ok().filter(|s| !s.is_empty()).map(Zeroizing::new) } else { None }
 }
 
 /// Arc's "Arc Safe Storage" secret: macOS asks the user to allow it.
-pub fn arc_secret() -> Result<String, String> {
+pub fn arc_secret() -> Result<Zeroizing<String>, String> {
     if let Some(s) = test_secret("EBROWSER_TEST_ARC_SECRET") {
         return Ok(s);
     }
     security_framework::passwords::get_generic_password(ARC_SERVICE, ARC_ACCOUNT)
         .map_err(|e| format!("macOS did not unlock Arc's passwords ({}).", e.code()))
-        .and_then(|b| String::from_utf8(b).map_err(|_| "Arc's Keychain secret is unreadable.".into()))
+        .and_then(|b| String::from_utf8(b).map(Zeroizing::new).map_err(|_| "Arc's Keychain secret is unreadable.".into()))
 }
 
 /// ebrowser's own secret, made the first time it is needed.
-fn own_secret() -> Option<String> {
+fn own_secret() -> Option<Zeroizing<String>> {
     if let Some(s) = test_secret("EBROWSER_TEST_SECRET") {
         return Some(s);
     }
@@ -257,13 +258,13 @@ fn own_secret() -> Option<String> {
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     match security_framework::passwords::get_generic_password(OWN_SERVICE, OWN_ACCOUNT) {
-        Ok(b) => String::from_utf8(b).ok(),
+        Ok(b) => String::from_utf8(b).ok().map(Zeroizing::new),
         // errSecItemNotFound: the first time.
         Err(e) if e.code() == -25300 => {
-            let mut bytes = [0u8; 16];
-            security_framework::random::SecRandom::default().copy_bytes(&mut bytes).ok()?;
+            let mut bytes = Zeroizing::new([0u8; 16]);
+            security_framework::random::SecRandom::default().copy_bytes(&mut *bytes).ok()?;
             use base64::Engine;
-            let secret = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let secret = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(*bytes));
             // Added, never updated: if another ebrowser made it meanwhile (two first launches at
             // once), its secret stays and is read, since logins may already be sealed with it.
             use security_framework::item::{ItemAddOptions, ItemAddValue, ItemClass};
@@ -276,7 +277,7 @@ fn own_secret() -> Option<String> {
                 Ok(()) => Some(secret),
                 // errSecDuplicateItem
                 Err(e) if e.code() == -25299 => {
-                    security_framework::passwords::get_generic_password(OWN_SERVICE, OWN_ACCOUNT).ok().and_then(|b| String::from_utf8(b).ok())
+                    security_framework::passwords::get_generic_password(OWN_SERVICE, OWN_ACCOUNT).ok().and_then(|b| String::from_utf8(b).ok()).map(Zeroizing::new)
                 }
                 Err(e) => {
                     eprintln!("ebrowser: adding the {OWN_SERVICE} Keychain item failed ({})", e.code());
@@ -318,7 +319,8 @@ impl AppDelegate {
             return;
         }
         let started = crate::work::alone("keychain", || {
-            let key = read_own_key();
+            // Answered whatever happens: what waits would otherwise wait the whole session.
+            let key = std::panic::catch_unwind(read_own_key).ok().flatten();
             crate::work::on_main(move |app| app.own_key_read(key));
         });
         if !started {
@@ -496,8 +498,10 @@ impl AppDelegate {
         let Some(mut pending) = pending else { return };
         self.with_own_key(move |app, key| {
             pending.offer = app.ivars().logins.store.borrow().offer(&pending.realm, &pending.username, &pending.password, key);
-            // Still on screen, and nothing else asking meanwhile.
-            if pending.offer != SaveOffer::Nothing && pending.page.window().is_some() && app.ivars().logins.prompt.borrow().is_none() {
+            // Still in time and on screen, and nothing else asking meanwhile (macOS may have
+            // asked about the Keychain for a while).
+            let fresh = pending.at.elapsed() < PENDING_FOR;
+            if fresh && pending.offer != SaveOffer::Nothing && pending.page.window().is_some() && app.ivars().logins.prompt.borrow().is_none() {
                 app.show_save_prompt(pending);
             }
         });
@@ -529,6 +533,8 @@ impl AppDelegate {
             store.logins.iter().find(|l| l.id == id).and_then(|l| l.password(&key).map(|p| (l.username.clone(), p)))
         };
         let Some((username, password)) = login else { return };
+        // Wiped when the question is answered and its handler goes.
+        let password = Zeroizing::new(password);
         let Some(window) = page.window() else { return };
         let mtm = self.mtm();
         let site = ebrowser_core::url::host(realm).unwrap_or(realm).to_string();

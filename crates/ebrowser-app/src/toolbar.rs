@@ -5,22 +5,25 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ptr::NonNull;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use block2::RcBlock;
-use objc2::{AnyThread, DefinedClass, Message, sel};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, Message, sel};
 use objc2_app_kit::{
+    NSAnimatablePropertyContainer, NSAnimationContext, NSApplication, NSEvent, NSView, NSWindow,
     NSAccessibility, NSAutoresizingMaskOptions, NSBitmapImageRep, NSButton, NSColor, NSColorSpace, NSImage, NSFont, NSFontWeightMedium, NSImageSymbolConfiguration, NSLineBreakMode,
     NSTextAlignment,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{NSString, NSTimer};
 use objc2_quartz_core::CACornerMask;
 use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
 
 use ebrowser_core::Id;
 use ebrowser_core::palette::Rgba;
-use ebrowser_core::toolbar::{self, Composition, Item, Kind, Pane};
+use ebrowser_core::peek::Rect;
+use ebrowser_core::toolbar::{self, Composition, Item, Kind, Pane, auto_hide};
 
 use crate::AppDelegate;
 use crate::ui::{self, FlippedView, rect};
@@ -146,6 +149,7 @@ impl AppDelegate {
         self.refresh_pane_bars();
         self.refresh_peek_bar();
         self.refresh_little_strips();
+        self.update_auto_hide_watch();
     }
 
     /// Makes, fills and colours the shown panes' bars; takes away the rest.
@@ -283,13 +287,26 @@ impl AppDelegate {
             layer.setCornerRadius(radius);
             layer.setMaskedCorners(top_corners());
         }
+        let floats = self.pane_bar_floats();
         if let Some(layer) = page.as_ref().and_then(|p| p.layer()) {
-            layer.setMaskedCorners(bottom_corners());
+            layer.setMaskedCorners(if floats { all_corners() } else { bottom_corners() });
+        }
+        // Over the page's top edge and out of sight until the pointer brings it, or above the page.
+        let out = !floats || self.pane_bar_out();
+        if bar.isHidden() == out || (out && bar.alphaValue() < 1.0 && !floats) {
+            fade_bar(bar, out, false);
+        }
+        if let Some(area) = self.ivars().page_area.borrow().as_ref() {
+            // Over the page it lies on.
+            area.addSubview_positioned_relativeTo(bar, objc2_app_kit::NSWindowOrderingMode::Above, None);
         }
         if resized {
             // Its groups and address are placed for its width.
             drop(bars);
             self.refresh_toolbars();
+        }
+        if floats {
+            return card;
         }
         rect(card.origin.x, card.origin.y + toolbar::HEIGHT, card.size.width, (card.size.height - toolbar::HEIGHT).max(0.0))
     }
@@ -338,6 +355,17 @@ impl AppDelegate {
         };
         let colour = self.page_bar_colour(&page).unwrap_or_else(NSColor::whiteColor);
         self.fill_bar(&bar, PEEK_MARK, &c, &toolbar::address_text(url.as_deref()), colour, true);
+        if let Some(card) = unsafe { bar.superview() } {
+            let b = card.bounds();
+            let floats = self.peek_bar_floats();
+            let top = if floats { 0.0 } else { toolbar::HEIGHT };
+            page.setFrame(rect(0.0, 0.0, b.size.width, (b.size.height - top).max(0.0)));
+            bar.setFrame(rect(0.0, (b.size.height - toolbar::HEIGHT).max(0.0), b.size.width, toolbar::HEIGHT));
+            let out = !floats || self.peek_bar_out();
+            if bar.isHidden() == out {
+                fade_bar(&bar, out, false);
+            }
+        }
     }
 
     fn peek_bar_pressed(&self, tag: isize) {
@@ -383,4 +411,145 @@ fn navigate(page: &WKWebView, tag: isize) -> bool {
         }
     }
     true
+}
+
+/// The floating bars' watch: which are out, and the clock their samples are timed by.
+pub struct AutoHideIvars {
+    pane: RefCell<auto_hide::Tracker>,
+    peek: RefCell<auto_hide::Tracker>,
+    timer: RefCell<Option<Retained<NSTimer>>>,
+    clock: std::time::Instant,
+}
+
+impl Default for AutoHideIvars {
+    fn default() -> Self {
+        AutoHideIvars {
+            pane: RefCell::default(),
+            peek: RefCell::default(),
+            timer: RefCell::default(),
+            clock: std::time::Instant::now(),
+        }
+    }
+}
+
+/// A view's frame in its window's coordinates (y up).
+fn in_window(view: &NSView) -> Rect {
+    let f = view.convertRect_toView(view.bounds(), None);
+    Rect::new(f.origin.x, f.origin.y, f.size.width, f.size.height)
+}
+
+/// Shows or hides a floating bar, fading as Cra's slides: hidden at the end, so it takes no clicks.
+fn fade_bar(bar: &FlippedView, out: bool, animated: bool) {
+    if out {
+        bar.setHidden(false);
+    }
+    if !animated {
+        bar.setAlphaValue(if out { 1.0 } else { 0.0 });
+        bar.setHidden(!out);
+        return;
+    }
+    let target = bar.retain();
+    let duration = if out { auto_hide::REVEAL_DURATION } else { auto_hide::HIDE_DURATION };
+    let animate = target.clone();
+    let block = RcBlock::new(move |ctx: NonNull<NSAnimationContext>| {
+        unsafe { ctx.as_ref() }.setDuration(duration);
+        animate.animator().setAlphaValue(if out { 1.0 } else { 0.0 });
+    });
+    let done = RcBlock::new(move || {
+        // Unless it came out again meanwhile.
+        if !out && target.alphaValue() < 0.5 {
+            target.setHidden(true);
+        }
+    });
+    NSAnimationContext::runAnimationGroup_completionHandler(&block, Some(&done));
+}
+
+impl AppDelegate {
+    /// The pane's bar floats over a page shown alone (Settings ▸ Toolbar).
+    pub(crate) fn pane_bar_floats(&self) -> bool {
+        let s = self.ivars().settings.borrow();
+        auto_hide::floats(s.auto_hide_toolbar, s.show_toolbar, self.ivars().split.shown.borrow().len(), false)
+    }
+
+    pub(crate) fn peek_bar_floats(&self) -> bool {
+        auto_hide::peek_floats(self.ivars().settings.borrow().auto_hide_peek_toolbar, false)
+    }
+
+    /// Whether a floating pane bar is out now.
+    pub(crate) fn pane_bar_out(&self) -> bool {
+        self.ivars().auto_hide.pane.borrow().shown
+    }
+
+    pub(crate) fn peek_bar_out(&self) -> bool {
+        self.ivars().auto_hide.peek.borrow().shown
+    }
+
+    /// The pointer is watched at 60 Hz only while a bar floats in the window in front of the app in
+    /// front: no ticks in the background.
+    pub(crate) fn update_auto_hide_watch(&self) {
+        let active = NSApplication::sharedApplication(self.mtm()).isActive();
+        let shown = self.ivars().window.borrow().as_ref().is_some_and(|w| w.isVisible() && !w.isMiniaturized());
+        let floating = self.pane_bar_floats() || (self.peek_is_open() && self.peek_bar_floats());
+        let on = active && shown && floating;
+        if !floating {
+            self.ivars().auto_hide.pane.borrow_mut().reset();
+            self.ivars().auto_hide.peek.borrow_mut().reset();
+        }
+        let running = self.ivars().auto_hide.timer.borrow().is_some();
+        if on == running {
+            return;
+        }
+        if let Some(t) = self.ivars().auto_hide.timer.borrow_mut().take() {
+            t.invalidate();
+        }
+        if on {
+            let block = RcBlock::new(|_: NonNull<NSTimer>| {
+                if let Some(app) = MainThreadMarker::new().and_then(crate::little::app_delegate) {
+                    app.auto_hide_tick();
+                }
+            });
+            let timer = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0 / 60.0, true, &block) };
+            *self.ivars().auto_hide.timer.borrow_mut() = Some(timer);
+        }
+    }
+
+    fn auto_hide_tick(&self) {
+        let Some(window) = self.ivars().window.borrow().clone() else { return };
+        let Some(content) = window.contentView() else { return };
+        let now = self.ivars().auto_hide.clock.elapsed().as_secs_f64();
+        let p = window.mouseLocationOutsideOfEventStream();
+        // Only the pointer over this window counts, not over another window in front of it.
+        let screen = NSEvent::mouseLocation();
+        let over = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(screen, 0, self.mtm()) == window.windowNumber();
+        let held = NSEvent::pressedMouseButtons() & 1 != 0;
+        let container = in_window(&content);
+        let bar_height = toolbar::HEIGHT;
+        // The Peek's bar first: while it is open, the pane under it is veiled.
+        if self.peek_is_open() {
+            if self.peek_bar_floats()
+                && let Some((bar, _)) = self.peek_bar()
+                && let Some(card) = unsafe { bar.superview() }
+            {
+                let card = in_window(&card);
+                let shown = self.peek_bar_out();
+                let pointer = if over { auto_hide::classify(p.x, p.y, &card, &container, bar_height, shown) } else { auto_hide::Pointer::Away };
+                if self.ivars().auto_hide.peek.borrow_mut().sample(pointer, held && shown, now) {
+                    fade_bar(&bar, self.peek_bar_out(), true);
+                }
+            }
+            return;
+        }
+        if !self.pane_bar_floats() {
+            return;
+        }
+        let Some(id) = self.ivars().split.shown.borrow().first().copied() else { return };
+        let Some(bar) = self.ivars().toolbar.bars.borrow().get(&id).cloned() else { return };
+        let Some(page) = self.ivars().pages.borrow().get(&id).cloned() else { return };
+        let card = in_window(&page);
+        let shown = self.pane_bar_out();
+        let pointer = if over { auto_hide::classify(p.x, p.y, &card, &container, bar_height, shown) } else { auto_hide::Pointer::Away };
+        if self.ivars().auto_hide.pane.borrow_mut().sample(pointer, held && shown, now) {
+            fade_bar(&bar, self.pane_bar_out(), true);
+        }
+    }
 }

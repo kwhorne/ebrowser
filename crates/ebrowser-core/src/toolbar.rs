@@ -223,3 +223,227 @@ mod tests {
         assert!(!is_light(0.2, 0.4, 0.9));
     }
 }
+
+/// Settings ▸ Toolbar ▸ "Hide the toolbar until the pointer reaches the top of the page" (Cra's
+/// ToolbarAutoHide, not in Arc): the toolbar stops taking room above the page. It floats over the
+/// page's top edge, out of sight until the pointer comes to the top of the card, and goes again once
+/// the pointer has left it. A Peek's bar does the same with its own setting.
+///
+/// Points are in AppKit's coordinates (y grows upward), so a card's top edge is its `max_y`.
+pub mod auto_hide {
+    use crate::peek::Rect;
+
+    /// How far into the page's top the strip that brings the toolbar out reaches. The margin above
+    /// the card counts as well, so only an edge-to-edge page has to be hit this precisely.
+    pub const REVEAL_INSIDE: f64 = 6.0;
+    /// How far above the window the strip reaches, for a pointer thrown past the top edge.
+    pub const REVEAL_OUTSIDE: f64 = 4.0;
+    /// How far under the toolbar the pointer may drift before the toolbar is let go.
+    pub const LEAVE_SLACK: f64 = 16.0;
+    /// How long the pointer rests in the strip before the toolbar comes out: a pointer on its way to
+    /// the top of a page, or passing over the edge, brings nothing out.
+    pub const REVEAL_DWELL: f64 = 0.1;
+    /// How long after the pointer left before the toolbar goes, so a hand that slips off the bar and
+    /// comes back keeps it.
+    pub const HIDE_DELAY: f64 = 0.35;
+    pub const REVEAL_DURATION: f64 = 0.16;
+    pub const HIDE_DURATION: f64 = 0.12;
+
+    /// Whether the toolbar floats over the page instead of sitting above it. Only the toolbar of a
+    /// page shown alone does: a split's panes keep their bars, since those say which pane is which.
+    /// A page in its own full screen shows nothing of ebrowser's.
+    pub fn floats(enabled: bool, toolbar_shown: bool, panes: usize, page_full_screen: bool) -> bool {
+        enabled && toolbar_shown && panes == 1 && !page_full_screen
+    }
+
+    /// Whether a Peek's bar floats over its page (`autoHidePeekToolbar`).
+    pub fn peek_floats(enabled: bool, page_full_screen: bool) -> bool {
+        enabled && !page_full_screen
+    }
+
+    /// The strip that brings the toolbar out: the top of the card and everything above it, up to just
+    /// outside the window (`container` is the view the card sits in).
+    pub fn in_reveal_strip(x: f64, y: f64, card: &Rect, container: &Rect) -> bool {
+        x >= card.x && x <= card.max_x() && y >= card.max_y() - REVEAL_INSIDE && y <= container.max_y() + REVEAL_OUTSIDE
+    }
+
+    /// Where the pointer keeps a toolbar that is out: on the bar, a little under it, and above it.
+    pub fn in_keep_zone(x: f64, y: f64, card: &Rect, container: &Rect, bar_height: f64) -> bool {
+        x >= card.x && x <= card.max_x() && y >= card.max_y() - bar_height - LEAVE_SLACK && y <= container.max_y() + REVEAL_OUTSIDE
+    }
+
+    /// Where a pointer sample is, for the tracker.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Pointer {
+        /// In the strip at the top of the card.
+        Strip,
+        /// On the toolbar or close enough to keep it.
+        Bar,
+        /// Over the page, or anywhere else.
+        Away,
+    }
+
+    pub fn classify(x: f64, y: f64, card: &Rect, container: &Rect, bar_height: f64, shown: bool) -> Pointer {
+        if in_reveal_strip(x, y, card, container) {
+            Pointer::Strip
+        } else if shown && in_keep_zone(x, y, card, container, bar_height) {
+            Pointer::Bar
+        } else {
+            Pointer::Away
+        }
+    }
+
+    /// Whether the floating toolbar is out, from pointer samples and the clock. The pointer has to
+    /// rest in the strip for `REVEAL_DWELL` before the toolbar comes out, and has to be away for
+    /// `HIDE_DELAY` before it goes. `held`: a mouse button is down (a drag that began on the bar),
+    /// which keeps a toolbar that is out where it is.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Tracker {
+        pub shown: bool,
+        last: Option<Pointer>,
+        held: bool,
+        strip_since: Option<f64>,
+        away_since: Option<f64>,
+    }
+
+    impl Tracker {
+        /// One pointer sample at `now` (seconds). Returns whether `shown` changed.
+        pub fn sample(&mut self, pointer: Pointer, held: bool, now: f64) -> bool {
+            self.last = Some(pointer);
+            self.held = held;
+            let before = self.shown;
+            self.step(now);
+            before != self.shown
+        }
+
+        /// Out now, whatever the pointer does (the address is being edited).
+        pub fn bring_out(&mut self) {
+            self.shown = true;
+            self.strip_since = None;
+            self.away_since = None;
+        }
+
+        /// Hidden now: the toolbar stopped floating, or another page took the card.
+        pub fn reset(&mut self) {
+            *self = Tracker::default();
+        }
+
+        fn step(&mut self, now: f64) {
+            let last = self.last.unwrap_or(Pointer::Away);
+            if self.shown {
+                self.strip_since = None;
+                if last != Pointer::Away || self.held {
+                    self.away_since = None;
+                    return;
+                }
+                let start = *self.away_since.get_or_insert(now);
+                if now >= start + HIDE_DELAY {
+                    self.shown = false;
+                    self.away_since = None;
+                }
+                return;
+            }
+            self.away_since = None;
+            if last != Pointer::Strip {
+                self.strip_since = None;
+                return;
+            }
+            let start = *self.strip_since.get_or_insert(now);
+            if now >= start + REVEAL_DWELL {
+                self.shown = true;
+                self.strip_since = None;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        // Cra's ToolbarAutoHideTests: a 1000 × 700 card 10 pt inside a 1300 × 720 container, as beside
+        // a sidebar. y grows upward.
+        fn container() -> Rect {
+            Rect::new(0.0, 0.0, 1300.0, 720.0)
+        }
+        fn card() -> Rect {
+            Rect::new(290.0, 10.0, 1000.0, 700.0)
+        }
+
+        #[test]
+        fn floats_only_over_a_page_shown_alone() {
+            assert!(floats(true, true, 1, false));
+            assert!(!floats(false, true, 1, false));
+            // There is no toolbar to hide.
+            assert!(!floats(true, false, 1, false));
+            // A split's panes keep their bars.
+            assert!(!floats(true, true, 2, false));
+            assert!(!floats(true, true, 1, true));
+            assert!(peek_floats(true, false) && !peek_floats(false, false) && !peek_floats(true, true));
+        }
+
+        #[test]
+        fn the_strip_is_the_top_of_the_card_and_the_margin_above_it() {
+            let strip = |x, y| in_reveal_strip(x, y, &card(), &container());
+            // The card's top edge is at y 710.
+            assert!(strip(700.0, 710.0));
+            assert!(strip(700.0, 710.0 - REVEAL_INSIDE));
+            assert!(!strip(700.0, 710.0 - REVEAL_INSIDE - 1.0));
+            // The margin above the card, and just outside the window.
+            assert!(strip(700.0, 715.0));
+            assert!(strip(700.0, 720.0 + REVEAL_OUTSIDE));
+            assert!(!strip(700.0, 720.0 + REVEAL_OUTSIDE + 1.0));
+            // Not over the sidebar beside the card.
+            assert!(!strip(200.0, 715.0));
+        }
+
+        #[test]
+        fn the_bar_keeps_the_pointer_a_little_under_it() {
+            let at = |y, shown| classify(700.0, y, &card(), &container(), 32.0, shown);
+            assert_eq!(at(690.0, true), Pointer::Bar);
+            assert_eq!(at(710.0 - 32.0 - LEAVE_SLACK, true), Pointer::Bar);
+            assert_eq!(at(710.0 - 32.0 - LEAVE_SLACK - 1.0, true), Pointer::Away);
+            // A hidden bar keeps nothing: only the strip brings it out.
+            assert_eq!(at(690.0, false), Pointer::Away);
+        }
+
+        #[test]
+        fn the_pointer_has_to_rest_in_the_strip() {
+            let mut t = Tracker::default();
+            assert!(!t.sample(Pointer::Strip, false, 0.0));
+            assert!(!t.sample(Pointer::Strip, false, 0.05));
+            assert!(t.sample(Pointer::Strip, false, 0.1));
+            assert!(t.shown);
+            // Passing over the strip brings nothing out.
+            let mut t = Tracker::default();
+            t.sample(Pointer::Strip, false, 0.0);
+            t.sample(Pointer::Away, false, 0.05);
+            t.sample(Pointer::Strip, false, 0.12);
+            assert!(!t.shown);
+        }
+
+        #[test]
+        fn the_bar_goes_once_the_pointer_has_been_away_a_while() {
+            let mut t = Tracker::default();
+            t.bring_out();
+            t.sample(Pointer::Away, false, 1.0);
+            assert!(t.shown);
+            // Back on the bar before the delay: it stays, and the delay starts again.
+            t.sample(Pointer::Bar, false, 1.2);
+            t.sample(Pointer::Away, false, 1.3);
+            assert!(!t.sample(Pointer::Away, false, 1.6));
+            assert!(t.sample(Pointer::Away, false, 1.65));
+            assert!(!t.shown);
+        }
+
+        #[test]
+        fn a_held_button_keeps_it_out() {
+            let mut t = Tracker::default();
+            t.bring_out();
+            t.sample(Pointer::Away, true, 0.0);
+            t.sample(Pointer::Away, true, 5.0);
+            assert!(t.shown);
+            t.sample(Pointer::Away, false, 5.1);
+            assert!(t.sample(Pointer::Away, false, 5.45));
+        }
+    }
+}

@@ -217,14 +217,21 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       hidden. Split panes get close, and the unfocused ones only ← → and the address. The bar takes
       the colour of its page's top-right corner once it loaded (Cra's ToolbarSample), white until
       then. The sidebar keeps only its toggle, and its address field goes. Not ported: the
-      developer bar, extensions, Show Full URL, the reload menu, hover reveal on unfocused panes,
-      and auto-hide
+      developer bar, extensions, Show Full URL, the reload menu, and hover reveal on unfocused panes
+- [x] Toolbar auto-hide (Cra's ToolbarAutoHide, Settings ▸ Toolbar, `autoHideToolbar` and
+      `autoHidePeekToolbar`): the bar of a page shown alone floats over the page's top edge, out of
+      sight; the pointer resting 0.1 s in the strip at the card's top (6 pt in, up to 4 pt past
+      the window) brings it out, and it goes 0.35 s after the pointer left it and 16 pt under it.
+      A held mouse button keeps it out. Split panes keep their bars. Peek's bar likewise with its
+      own switch. Watched at 60 Hz only while a bar floats and ebrowser is in front. Not ported:
+      the slide (it fades here), keyboard focus bringing it out, the find bar following it, and
+      auto-hide for Little Window strips
 - [x] Peek card bar (Arc 1.171's, Cra's PeekBarView): ← → ↻ from the card's edge, the host centred
       with its copy-link glyph, in the page's colour; always shown. Its address opens the command
       bar on the Peek's page. Little Window strip in its page's colour (Cra's LittleChromeTones):
       the strip and the rim take the page's colour, the pill a white or black wash, the address and
       "Open in" ink that reads on it, and the window's buttons drawn for it. Not ported: auto-hide
-      for either bar, and the strip's gradient and inks for a page that has no colour yet (the
+      for the Little Window strip, and the strip's gradient and inks for a page that has no colour yet (the
       window's own colours then)
 - [x] Default browser: the bundle takes http and https links; Settings ▸ General ▸ Make Default
       asks macOS (it confirms with you), as Cra does, and says who opens links now. Links from

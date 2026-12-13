@@ -134,6 +134,7 @@ struct Ivars {
     full: full_screen::FullScreenIvars,
     header: header::HeaderIvars,
     toolbar: toolbar::ToolbarIvars,
+    auto_hide: toolbar::AutoHideIvars,
 }
 
 define_class!(

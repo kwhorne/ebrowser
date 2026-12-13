@@ -162,6 +162,7 @@ impl AppDelegate {
         let active = objc2_app_kit::NSApplication::sharedApplication(mtm).isActive();
         let shown = self.ivars().window.borrow().as_ref().is_some_and(|w| w.isVisible());
         self.watch_edge(active && shown && !self.sidebar_visible());
+        self.update_auto_hide_watch();
     }
 
     /// While it floats, the sidebar has its own rounded ground and a soft shadow.

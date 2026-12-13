@@ -38,10 +38,19 @@ pub enum Switch {
     PeekPinned = 2,
     PeekShift = 3,
     LittleOptionCommand = 4,
+    AutoHideToolbar = 5,
+    AutoHidePeekBar = 6,
 }
 
 impl Switch {
-    const ALL: [Switch; 4] = [Switch::AutoArchive, Switch::PeekPinned, Switch::PeekShift, Switch::LittleOptionCommand];
+    const ALL: [Switch; 6] = [
+        Switch::AutoArchive,
+        Switch::PeekPinned,
+        Switch::PeekShift,
+        Switch::LittleOptionCommand,
+        Switch::AutoHideToolbar,
+        Switch::AutoHidePeekBar,
+    ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
     }
@@ -304,6 +313,15 @@ impl AppDelegate {
         links.addSubview(&note(mtm, "As in Arc, links you click in other apps open in a Little Window, where ⌘O moves them into a space. Air Traffic Control routes in settings.json come first.", 252.0, 34.0));
         add_tab(mtm, &tabs, "Links", &links);
 
+        // Toolbar
+        let bars = flipped(mtm);
+        bars.addSubview(&heading(mtm, "Toolbar", 20.0));
+        bars.addSubview(&checkbox(mtm, "Hide the toolbar until the pointer reaches the top of the page", settings.auto_hide_toolbar, Switch::AutoHideToolbar as isize, target, sel!(settingsToggle:), 48.0));
+        bars.addSubview(&note(mtm, "The toolbar shows with View ▸ Show Toolbar (⇧⌘D). Hidden, it floats over the page's top edge; a split's panes keep their bars.", 76.0, 34.0));
+        bars.addSubview(&heading(mtm, "Peek", 128.0));
+        bars.addSubview(&checkbox(mtm, "Hide Peek's bar until the pointer reaches its top", settings.auto_hide_peek_toolbar, Switch::AutoHidePeekBar as isize, target, sel!(settingsToggle:), 156.0));
+        add_tab(mtm, &tabs, "Toolbar", &bars);
+
         // Passwords
         let pw = flipped(mtm);
         let logins_count = label(mtm, "", &NSFont::boldSystemFontOfSize(13.0), &NSColor::labelColor());
@@ -407,9 +425,17 @@ impl AppDelegate {
                 Switch::PeekPinned => s.peek_links_to_other_sites = on,
                 Switch::PeekShift => s.peek_on_shift_click = on,
                 Switch::LittleOptionCommand => s.little_window_on_option_command_click = on,
+                Switch::AutoHideToolbar => s.auto_hide_toolbar = on,
+                Switch::AutoHidePeekBar => s.auto_hide_peek_toolbar = on,
             }
         }
         self.save_settings();
+        if matches!(switch, Switch::AutoHideToolbar | Switch::AutoHidePeekBar) {
+            // The bars float, or take their room again, at once.
+            self.refresh_toolbars();
+            self.round_panes();
+            self.layout_panes();
+        }
     }
 
     pub(crate) fn settings_import_choice(&self, tag: isize, on: bool) {

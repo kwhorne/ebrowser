@@ -380,18 +380,17 @@ impl AppDelegate {
             l.window.setTitle(&NSString::from_str(if t.is_empty() { "Little Window" } else { &t }));
         }
         // A new title takes the button's ink: it is drawn again for the strip.
-        let colour = l.page.as_deref().and_then(|p| self.page_bar_colour(p));
         drop(windows);
-        self.colour_little_strip(index, colour);
+        self.colour_little_strip(index);
     }
 
-    /// The strip in its page's colour (Cra's LittleChromeTones): the page's colour across it, a wash for the
-    /// pill and ink that reads on it, and the window's buttons drawn for it. None: the window's own colours.
-    pub(crate) fn colour_little_strip(&self, index: usize, colour: Option<Retained<objc2_app_kit::NSColor>>) {
+    /// The strip (Cra's LittleChromeTones): Little Arc's own gradient for the appearance the window
+    /// opened in, never the page's colour, as Arc 1.174.3 has it (Cra #1178); a wash for the pill, Arc's
+    /// inks, and the window's buttons drawn for it.
+    pub(crate) fn colour_little_strip(&self, index: usize) {
         let windows = self.ivars().little.windows.borrow();
         let Some(l) = windows.get(index) else { return };
-        let page = colour.as_ref().and_then(|c| c.colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())).map(|c| (c.redComponent(), c.greenComponent(), c.blueComponent()));
-        let tones = ebrowser_core::toolbar::little_strip::tones(page, l.opened_dark);
+        let tones = ebrowser_core::toolbar::little_strip::tones(None, l.opened_dark);
         let cg = |c| ui::ns_color(c).CGColor();
         let (left, right) = (cg(tones.left), cg(tones.right));
         let colours = objc2_foundation::NSArray::from_retained_slice(&[

@@ -392,9 +392,7 @@ impl AppDelegate {
     fn refresh_little_strips(&self) {
         let count = self.ivars().little.windows.borrow().len();
         for i in 0..count {
-            let page = self.little_page(i);
-            let colour = page.as_deref().and_then(|p| self.page_bar_colour(p));
-            self.colour_little_strip(i, colour);
+            self.colour_little_strip(i);
         }
     }
 }

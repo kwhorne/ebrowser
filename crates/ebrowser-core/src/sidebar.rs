@@ -815,7 +815,46 @@ pub struct Space {
     pub search_engine: Option<String>,
 }
 
+/// What a space shows as its icon (Cra's SpaceIconImage.glyph): its picture, else its SF Symbol,
+/// else its emoji.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpaceIcon<'a> {
+    /// PNG bytes, as `Space::is_stored_picture` lets through.
+    Picture(&'a [u8]),
+    Symbol(&'a str),
+    Emoji(&'a str),
+    None,
+}
+
 impl Space {
+    /// The side of the square a chosen picture is scaled to before it is stored (Cra: 96 px).
+    pub const ICON_PIXELS: u32 = 96;
+
+    /// Whether `data` is what Cra stores as a space's picture: a PNG no bigger than four times its
+    /// square. The bytes come from sidebar.json, which another Mac's sync or a hand edit can fill,
+    /// so anything else (a PDF, an SVG, a huge bitmap) is never handed to a decoder.
+    pub fn is_stored_picture(data: &[u8]) -> bool {
+        const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+        if data.len() < 24 || &data[..8] != SIGNATURE || &data[12..16] != b"IHDR" {
+            return false;
+        }
+        let w = u32::from_be_bytes([data[16], data[17], data[18], data[19]]);
+        let h = u32::from_be_bytes([data[20], data[21], data[22], data[23]]);
+        let max = 4 * Self::ICON_PIXELS;
+        w > 0 && h > 0 && w <= max && h <= max
+    }
+
+    /// The icon to draw for the space.
+    pub fn icon(&self) -> SpaceIcon<'_> {
+        if let Some(data) = self.icon_image.as_deref().filter(|d| Self::is_stored_picture(d)) {
+            return SpaceIcon::Picture(data);
+        }
+        if let Some(name) = self.symbol.as_deref().filter(|s| !s.is_empty()) {
+            return SpaceIcon::Symbol(name);
+        }
+        if self.emoji.is_empty() { SpaceIcon::None } else { SpaceIcon::Emoji(&self.emoji) }
+    }
+
     /// Counted in characters, as Swift counts them (one per grapheme).
     pub const MAXIMUM_TITLE_LENGTH: usize = 60;
     /// The largest `icon_image` a sidebar.json may carry.
@@ -1132,6 +1171,45 @@ impl SidebarDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut d = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        d.extend_from_slice(&w.to_be_bytes());
+        d.extend_from_slice(&h.to_be_bytes());
+        d.extend_from_slice(&[8, 6, 0, 0, 0]);
+        d
+    }
+
+    #[test]
+    fn only_a_small_png_is_a_stored_picture() {
+        assert!(Space::is_stored_picture(&png(96, 96)));
+        assert!(Space::is_stored_picture(&png(384, 200)));
+        assert!(!Space::is_stored_picture(&png(385, 96)));
+        assert!(!Space::is_stored_picture(&png(0, 96)));
+        assert!(!Space::is_stored_picture(b"%PDF-1.7 not a picture at all"));
+        assert!(!Space::is_stored_picture(b"<svg xmlns='http://www.w3.org/2000/svg'/>"));
+        assert!(!Space::is_stored_picture(&png(96, 96)[..20]));
+    }
+
+    #[test]
+    fn a_space_shows_its_picture_else_its_symbol_else_its_emoji() {
+        let mut doc = SidebarDocument::fresh();
+        let id = doc.spaces[0].id;
+        let space = doc.spaces.iter_mut().find(|s| s.id == id).unwrap();
+        space.emoji = "🌱".into();
+        assert_eq!(space.icon(), SpaceIcon::Emoji("🌱"));
+        space.symbol = Some("leaf.fill".into());
+        assert_eq!(space.icon(), SpaceIcon::Symbol("leaf.fill"));
+        let picture = png(96, 96);
+        space.icon_image = Some(picture.clone());
+        assert_eq!(space.icon(), SpaceIcon::Picture(&picture));
+        // A picture that isn't one Cra stores is passed over.
+        space.icon_image = Some(b"%PDF".to_vec());
+        assert_eq!(space.icon(), SpaceIcon::Symbol("leaf.fill"));
+        space.symbol = Some(String::new());
+        space.emoji.clear();
+        assert_eq!(space.icon(), SpaceIcon::None);
+    }
 
     #[test]
     fn adds_and_removes_tabs() {

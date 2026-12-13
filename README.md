@@ -241,7 +241,9 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       244 pt panel 4 pt in from the window's top-right corner, in Arc's navy (or its light menu on a
       light strip), with "Search Spaces…" and a ∧ over 46 pt rows, the space "Open in" names first
       and highlighted, the others in the sidebar's order, each a 26 pt tile in the space's colour
-      with its emoji and the name in 13 pt semibold; the list scrolls past 350 pt. Typing keeps the
+      with its icon (its picture, a PNG Cra stores of at most 384 px; else its SF Symbol, white
+      where white reads on the tile and else the tile's colour darkened to 4.5:1; else its emoji)
+      and the name in 13 pt semibold; the list scrolls past 350 pt. Typing keeps the
       spaces whose names hold it ("No results" otherwise), ↑ ↓ and the pointer move the highlight,
       Return or a click moves the page there, Esc, the ∧ or a click elsewhere closes it; no ⌄ with
       one space

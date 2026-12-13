@@ -1,6 +1,6 @@
 //! A Little Window's "Open in" menu, as Arc's LittleBrowserMoveMenu (Cra's LittleSpacesPopup): a
 //! panel hung from the window's top-right corner with "Search Spaces…" and a ∧ over one row per
-//! space, each a tile in the space's colour with its emoji and the space's name. The space "Open in"
+//! space, each a tile in the space's colour with its icon (its picture, SF Symbol or emoji) and the space's name. The space "Open in"
 //! names leads, highlighted; typing keeps the spaces whose names hold it; ↑ ↓ move, Return or a
 //! click moves the page there, Esc, the ∧ or a click elsewhere closes it.
 
@@ -34,7 +34,7 @@ pub(crate) struct SpacesMenu {
     rows: Vec<Retained<FlippedView>>,
     /// The spaces in the rows, and all of them in the menu's order with their names.
     shown: Vec<Id>,
-    spaces: Vec<(Id, String, String, ebrowser_core::theme::SpaceTheme)>,
+    spaces: Vec<ebrowser_core::sidebar::Space>,
     selected: usize,
     /// The Little Window it hangs from.
     window: Retained<NSWindow>,
@@ -193,12 +193,12 @@ impl AppDelegate {
             let Some(l) = windows.get(index) else { return };
             (l.window.clone(), self.ivars().space.get().map(|s| l.target.space(s)), l.opened_dark)
         };
-        let all = self.with_doc(|d| d.ordered_spaces().iter().map(|s| (s.id, s.title.clone(), s.emoji.clone(), s.theme.clone())).collect::<Vec<_>>());
+        let all = self.with_doc(|d| d.ordered_spaces().into_iter().cloned().collect::<Vec<_>>());
         if !move_menu::shows_chevron(all.len()) {
             return;
         }
-        let ids: Vec<Id> = all.iter().map(|s| s.0).collect();
-        let spaces: Vec<_> = menu_order(&ids, target).into_iter().filter_map(|id| all.iter().find(|s| s.0 == id).cloned()).collect();
+        let ids: Vec<Id> = all.iter().map(|s| s.id).collect();
+        let spaces: Vec<_> = menu_order(&ids, target).into_iter().filter_map(|id| all.iter().find(|s| s.id == id).cloned()).collect();
         let light = ebrowser_core::toolbar::little_strip::tones(None, opened_dark).light;
         let tones = move_menu::tones(light);
 
@@ -302,7 +302,7 @@ impl AppDelegate {
         let mut menu = self.ivars().little_menu.menu.borrow_mut();
         let Some(m) = menu.as_mut() else { return };
         let typed = m.field.stringValue().to_string();
-        let named: Vec<(Id, String)> = m.spaces.iter().map(|s| (s.0, s.1.clone())).collect();
+        let named: Vec<(Id, String)> = m.spaces.iter().map(|s| (s.id, s.title.clone())).collect();
         m.shown = move_menu::matches(&named, &typed);
         for row in m.rows.drain(..) {
             row.removeFromSuperview();
@@ -310,15 +310,16 @@ impl AppDelegate {
         let w = move_menu::WIDTH;
         let title_font = NSFont::systemFontOfSize_weight(TITLE_SIZE, unsafe { objc2_app_kit::NSFontWeightSemibold });
         for (i, id) in m.shown.iter().enumerate() {
-            let Some((_, title, emoji, theme)) = m.spaces.iter().find(|s| s.0 == *id) else { continue };
+            let Some(space) = m.spaces.iter().find(|s| s.id == *id) else { continue };
             let row = FlippedView::new(mtm, rect(0.0, i as f64 * ROW_HEIGHT, w, ROW_HEIGHT));
             row.setWantsLayer(true);
-            if let Some(tile) = ui::emoji_tile(TILE_SIZE, TILE_RADIUS, tile_fill(theme, m.opened_dark), emoji, TILE_EMOJI_SIZE) {
+            let fill = tile_fill(&space.theme, m.opened_dark);
+            if let Some(tile) = ui::space_tile(TILE_SIZE, TILE_RADIUS, fill, space.icon(), TILE_EMOJI_SIZE, move_menu::icon_color(fill)) {
                 let image = NSImageView::imageViewWithImage(&tile, mtm);
                 image.setFrame(rect(TILE_X, (ROW_HEIGHT - TILE_SIZE) / 2.0, TILE_SIZE, TILE_SIZE));
                 row.addSubview(&image);
             }
-            let name = ui::label(mtm, title, &title_font, &ui::ns_color(m.tones.title));
+            let name = ui::label(mtm, &space.title, &title_font, &ui::ns_color(m.tones.title));
             name.setFrame(rect(TEXT_X - 2.0, (ROW_HEIGHT - 16.0) / 2.0, w - TEXT_X - 14.0 + 4.0, 16.0));
             row.addSubview(&name);
             m.list.addSubview(&row);

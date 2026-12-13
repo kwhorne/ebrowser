@@ -732,6 +732,16 @@ pub mod move_menu {
         spaces.iter().filter(|(_, name)| q.is_empty() || name.to_lowercase().contains(&q)).map(|(id, _)| *id).collect()
     }
 
+    /// A space's symbol or picture glyph on its row's tile: white where white reads on it, else the
+    /// tile's own hue darkened until it does (4.5:1). Arc 1.174 draws the icon white on dark Macs
+    /// whatever the tile, so a light space colour (a peach, a mint, a bright green) left it barely
+    /// visible (Cra #798).
+    pub fn icon_color(tile: Rgba) -> Rgba {
+        use super::little_strip::{MINIMUM_CONTRAST, contrast, readable};
+        let white = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+        if contrast(white, tile) >= MINIMUM_CONTRAST { white } else { readable(tile, tile, false) }
+    }
+
     /// The row after (`step` 1) or before (-1) `selected`, round the list.
     pub fn step(selected: usize, step: isize, rows: usize) -> usize {
         if rows == 0 {
@@ -847,6 +857,35 @@ pub mod move_menu {
             assert_eq!(step(2, 1, 3), 0);
             assert_eq!(step(0, -1, 3), 2);
             assert_eq!(step(0, 1, 0), 0);
+        }
+
+        fn hex(h: &str) -> Rgba {
+            crate::palette::hex::components(h).unwrap()
+        }
+
+        #[test]
+        fn a_space_icon_reads_on_its_tile() {
+            for tile in ["#FFE0D3", "#D9F2E8", "#226149", "#34C759", "#3634FF", "#FFFFFF", "#000000", "#888888"] {
+                let fill = hex(tile);
+                let icon = icon_color(fill);
+                assert!(super::super::little_strip::contrast(icon, fill) >= 4.5, "icon on {tile}");
+            }
+        }
+
+        #[test]
+        fn a_space_icon_stays_white_where_white_reads() {
+            let white = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+            assert_eq!(icon_color(hex("#226149")), white);
+            assert_eq!(icon_color(hex("#3634FF")), white);
+        }
+
+        #[test]
+        fn on_a_light_tile_the_icon_is_the_space_colour_darkened() {
+            let peach = hex("#FFE0D3");
+            let icon = icon_color(peach);
+            assert!(icon.r + icon.g + icon.b < peach.r + peach.g + peach.b);
+            // The same hue: red stays the largest part, blue the smallest.
+            assert!(icon.r > icon.g && icon.g > icon.b);
         }
 
         #[test]

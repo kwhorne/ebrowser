@@ -56,10 +56,13 @@ pub fn attributed_parts(parts: &[(&str, Rgba)], font: &NSFont) -> Retained<NSAtt
     Retained::into_super(whole)
 }
 
-/// A `size`-pt square with `radius` corners in `fill`, `emoji` centred in it at `emoji_size`; drawn
-/// at twice the size for Retina screens (the tiles in a Little Window's "Open in" menu).
-pub fn emoji_tile(size: f64, radius: f64, fill: Rgba, emoji: &str, emoji_size: f64) -> Option<Retained<objc2_app_kit::NSImage>> {
-    use objc2_app_kit::{NSAttributedStringNSStringDrawing, NSBezierPath, NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage};
+/// A `size`-pt square with `radius` corners in `fill`, the space's icon centred in it: its emoji at
+/// `glyph_size`, its SF Symbol at `glyph_size` in `ink`, or its picture a quarter larger (about what
+/// an emoji of that size covers, as Cra draws it). Drawn at twice the size for Retina screens (the
+/// tiles in a Little Window's "Open in" menu).
+pub fn space_tile(size: f64, radius: f64, fill: Rgba, icon: ebrowser_core::sidebar::SpaceIcon, glyph_size: f64, ink: Rgba) -> Option<Retained<objc2_app_kit::NSImage>> {
+    use ebrowser_core::sidebar::SpaceIcon;
+    use objc2_app_kit::{NSAttributedStringNSStringDrawing, NSBezierPath, NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage, NSImageSymbolConfiguration};
     let px = (size * 2.0).round() as isize;
     let rep = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
@@ -83,10 +86,31 @@ pub fn emoji_tile(size: f64, radius: f64, fill: Rgba, emoji: &str, emoji_size: f
     NSGraphicsContext::setCurrentContext(Some(&context));
     ns_color(fill).setFill();
     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(0.0, 0.0, size, size), radius, radius).fill();
-    if !emoji.is_empty() {
-        let text = attributed(emoji, Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, &NSFont::systemFontOfSize(emoji_size));
-        let b = text.size();
-        text.drawAtPoint(objc2_foundation::NSPoint::new((size - b.width) / 2.0, (size - b.height) / 2.0));
+    let centred = |w: f64, h: f64| rect((size - w) / 2.0, (size - h) / 2.0, w, h);
+    match icon {
+        SpaceIcon::Emoji(emoji) => {
+            let text = attributed(emoji, Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, &NSFont::systemFontOfSize(glyph_size));
+            let b = text.size();
+            text.drawAtPoint(objc2_foundation::NSPoint::new((size - b.width) / 2.0, (size - b.height) / 2.0));
+        }
+        SpaceIcon::Symbol(name) => {
+            let weight = unsafe { objc2_app_kit::NSFontWeightMedium };
+            let colours = NSArray::from_retained_slice(&[ns_color(ink)]);
+            let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(glyph_size, weight)
+                .configurationByApplyingConfiguration(&NSImageSymbolConfiguration::configurationWithPaletteColors(&colours));
+            if let Some(image) = symbol(name).and_then(|i| i.imageWithSymbolConfiguration(&config)) {
+                let s = image.size();
+                image.drawInRect(centred(s.width, s.height));
+            }
+        }
+        SpaceIcon::Picture(data) => {
+            let bytes = objc2_foundation::NSData::with_bytes(data);
+            if let Some(image) = NSImage::initWithData(NSImage::alloc(), &bytes) {
+                let side = (glyph_size * 1.25).round();
+                image.drawInRect(centred(side, side));
+            }
+        }
+        SpaceIcon::None => {}
     }
     NSGraphicsContext::restoreGraphicsState_class();
     let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(size, size));

@@ -6,16 +6,24 @@
 //! first on macOS 27 and later, which would otherwise keep an empty Space. A page's own full screen
 //! (a video's button, `requestFullscreen`) is WebKit's: it moves the page into a window of its own,
 //! and the layout here leaves the page alone until it is back.
+//!
+//! Esc in the user's full screen is Arc's (FullScreenEscape): "To exit full screen, press ⎋." on the
+//! way in; a press nothing else used shows "⎋ again to exit fullscreen", and one more leaves. A
+//! press reaches the page first: only one the page hands back unused counts, which comes up from
+//! its WKWebView to the page area (SplitArea's keyDown).
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use objc2::{DefinedClass, Message};
+use objc2::{DefinedClass, MainThreadMarker, Message};
 use objc2::rc::Retained;
-use objc2_app_kit::{NSWindow, NSWindowStyleMask};
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSText, NSWindow, NSWindowStyleMask};
 use objc2_foundation::{NSNotification, NSProcessInfo, NSRect};
+use objc2_web_kit::{WKFullscreenState, WKWebView};
 
-use ebrowser_core::full_screen::{CloseInFullScreen, FullScreenEvent, FullScreenState};
+use ebrowser_core::full_screen::{
+    CloseInFullScreen, EscapeOrigin, EscapeOutcome, EscapeWindow, FullScreenEscape, FullScreenEvent, FullScreenState,
+};
 
 use crate::{AppDelegate, ui};
 
@@ -27,6 +35,32 @@ pub struct FullScreenIvars {
     frame_before: Cell<Option<NSRect>>,
     /// Windows leaving full screen to close once they are out.
     closing: RefCell<Vec<Retained<NSWindow>>>,
+    /// Esc toward leaving the browser window's full screen.
+    escape: Cell<FullScreenEscape>,
+    /// The press the Esc watch saw last (its event time): AppKit may hand a press a page left
+    /// unused through the watch again.
+    last_escape: Cell<Option<f64>>,
+    /// The app is putting the window back into full screen (launch): no entry toast.
+    restoring: Cell<bool>,
+    /// The press on its way to the page (its event time, and whether the key is held): what
+    /// comes back unused is this one. AppKit's current event by then may be the key's release.
+    with_page: Cell<Option<(f64, bool)>>,
+}
+
+/// kVK_Escape.
+const ESCAPE_KEY: u16 = 53;
+
+/// A press of Esc with none of ⇧⌃⌥⌘.
+pub(crate) fn is_plain_escape(event: &NSEvent) -> bool {
+    use NSEventModifierFlags as M;
+    event.r#type() == NSEventType::KeyDown
+        && event.keyCode() == ESCAPE_KEY
+        && (event.modifierFlags() & (M::Command | M::Option | M::Shift | M::Control)).is_empty()
+}
+
+/// "⎋  again to exit fullscreen", as the toast shows it.
+fn again_hint() -> String {
+    format!("{}  {}", FullScreenEscape::AGAIN_KEYS, FullScreenEscape::AGAIN_TEXT)
 }
 
 fn macos_major() -> i64 {
@@ -76,6 +110,13 @@ impl AppDelegate {
         if event == FullScreenEvent::WillEnter {
             full.frame_before.set(Some(window.frame()));
         }
+        if event == FullScreenEvent::WillExit {
+            // The hints go with full screen, at once as the window starts out.
+            self.hide_full_screen_hints();
+        }
+        if matches!(event, FullScreenEvent::DidEnter | FullScreenEvent::DidExit | FullScreenEvent::DidFailToEnter | FullScreenEvent::DidFailToExit) {
+            full.escape.set(FullScreenEscape::default());
+        }
         let mut state = full.state.get();
         state.window(event, in_full_screen(window));
         full.state.set(state);
@@ -85,6 +126,101 @@ impl AppDelegate {
         self.apply_sidebar_layout(false);
         if matches!(event, FullScreenEvent::DidEnter | FullScreenEvent::DidExit | FullScreenEvent::DidFailToEnter | FullScreenEvent::DidFailToExit) {
             self.save_windows();
+        }
+        if matches!(event, FullScreenEvent::DidEnter | FullScreenEvent::DidFailToEnter) {
+            let restored = full.restoring.replace(false);
+            if event == FullScreenEvent::DidEnter
+                && let Some(text) = FullScreenEscape::entry_toast(false, restored)
+            {
+                self.show_hint(text);
+            }
+        }
+    }
+
+    fn hide_full_screen_hints(&self) {
+        let text = self.toast_text();
+        if text.as_deref() == Some(FullScreenEscape::ENTRY_TEXT) || text == Some(again_hint()) {
+            self.hide_toast();
+        }
+    }
+
+    /// Esc on its way into the app, before anything has it (a local monitor): the page's when a
+    /// page of the browser window has the keys, else the window's.
+    pub(crate) fn watch_escape(&self) {
+        use objc2_app_kit::NSEventMask;
+        let block = block2::RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+            let e = unsafe { event.as_ref() };
+            if is_plain_escape(e)
+                && let Some(app) = MainThreadMarker::new().and_then(crate::little::app_delegate)
+                && app.escape_arriving(e)
+            {
+                return std::ptr::null_mut();
+            }
+            event.as_ptr()
+        });
+        let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) };
+        // Kept for the app's life.
+        std::mem::forget(monitor);
+    }
+
+    /// True: the press is used up.
+    fn escape_arriving(&self, event: &NSEvent) -> bool {
+        let Some(window) = self.ivars().window.borrow().clone() else { return false };
+        if event.window(self.mtm()).as_deref() != Some(&*window) {
+            return false;
+        }
+        let full = &self.ivars().full;
+        let time = event.timestamp();
+        if full.last_escape.replace(Some(time)) == Some(time) {
+            return false;
+        }
+        let area = self.ivars().page_area.borrow().clone();
+        let to_page = window.firstResponder().is_some_and(|r| {
+            r.downcast_ref::<WKWebView>()
+                .is_some_and(|page| unsafe { page.superview() }.is_some_and(|s| area.as_deref() == Some(&*s)))
+        });
+        let press = (time, event.isARepeat());
+        full.with_page.set(to_page.then_some(press));
+        self.escape(&window, press, if to_page { EscapeOrigin::ReachingPage } else { EscapeOrigin::Window })
+    }
+
+    /// The press on its way to a page of the browser window came back unused (as a key or as
+    /// `cancelOperation:`). True: the press is used up.
+    pub(crate) fn escape_left_by_page(&self) -> bool {
+        let Some(window) = self.ivars().window.borrow().clone() else { return false };
+        let Some(press) = self.ivars().full.with_page.take() else { return false };
+        self.escape(&window, press, EscapeOrigin::PageLeftIt)
+    }
+
+    /// `press`: its event time, and whether the key is held.
+    fn escape(&self, window: &NSWindow, press: (f64, bool), origin: EscapeOrigin) -> bool {
+        let full = &self.ivars().full;
+        let own_field = window.firstResponder().is_some_and(|r| r.downcast_ref::<NSText>().is_some());
+        let shown = EscapeWindow {
+            full_screen: in_full_screen(window),
+            page_full_screen: self.ivars().pages.borrow().values().any(|p| unsafe { p.fullscreenState() } != WKFullscreenState::NotInFullscreen),
+            library_shown: self.library_page().is_some(),
+            page_shown: !self.ivars().split.shown.borrow().is_empty(),
+            transitioning: full.state.get().transitioning(),
+            // The command bar and a Peek close on Esc themselves (View ▸ Close Library).
+            editing_text: own_field || self.bar_is_open() || self.peek_is_open(),
+            hint_shown: self.toast_text() == Some(again_hint()),
+        };
+        let mut escape = full.escape.get();
+        let outcome = escape.press(press.0, crate::library::TOAST_SECONDS, press.1, origin, shown);
+        full.escape.set(escape);
+        match outcome {
+            EscapeOutcome::NotMine => false,
+            EscapeOutcome::Ignore => true,
+            EscapeOutcome::OfferAgain => {
+                self.show_hint(&again_hint());
+                true
+            }
+            EscapeOutcome::ExitFullScreen => {
+                self.hide_full_screen_hints();
+                window.toggleFullScreen(None);
+                true
+            }
         }
     }
 
@@ -139,6 +275,9 @@ impl AppDelegate {
         let Some(window) = self.ivars().window.borrow().clone().filter(|_| wanted) else { return };
         ui::after(Duration::from_millis(100), move || {
             if window.isVisible() && !in_full_screen(&window) {
+                if let Some(app) = MainThreadMarker::new().and_then(crate::little::app_delegate) {
+                    app.ivars().full.restoring.set(true);
+                }
                 window.toggleFullScreen(None);
             }
         });

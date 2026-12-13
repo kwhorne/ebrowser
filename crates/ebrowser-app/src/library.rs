@@ -24,7 +24,7 @@ use crate::ui::{self, FlippedView, fill_box, rect};
 const HEADER_ROW: f64 = 40.0;
 const ITEM_ROW: f64 = 52.0;
 /// Arc's toast stays 4.85 s.
-const TOAST_SECONDS: f64 = 4.85;
+pub(crate) const TOAST_SECONDS: f64 = 4.85;
 
 /// A row of the Library's list.
 #[derive(Clone, Debug, PartialEq)]
@@ -577,6 +577,20 @@ impl AppDelegate {
 
     /// Arc's toast at the bottom of the page: a click does `action`.
     pub(crate) fn show_toast(&self, text: &str, action: Option<ToastAction>) {
+        self.place_toast(text, action, false);
+    }
+
+    /// Arc's hints in full screen ("To exit full screen, press ⎋."), at the top right of the page.
+    pub(crate) fn show_hint(&self, text: &str) {
+        self.place_toast(text, None, true);
+    }
+
+    /// The text of the toast on the screen, if one is.
+    pub(crate) fn toast_text(&self) -> Option<String> {
+        self.ivars().toast.borrow().as_ref().map(|(button, _)| button.title().to_string())
+    }
+
+    fn place_toast(&self, text: &str, action: Option<ToastAction>, top_right: bool) {
         let mtm = self.mtm();
         self.hide_toast();
         let Some(window) = self.ivars().window.borrow().clone() else { return };
@@ -587,7 +601,11 @@ impl AppDelegate {
         button.setAlignment(NSTextAlignment::Center);
         let width = (text.chars().count() as f64 * 7.4 + 40.0).min(page_area.frame().size.width - 40.0);
         let area = page_area.frame();
-        let frame = rect(area.origin.x + (area.size.width - width) / 2.0, area.origin.y + 20.0, width, 36.0);
+        let frame = if top_right {
+            rect(area.origin.x + area.size.width - width - 16.0, area.origin.y + area.size.height - 36.0 - 16.0, width, 36.0)
+        } else {
+            rect(area.origin.x + (area.size.width - width) / 2.0, area.origin.y + 20.0, width, 36.0)
+        };
         button.setFrame(frame);
         button.setWantsLayer(true);
         if let Some(layer) = button.layer() {
@@ -595,7 +613,11 @@ impl AppDelegate {
             let fill = NSColor::colorWithWhite_alpha(0.12, 0.92);
             layer.setBackgroundColor(Some(&fill.CGColor()));
         }
-        button.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMaxXMargin);
+        button.setAutoresizingMask(if top_right {
+            NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin
+        } else {
+            NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMaxXMargin
+        });
         content.addSubview(&button);
         let generation = self.ivars().toast_generation.get() + 1;
         self.ivars().toast_generation.set(generation);

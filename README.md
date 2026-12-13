@@ -203,8 +203,11 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       in full screen opens in it again, with the frame from before kept in windows.json. File ▸
       Close Window (⇧⌘W) in full screen leaves it first, so macOS 27 keeps no empty Space. A page's
       own full screen (video, slides) is WebKit's window; its corners go square there and the panes
-      lay out again when it is back. Not ported: Arc's Esc hint in full screen, and the sidebar's
-      top gap, kept for the window buttons, stays in full screen
+      lay out again when it is back. Esc is Arc's (WindowFullscreenEscape): "To exit full screen,
+      press ⎋." on the way in (not when restored at launch), then a press nothing else used shows
+      "⎋ again to exit fullscreen" and one more within 4.85 s leaves; a press the page uses (a
+      dialog, an editor) never counts. Not ported: the sidebar's top gap, kept for the window
+      buttons, stays in full screen; Exit has no other keys than ⎋
 - [x] Default browser: the bundle takes http and https links; Settings ▸ General ▸ Make Default
       asks macOS (it confirms with you), as Cra does, and says who opens links now. Links from
       other apps go where Air Traffic Control says: settings.json's routes, else Settings ▸ Links

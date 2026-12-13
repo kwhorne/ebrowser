@@ -1931,6 +1931,7 @@ impl AppDelegate {
         self.add_resize_handle(sw);
         self.watch_pane_clicks();
         self.watch_little_keys();
+        self.watch_escape();
         // As windows.json left it: hidden, the page fills the window.
         self.apply_sidebar_layout(false);
     }

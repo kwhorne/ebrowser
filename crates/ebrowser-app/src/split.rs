@@ -55,6 +55,34 @@ define_class!(
             true
         }
 
+        /// A key a page left unused comes up here from its WKWebView: Esc counts toward leaving
+        /// the window's full screen (FullScreenEscape). In full screen it stops here, since
+        /// AppKit's window would leave at once without the hint.
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            if crate::full_screen::is_plain_escape(event)
+                && let Some(app) = app_delegate(self.mtm())
+                && (app.escape_left_by_page() || app.full_screen())
+            {
+                return;
+            }
+            let _: () = unsafe { msg_send![super(self), keyDown: event] };
+        }
+
+        /// The same press as a command: a page that leaves Esc unused hands it on as
+        /// `cancelOperation:` first, and AppKit's window in full screen leaves on that at once.
+        #[unsafe(method(cancelOperation:))]
+        fn cancel_operation(&self, sender: Option<&AnyObject>) {
+            if let Some(app) = app_delegate(self.mtm())
+                && (app.escape_left_by_page() || app.full_screen())
+            {
+                return;
+            }
+            if let Some(next) = unsafe { self.nextResponder() } {
+                let _ = unsafe { next.tryToPerform_with(objc2::sel!(cancelOperation:), sender) };
+            }
+        }
+
         #[unsafe(method(resizeSubviewsWithOldSize:))]
         fn resize_subviews(&self, _old: NSSize) {
             if let Some(app) = app_delegate(self.mtm()) {

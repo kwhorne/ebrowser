@@ -96,7 +96,7 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       24 glyphs first, then the space symbols, with the search and the category menu; folder rows
       draw Arc's folder glyph (Cra's FolderGlyphView, Core Animation layers) with the icon on its
       front: opening turns its panels in perspective about their hinge, closing turns them back.
-      Settings ▸ General ▸ More folder icons (Cra's own, off as in Arc): a folder's picker is then
+      Settings ▸ Tabs ▸ More folder icons (Cra's own, off as in Arc): a folder's picker is then
       Emoji | Icon with Inside Folder | Replace Folder under it, the icon on the folder's front or
       alone in its place (`folderEmoji`, `folderIconReplaces`); off, an emoji isn't drawn
 - [x] Favorites (tiles), Pinned (⌘D, folded by clicking the space's name), folders (open/close,
@@ -105,11 +105,11 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       closed folders, the tab is listed one level under the outermost and the folder's glyph gets
       Arc's three dots; opening the folder shows all of it, closing it keeps only the open tab, and
       closing the tab takes it out; the open tab let go on a closed folder stays in sight under it
-      (Cra's dropIntoFolder). With Settings ▸ General ▸ "Show loaded tabs in closed folders" on
+      (Cra's dropIntoFolder). With Settings ▸ Tabs ▸ "Show loaded tabs in closed folders" on
       (Cra's own, off as in Arc), every tab with a loaded page stays in sight under its closed
       folder too. Closing the tab on screen hands over to the row in sight below
       it, else above, never to a tab hidden in a closed folder (Cra #105)
-- [x] Tab sleeping (Cra's TabSleepPolicy, #136 and #153): Settings ▸ General ▸ Memory's "Free memory
+- [x] Tab sleeping (Cra's TabSleepPolicy, #136 and #153): Settings ▸ Tabs ▸ Memory's "Free memory
       from unused tabs" closes the page of a tab out of sight past its time (Arc's 4 hours by
       default; 15 minutes to 8 hours), keeping the 10 tabs used last at 4 hours or more, and any
       page loading, recording or playing media; a pass a minute asks at most 16. "Free memory when
@@ -118,7 +118,10 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       none left in the last 5 minutes: 3 every other minute at warning, 9 a minute at critical. "Unload Tab" in a
       tab's right-click menu (Cra's own) closes its page now, the open tab handing over to the one
       shown before. The tab stays, and opened again its page comes back with its back and forward
-      list (WKWebView's interactionState, in memory until quit)
+      list (WKWebView's interactionState, in memory until quit). Settings ▸ Tabs ▸ "Fade pinned
+      tabs that aren't loaded" and "Fade Today tabs that aren't loaded" (Cra's UnloadedTabFade, its
+      own, off as in Arc) draw the icon and title of a row at half opacity while its tab has no page
+      and isn't open, each switch for its own section
 - [x] Favicons: the page's own icon per tab, site icons fetched for rows not loaded (no cookies;
       no local addresses from public pages, checked on the one lookup the connection uses, so
       DNS rebinding can't get past it; never the Fetch standard's bad ports, on any hop; no
@@ -180,7 +183,8 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       on the card, swipe to close, a Peek per tab that waits while another tab shows, close
       confirmation for forms; Little Windows: their command bar rows, profile chip, extensions,
       find bar, auto-archive after hours idle, ⌥⌘N while ebrowser is in the background
-- [x] Settings (⌘,): General (search engine, archiving), Links (Peek, Little Windows), Passwords
+- [x] Settings (⌘,): General (search engine, default browser), Tabs (archiving, folders, fading,
+      memory), Links (Peek, Little Windows), Passwords
       (the saved logins, to remove) and Import
 - [x] Import from Arc, after Cra's ArcImporter: Arc's spaces with their icons and themes, favorites,
       pinned tabs and folders (Arc's bookmarks), Today, split views and archived tabs, as new

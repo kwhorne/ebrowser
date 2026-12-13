@@ -25,7 +25,7 @@ use crate::ui::{FlippedView, label, rect};
 use crate::{AppDelegate, data_folder, home_directory};
 
 const WIDTH: f64 = 620.0;
-const HEIGHT: f64 = 752.0;
+const HEIGHT: f64 = 660.0;
 const LEFT: f64 = 32.0;
 
 pub const ENGINES: [SearchEngine; 5] = [SearchEngine::Google, SearchEngine::Duckduckgo, SearchEngine::Bing, SearchEngine::Kagi, SearchEngine::Startpage];
@@ -46,10 +46,12 @@ pub enum Switch {
     ShowLoadedTabsInClosedFolders = 9,
     TabSleep = 10,
     TabSleepOnPressure = 11,
+    FadePinned = 12,
+    FadeToday = 13,
 }
 
 impl Switch {
-    const ALL: [Switch; 11] = [
+    const ALL: [Switch; 13] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -61,6 +63,8 @@ impl Switch {
         Switch::ShowLoadedTabsInClosedFolders,
         Switch::TabSleep,
         Switch::TabSleepOnPressure,
+        Switch::FadePinned,
+        Switch::FadeToday,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -289,40 +293,48 @@ impl AppDelegate {
         let engine = ENGINES.iter().position(|e| *e == settings.search_engine).unwrap_or(0);
         let labels: Vec<&str> = ENGINES.iter().map(|e| e.label()).collect();
         general.addSubview(&popup(mtm, &labels, engine, target, sel!(settingsSearchEngine:), LEFT + 170.0, 46.0));
-        general.addSubview(&heading(mtm, "Tabs", 100.0));
-        general.addSubview(&checkbox(mtm, "Archive Today's tabs automatically", settings.auto_archive_enabled, Switch::AutoArchive as isize, target, sel!(settingsToggle:), 128.0));
-        let after_label = label(mtm, "Archive tabs after", &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
-        after_label.setFrame(rect(LEFT, 162.0, 160.0, 20.0));
-        general.addSubview(&after_label);
-        let after = AutoArchiveThreshold::ALL.iter().position(|t| *t == settings.auto_archive).unwrap_or(0);
-        general.addSubview(&popup(mtm, &ARCHIVE_LABELS, after, target, sel!(settingsArchiveAfter:), LEFT + 170.0, 158.0));
-        general.addSubview(&note(mtm, "Tabs in Today that you haven't looked at for this long go to the Archive, as in Arc. Pinned tabs and favorites stay.", 192.0, 34.0));
-        // Cra's own, not in Arc (Discussion #915).
-        general.addSubview(&checkbox(mtm, "More folder icons", settings.more_folder_icons, Switch::MoreFolderIcons as isize, target, sel!(settingsToggle:), 232.0));
-        general.addSubview(&note(mtm, "A folder's Change Icon… offers emoji too, and its icon can take the folder's place instead of sitting inside it.", 256.0, 34.0));
-        // Cra's own, not in Arc (Discussion #1031).
-        general.addSubview(&checkbox(mtm, "Show loaded tabs in closed folders", settings.show_loaded_tabs_in_closed_folders, Switch::ShowLoadedTabsInClosedFolders as isize, target, sel!(settingsToggle:), 296.0));
-        general.addSubview(&note(mtm, "A closed folder keeps every tab whose page is loaded in sight under it, not only the tab you're on. Off, as in Arc, it shows only the tab you're on.", 320.0, 34.0));
-        // Tab sleeping (Cra #153): Arc's 4 hours and nothing more unless you ask.
-        general.addSubview(&heading(mtm, "Memory", 368.0));
-        general.addSubview(&checkbox(mtm, "Free memory from unused tabs", settings.tab_sleep_timer_enabled, Switch::TabSleep as isize, target, sel!(settingsToggle:), 396.0));
-        let sleep_label = label(mtm, "After", &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
-        sleep_label.setFrame(rect(LEFT + 20.0, 430.0, 150.0, 20.0));
-        general.addSubview(&sleep_label);
-        let sleep_after = TabSleepThreshold::ALL.iter().position(|t| *t == settings.tab_sleep_after).unwrap_or(4);
-        general.addSubview(&popup(mtm, &SLEEP_LABELS, sleep_after, target, sel!(settingsSleepAfter:), LEFT + 170.0, 426.0));
-        general.addSubview(&note(mtm, "A tab you haven't used for a while is forced out of memory and reloads when you open it, with its back and forward history. Tabs playing sound, recording or loading stay in memory; at 4 hours or more, so do the 10 tabs you used last.", 460.0, 48.0));
-        general.addSubview(&checkbox(mtm, "Free memory when the Mac runs short", settings.tab_sleep_on_memory_pressure, Switch::TabSleepOnPressure as isize, target, sel!(settingsToggle:), 516.0));
-        general.addSubview(&note(mtm, "While macOS is short of memory, the tabs hidden longest are forced out of it, a few at a time, the 10 you used last too, but none you left in the last 5 minutes.", 540.0, 34.0));
-        general.addSubview(&heading(mtm, "Default Browser", 592.0));
+        general.addSubview(&heading(mtm, "Default Browser", 100.0));
         let default_note = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
         default_note.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-        default_note.setFrame(rect(LEFT, 618.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
+        default_note.setFrame(rect(LEFT, 126.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
         general.addSubview(&default_note);
         let default_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Make Default"), Some(target), Some(sel!(settingsMakeDefault:)), mtm) };
-        default_button.setFrame(rect(LEFT - 6.0, 656.0, 220.0, 32.0));
+        default_button.setFrame(rect(LEFT - 6.0, 164.0, 220.0, 32.0));
         general.addSubview(&default_button);
         add_tab(mtm, &tabs, "General", &general);
+
+        // Tabs (Cra's own pane)
+        let tab_pane = flipped(mtm);
+        tab_pane.addSubview(&heading(mtm, "Tabs", 20.0));
+        tab_pane.addSubview(&checkbox(mtm, "Archive Today's tabs automatically", settings.auto_archive_enabled, Switch::AutoArchive as isize, target, sel!(settingsToggle:), 48.0));
+        let after_label = label(mtm, "Archive tabs after", &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
+        after_label.setFrame(rect(LEFT, 82.0, 160.0, 20.0));
+        tab_pane.addSubview(&after_label);
+        let after = AutoArchiveThreshold::ALL.iter().position(|t| *t == settings.auto_archive).unwrap_or(0);
+        tab_pane.addSubview(&popup(mtm, &ARCHIVE_LABELS, after, target, sel!(settingsArchiveAfter:), LEFT + 170.0, 78.0));
+        tab_pane.addSubview(&note(mtm, "Tabs in Today that you haven't looked at for this long go to the Archive, as in Arc. Pinned tabs and favorites stay.", 112.0, 34.0));
+        // Cra's own, not in Arc (Discussion #915).
+        tab_pane.addSubview(&checkbox(mtm, "More folder icons", settings.more_folder_icons, Switch::MoreFolderIcons as isize, target, sel!(settingsToggle:), 152.0));
+        tab_pane.addSubview(&note(mtm, "A folder's Change Icon… offers emoji too, and its icon can take the folder's place instead of sitting inside it.", 176.0, 34.0));
+        // Cra's own, not in Arc (Discussion #1031).
+        tab_pane.addSubview(&checkbox(mtm, "Show loaded tabs in closed folders", settings.show_loaded_tabs_in_closed_folders, Switch::ShowLoadedTabsInClosedFolders as isize, target, sel!(settingsToggle:), 216.0));
+        tab_pane.addSubview(&note(mtm, "A closed folder keeps every tab whose page is loaded in sight under it, not only the tab you're on. Off, as in Arc, it shows only the tab you're on.", 240.0, 34.0));
+        // Cra's own, not in Arc (UnloadedTabFade).
+        tab_pane.addSubview(&checkbox(mtm, "Fade pinned tabs that aren't loaded", settings.fade_unloaded_pinned_tabs, Switch::FadePinned as isize, target, sel!(settingsToggle:), 280.0));
+        tab_pane.addSubview(&checkbox(mtm, "Fade Today tabs that aren't loaded", settings.fade_unloaded_today_tabs, Switch::FadeToday as isize, target, sel!(settingsToggle:), 304.0));
+        tab_pane.addSubview(&note(mtm, "A tab whose page isn't open, because it hasn't loaded since you opened ebrowser or was put to sleep, shows its icon and name faded. It loads when you open it.", 328.0, 34.0));
+        // Tab sleeping (Cra #153): Arc's 4 hours and nothing more unless you ask.
+        tab_pane.addSubview(&heading(mtm, "Memory", 380.0));
+        tab_pane.addSubview(&checkbox(mtm, "Free memory from unused tabs", settings.tab_sleep_timer_enabled, Switch::TabSleep as isize, target, sel!(settingsToggle:), 408.0));
+        let sleep_label = label(mtm, "After", &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
+        sleep_label.setFrame(rect(LEFT + 20.0, 442.0, 150.0, 20.0));
+        tab_pane.addSubview(&sleep_label);
+        let sleep_after = TabSleepThreshold::ALL.iter().position(|t| *t == settings.tab_sleep_after).unwrap_or(4);
+        tab_pane.addSubview(&popup(mtm, &SLEEP_LABELS, sleep_after, target, sel!(settingsSleepAfter:), LEFT + 170.0, 438.0));
+        tab_pane.addSubview(&note(mtm, "A tab you haven't used for a while is forced out of memory and reloads when you open it, with its back and forward history. Tabs playing sound, recording or loading stay in memory; at 4 hours or more, so do the 10 tabs you used last.", 472.0, 48.0));
+        tab_pane.addSubview(&checkbox(mtm, "Free memory when the Mac runs short", settings.tab_sleep_on_memory_pressure, Switch::TabSleepOnPressure as isize, target, sel!(settingsToggle:), 528.0));
+        tab_pane.addSubview(&note(mtm, "While macOS is short of memory, the tabs hidden longest are forced out of it, a few at a time, the 10 you used last too, but none you left in the last 5 minutes.", 552.0, 34.0));
+        add_tab(mtm, &tabs, "Tabs", &tab_pane);
 
         // Links
         let links = flipped(mtm);
@@ -468,10 +480,12 @@ impl AppDelegate {
                 Switch::ShowLoadedTabsInClosedFolders => s.show_loaded_tabs_in_closed_folders = on,
                 Switch::TabSleep => s.tab_sleep_timer_enabled = on,
                 Switch::TabSleepOnPressure => s.tab_sleep_on_memory_pressure = on,
+                Switch::FadePinned => s.fade_unloaded_pinned_tabs = on,
+                Switch::FadeToday => s.fade_unloaded_today_tabs = on,
             }
         }
         self.save_settings();
-        if matches!(switch, Switch::MoreFolderIcons | Switch::ShowLoadedTabsInClosedFolders) {
+        if matches!(switch, Switch::MoreFolderIcons | Switch::ShowLoadedTabsInClosedFolders | Switch::FadePinned | Switch::FadeToday) {
             // A folder's emoji and Replace Folder show, or go, at once.
             self.reload_sidebar();
         }

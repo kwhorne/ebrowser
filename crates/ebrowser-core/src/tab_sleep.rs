@@ -207,6 +207,17 @@ pub fn hold(p: &PageState, before: f64) -> Option<Hold> {
     .map(|(_, h)| h)
 }
 
+/// A faded row's icon and title opacity (Cra's UnloadedTabFade).
+pub const FADED: f64 = 0.5;
+
+/// How opaque a tab row's icon and title are (Cra's UnloadedTabFade, its own, not in Arc):
+/// with "Fade pinned tabs that aren't loaded" on, a row in Pinned (or a folder in it) whose tab
+/// has no live page and isn't open fades; "Fade Today tabs that aren't loaded" does the same for
+/// Today's rows. Off, as in Arc, every row is drawn whole.
+pub fn fade_opacity(fade_pinned: bool, fade_today: bool, pinned: bool, awake: bool, selected: bool) -> f64 {
+    if (if pinned { fade_pinned } else { fade_today }) && !awake && !selected { FADED } else { 1.0 }
+}
+
 /// "Unload Tab" on the open tab (Cra's TabUnload): the tab to show instead, the newest of those the
 /// window showed before that `counts` (still loaded, in the same space) and isn't one of its panes.
 pub fn unload_successor<I: Copy + Eq>(unloading: &[I], shown_before: &[I], counts: impl Fn(I) -> bool) -> Option<I> {
@@ -374,6 +385,30 @@ mod tests {
         let all: Vec<Page<u32>> = kept.iter().chain(others.iter()).copied().collect();
         assert_eq!(recently_shown(&all, &[0], 3), others.iter().map(|p| p.id).collect());
         assert!(timer(TabSleepThreshold::FourHours).candidates(&all, &[0], 3, NOW).is_empty());
+    }
+
+    /// Cra's UnloadedTabFadeTests: only a tab with no live page that isn't open fades, and each
+    /// switch only its own section's rows.
+    #[test]
+    fn only_a_tab_with_no_live_page_fades() {
+        const { assert!(FADED > 0.0 && FADED < 1.0) };
+        assert_eq!(fade_opacity(true, false, true, false, false), FADED, "a pinned tab never loaded, or asleep");
+        assert_eq!(fade_opacity(true, false, true, true, false), 1.0, "a loaded pinned tab");
+        assert_eq!(fade_opacity(true, false, true, false, true), 1.0, "the open tab, its page on its way");
+        assert_eq!(fade_opacity(true, false, false, false, false), 1.0, "the pinned switch leaves Today alone");
+        assert_eq!(fade_opacity(false, true, false, false, false), FADED, "a Today tab never loaded");
+        assert_eq!(fade_opacity(false, true, false, true, false), 1.0);
+        assert_eq!(fade_opacity(false, true, false, false, true), 1.0);
+        assert_eq!(fade_opacity(false, true, true, false, false), 1.0, "Today's switch leaves pinned tabs alone");
+        assert_eq!(fade_opacity(true, true, true, false, false), FADED);
+        assert_eq!(fade_opacity(true, true, false, false, false), FADED);
+        for pinned in [false, true] {
+            for awake in [false, true] {
+                for selected in [false, true] {
+                    assert_eq!(fade_opacity(false, false, pinned, awake, selected), 1.0, "both off, as in Arc");
+                }
+            }
+        }
     }
 
     /// Cra's TabUnloadTests: the newest shown before that still counts and isn't unloading.

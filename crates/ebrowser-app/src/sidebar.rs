@@ -332,6 +332,9 @@ impl AppDelegate {
             && let Some((image, ink)) = self.row_favicon(row.id, p.is_dark, 16.0) {
                 crate::ui::set_favicon(&button, &image, ink.as_deref());
             }
+        if row.kind == RowKind::Tab {
+            button.setAlphaValue(self.row_fade(row.id, is_selected));
+        }
         // A folder's glyph: a view of its own over the button, which keeps the room for it.
         let glyph = if let RowKind::Folder { expanded } = row.kind {
             let room = objc2_app_kit::NSImage::initWithSize(<objc2_app_kit::NSImage as objc2::AnyThread>::alloc(), objc2_foundation::NSSize::new(GLYPH_ROOM, 16.0));
@@ -398,6 +401,7 @@ impl AppDelegate {
             if let Some((image, ink)) = self.row_favicon(*pane, p.is_dark, 14.0) {
                 crate::ui::set_favicon(&button, &image, ink.as_deref());
             }
+            button.setAlphaValue(self.row_fade(*pane, is_selected));
             button.setFrame(rect(cx + 2.0, y, cell_w - 4.0, ROW_HEIGHT));
             ui::mark_control(&button, &RowTarget::Item(*pane).mark());
             unsafe { button.setMenu(Some(&menu)) };
@@ -629,6 +633,20 @@ impl AppDelegate {
         let loaded = self.loaded_tabs_in_sight();
         let peeked = self.with_doc(|d| !d.tabs_in_sight(id, &self.ivars().prefs.borrow(), loaded.as_ref().map(|l| l as &dyn Fn(Id) -> bool)).is_empty());
         glyph.set_peeked(peeked);
+    }
+
+    /// A tab row's opacity: faded while its page isn't loaded and it isn't open, with Settings'
+    /// "Fade pinned/Today tabs that aren't loaded" on for its section (Cra's UnloadedTabFade).
+    fn row_fade(&self, tab: Id, selected: bool) -> f64 {
+        let (fade_pinned, fade_today) = {
+            let s = self.ivars().settings.borrow();
+            (s.fade_unloaded_pinned_tabs, s.fade_unloaded_today_tabs)
+        };
+        if !fade_pinned && !fade_today {
+            return 1.0;
+        }
+        let pinned = self.with_doc(|d| matches!(d.root_container(tab), Some(ebrowser_core::ContainerKind::Pinned { .. })));
+        ebrowser_core::tab_sleep::fade_opacity(fade_pinned, fade_today, pinned, self.is_awake(tab), selected)
     }
 
     /// With Settings' "Show loaded tabs in closed folders" on, which tabs have a page: a closed

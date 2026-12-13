@@ -115,7 +115,10 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       page loading, recording or playing media; a pass a minute asks at most 16. A page holding
       text you typed (trusted input only, still there on the address it was typed on, noted in
       ebrowser's own script world) or with its own onbeforeunload stays awake, as in Cra, and is
-      asked again after 10 minutes. "Free memory when
+      asked again after 10 minutes. Settings ▸ Tabs ▸ "Always keep these sites active" (Cra's
+      KeepActiveSites, Arc's list at arc://settings/performance): a sheet of sites, each with its
+      subdomains or that address only, added by typing or from the sites open now; their pages
+      never sleep by the clock and go last under memory pressure (saved as Cra's keepActiveSites) "Free memory when
       the Mac runs short" (off by default) reads macOS's pressure level each pass, as Cra does
       (kern.memorystatus_vm_pressure_level), and while it is short closes the pages hidden longest,
       none left in the last 5 minutes: 3 every other minute at warning, 9 a minute at critical. "Unload Tab" in a

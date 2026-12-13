@@ -153,7 +153,13 @@ impl AppDelegate {
             (s.tab_sleep_timer_enabled, s.tab_sleep_after, s.tab_sleep_on_memory_pressure)
         };
         if timer {
-            self.sleep_idle_tabs(Policy::timer(after), now);
+            let mut policy = Policy::timer(after);
+            // EBROWSER_TEST_SLEEP_AFTER (seconds) stands in for the shortest choice, 15 minutes, in tests.
+            if let Some(seconds) = std::env::var("EBROWSER_TEST_SLEEP_AFTER").ok().and_then(|s| s.parse::<f64>().ok()) {
+                policy.hidden_for = seconds;
+                policy.keeps_recent_tabs = false;
+            }
+            self.sleep_idle_tabs(policy, now);
         }
         let pressure = memory_pressure();
         if tab_sleep::sweeps_for_pressure(pressure, on_pressure, self.ivars().sleep.last_pressure_sweep.get(), now) {
@@ -166,7 +172,22 @@ impl AppDelegate {
     fn sleep_idle_tabs(&self, policy: Policy, now: f64) {
         let visible = self.visible_tabs();
         let hidden = self.ivars().sleep.hidden_at.borrow().clone();
-        let pages: Vec<Page<Id>> = self.ivars().pages.borrow().keys().map(|id| Page::new(*id, hidden.get(id).copied())).collect();
+        // Pages on a site Settings keeps active: never by the clock, last under memory pressure.
+        let settings = self.ivars().settings.borrow().clone();
+        let pages: Vec<Page<Id>> = self
+            .ivars()
+            .pages
+            .borrow()
+            .iter()
+            .map(|(id, page)| {
+                let mut p = Page::new(*id, hidden.get(id).copied());
+                if !settings.keep_active_sites.is_empty() {
+                    let url = unsafe { page.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+                    p.kept_active = settings.keeps_active(&url);
+                }
+                p
+            })
+            .collect();
         let cutoff = now - policy.hidden_for;
         let mut asked = 0;
         for id in policy.candidates(&pages, &visible, PROTECTED_RECENT_TABS, now) {

@@ -15,6 +15,7 @@ pub mod folder_peek;
 pub mod full_screen;
 pub mod icon_picker;
 pub mod import;
+pub mod keep_active;
 pub mod library;
 pub mod peek;
 pub mod repair;

@@ -25,7 +25,7 @@ use crate::ui::{FlippedView, label, rect};
 use crate::{AppDelegate, data_folder, home_directory};
 
 const WIDTH: f64 = 620.0;
-const HEIGHT: f64 = 660.0;
+const HEIGHT: f64 = 720.0;
 const LEFT: f64 = 32.0;
 
 pub const ENGINES: [SearchEngine; 5] = [SearchEngine::Google, SearchEngine::Duckduckgo, SearchEngine::Bing, SearchEngine::Kagi, SearchEngine::Startpage];
@@ -92,11 +92,14 @@ pub struct SettingsViews {
     today_box: Retained<NSButton>,
     default_note: Retained<NSTextField>,
     default_button: Retained<NSButton>,
+    pub keep_active_detail: Retained<NSTextField>,
 }
 
 #[derive(Default)]
 pub struct SettingsIvars {
     pub views: RefCell<Option<SettingsViews>>,
+    /// "Always keep these sites active", while its sheet is open.
+    pub sites: RefCell<Option<crate::keep_active::SitesSheet>>,
     /// Import's checkboxes: spaces, Today, archive, passwords, cookies, history.
     choices: Cell<[bool; 6]>,
     /// What the last look at Arc's files found; None before the first.
@@ -334,6 +337,15 @@ impl AppDelegate {
         tab_pane.addSubview(&note(mtm, "A tab you haven't used for a while is forced out of memory and reloads when you open it, with its back and forward history. Tabs playing sound, recording or loading stay in memory; at 4 hours or more, so do the 10 tabs you used last.", 472.0, 48.0));
         tab_pane.addSubview(&checkbox(mtm, "Free memory when the Mac runs short", settings.tab_sleep_on_memory_pressure, Switch::TabSleepOnPressure as isize, target, sel!(settingsToggle:), 528.0));
         tab_pane.addSubview(&note(mtm, "While macOS is short of memory, the tabs hidden longest are forced out of it, a few at a time, the 10 you used last too, but none you left in the last 5 minutes.", 552.0, 34.0));
+        // Arc's list at arc://settings/performance (Cra #458).
+        let keep_label = label(mtm, "Always keep these sites active", &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
+        keep_label.setFrame(rect(LEFT, 600.0, 300.0, 20.0));
+        tab_pane.addSubview(&keep_label);
+        let sites_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Sites…"), Some(target), Some(sel!(settingsKeepActiveSites:)), mtm) };
+        sites_button.setFrame(rect(WIDTH - 2.0 * LEFT - 100.0, 594.0, 100.0, 28.0));
+        tab_pane.addSubview(&sites_button);
+        let keep_active_detail = note(mtm, &crate::keep_active::detail(settings.keep_active_sites.len()), 624.0, 34.0);
+        tab_pane.addSubview(&keep_active_detail);
         add_tab(mtm, &tabs, "Tabs", &tab_pane);
 
         // Links
@@ -415,6 +427,7 @@ impl AppDelegate {
             today_box,
             default_note,
             default_button,
+            keep_active_detail,
         });
         self.refresh_logins();
         self.refresh_default_browser();

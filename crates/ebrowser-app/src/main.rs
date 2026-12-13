@@ -18,6 +18,7 @@ mod little;
 mod little_menu;
 mod folder_glyph;
 mod icon_picker;
+mod keep_active;
 mod owner;
 mod passwords;
 mod peek;
@@ -742,6 +743,36 @@ define_class!(
         #[unsafe(method(settingsSleepAfter:))]
         fn settings_sleep_after_action(&self, sender: &NSPopUpButton) {
             self.settings_sleep_after(sender.indexOfSelectedItem());
+        }
+
+        #[unsafe(method(settingsKeepActiveSites:))]
+        fn settings_keep_active_sites_action(&self, _sender: Option<&AnyObject>) {
+            self.show_keep_active_sites();
+        }
+
+        #[unsafe(method(keepActiveAdd:))]
+        fn keep_active_add_action(&self, sender: &NSPopUpButton) {
+            self.keep_active_add(sender);
+        }
+
+        #[unsafe(method(keepActiveHost:))]
+        fn keep_active_host_action(&self, sender: &NSTextField) {
+            self.keep_active_host(sender);
+        }
+
+        #[unsafe(method(keepActiveScope:))]
+        fn keep_active_scope_action(&self, sender: &NSPopUpButton) {
+            self.keep_active_scope(sender);
+        }
+
+        #[unsafe(method(keepActiveRemove:))]
+        fn keep_active_remove_action(&self, sender: &AnyObject) {
+            self.keep_active_remove(sender);
+        }
+
+        #[unsafe(method(keepActiveDone:))]
+        fn keep_active_done_action(&self, _sender: Option<&AnyObject>) {
+            self.keep_active_done();
         }
 
         #[unsafe(method(settingsToggle:))]

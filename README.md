@@ -201,8 +201,10 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       asks macOS (it confirms with you), as Cra does, and says who opens links now. Links from
       other apps go where Air Traffic Control says: settings.json's routes, else Settings ▸ Links
       ▸ "Links from Other Apps" (a Little Window, as in Arc, or a new tab). Links that start the
-      app wait for its window. Only web pages are opened from outside; HTML files are not taken
-      yet (they need WebKit's file loading)
+      app wait for its window. From outside, only web pages and files of the kinds Info.plist
+      lists open: HTML and XHTML pages, and PDFs as an alternative to Preview (as in Cra). A file
+      loads with read access to its folder, so what is saved next to it comes too; WebKit still
+      keeps its scripts from reading other files, and web pages never reach a file this way
 - [x] History from Arc (Settings ▸ Import ▸ History): every profile's History read from a copy,
       no key needed. Cra copies Chromium's whole History into its own Chromium profile and merges
       the 1000 most typed addresses into history.json (ImportedTypedHistory); ebrowser has no

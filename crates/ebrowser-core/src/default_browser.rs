@@ -7,10 +7,30 @@
 
 use crate::settings::{AppSettings, LinkDestination};
 
-/// A link another app may open here: a web page with a host. Anything else (`file:`, `javascript:`,
-/// `data:`, an app's own scheme) is not opened from outside.
+/// A link another app may open here: a web page with a host, or a file of a kind Info.plist
+/// takes (Finder's Open With, a double-click on a page saved to disk). Anything else (`javascript:`,
+/// `data:`, an app's own scheme, any other file) is not opened from outside.
 pub fn opens_from_other_app(url: &str) -> bool {
-    crate::peek::web_page(url).is_some()
+    crate::peek::web_page(url).is_some() || local_file_name(url).is_some()
+}
+
+/// The kinds of file ebrowser opens from Finder, as Info.plist's document types list them: web
+/// pages, and PDFs (as an alternative to Preview, as in Cra).
+pub const OPENED_FILE_KINDS: [&str; 5] = ["html", "htm", "xhtml", "xht", "pdf"];
+
+/// A file on this Mac of a kind ebrowser opens: its name, as a Little Window's bar shows it.
+/// None for anything else, and for a file on another machine (`file://server/...`).
+pub fn local_file_name(url: &str) -> Option<String> {
+    let u = ::url::Url::parse(url).ok()?;
+    if u.scheme() != "file" || !matches!(u.host_str(), None | Some("") | Some("localhost")) {
+        return None;
+    }
+    let path = u.to_file_path().ok()?;
+    let kind = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !OPENED_FILE_KINDS.contains(&kind.as_str()) {
+        return None;
+    }
+    path.file_name()?.to_str().map(str::to_string)
 }
 
 /// Settings ▸ Links ▸ "Links from other apps": what the pop-up offers, in order.
@@ -78,12 +98,33 @@ mod tests {
 
     #[test]
     fn only_web_pages_come_from_other_apps() {
-        for url in ["https://example.com", "http://localhost:8765/page.html?q=1#x", "https://bær.no/"] {
+        for url in [
+            "https://example.com",
+            "http://localhost:8765/page.html?q=1#x",
+            "https://bær.no/",
+            "file:///Users/me/Saved%20Page.html",
+            "file:///tmp/A.HTM",
+            "file://localhost/tmp/report.pdf",
+            "file:///tmp/page.xhtml",
+        ] {
             assert!(opens_from_other_app(url), "{url}");
         }
-        for url in ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi", "ebrowser://settings", "https:///path", "mailto:a@b.c", ""] {
+        for url in [
+            "file:///etc/passwd",
+            "file:///tmp/notes.txt",
+            "file:///tmp/",
+            "file://server/share/page.html",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "ebrowser://settings",
+            "https:///path",
+            "mailto:a@b.c",
+            "",
+        ] {
             assert!(!opens_from_other_app(url), "{url}");
         }
+        assert_eq!(local_file_name("file:///Users/me/Saved%20Page.html").as_deref(), Some("Saved Page.html"));
+        assert_eq!(local_file_name("https://example.com/a.html"), None);
     }
 
     #[test]

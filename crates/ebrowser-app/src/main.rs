@@ -2041,11 +2041,20 @@ fn save_file<T: serde::Serialize + Clone + Send + 'static>(path: &std::path::Pat
     });
 }
 
+/// Loads `url` in `page`. A file on this Mac needs WebKit's file loading, with read access granted:
+/// to its folder, so the images and styles saved next to it come too (as Safari does). Pages never
+/// get here with a file: their links and pop-ups are left to WebKit, which keeps web pages off
+/// files; only the address bar, a restored tab and a link from another app load one.
 fn load(page: &WKWebView, url: &str) {
     let Some(nsurl) = NSURL::URLWithString(&NSString::from_str(url)) else {
         eprintln!("ebrowser: not a URL: {url}");
         return;
     };
+    if nsurl.isFileURL() {
+        let folder = nsurl.URLByDeletingLastPathComponent().unwrap_or_else(|| nsurl.clone());
+        unsafe { page.loadFileURL_allowingReadAccessToURL(&nsurl, &folder) };
+        return;
+    }
     let request = NSURLRequest::requestWithURL(&nsurl);
     unsafe { page.loadRequest(&request) };
 }

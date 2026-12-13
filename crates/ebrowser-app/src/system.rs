@@ -88,7 +88,7 @@ impl AppDelegate {
     /// One link from another app, where Air Traffic Control sends it; the app comes forward.
     fn open_from_other_app(&self, url: &str) {
         if !default_browser::opens_from_other_app(url) {
-            eprintln!("ebrowser: a link from another app was not a web page; not opened");
+            eprintln!("ebrowser: a link from another app was neither a web page nor a file ebrowser opens; not opened");
             return;
         }
         let exists = |id| self.with_doc(|d| d.space(id).is_some());

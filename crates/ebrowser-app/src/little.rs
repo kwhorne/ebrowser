@@ -221,7 +221,9 @@ impl AppDelegate {
         let editing = l.window.firstResponder().is_some_and(|r| l.field.currentEditor().is_some_and(|e| std::ptr::eq(objc2::rc::Retained::as_ptr(&e).cast::<AnyObject>(), (&*r as *const objc2_app_kit::NSResponder).cast::<AnyObject>())));
         if !editing {
             let shown = url.as_deref().map(|u| {
-                let host = peek::little_address_host(u).unwrap_or_else(|| u.to_string());
+                let host = peek::little_address_host(u)
+                    .or_else(|| ebrowser_core::default_browser::local_file_name(u))
+                    .unwrap_or_else(|| u.to_string());
                 if peek::little_address_insecure(u) { format!("⚠︎ {host}") } else { host }
             });
             l.field.setStringValue(&NSString::from_str(shown.as_deref().unwrap_or("")));

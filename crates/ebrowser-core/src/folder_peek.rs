@@ -61,6 +61,17 @@ pub fn listed<Id: Copy + Ord + Eq>(folder: Id, peeks: &Peeks<Id>, tabs_inside: &
     }
 }
 
+/// The tabs a closed folder keeps in sight (Cra's FolderPeek.shown, Discussion #1031): its peeked
+/// ones (`listed`), and with Settings' "Show loaded tabs in closed folders" on every tab inside it
+/// whose page is loaded as well, in sidebar order. Off is Arc's: only the peeked ones, and
+/// `tabs_inside` isn't read.
+pub fn shown<Id: Copy + Eq>(peeked: &[Id], shows_loaded: bool, is_loaded: impl Fn(Id) -> bool, tabs_inside: impl FnOnce() -> Vec<Id>) -> Vec<Id> {
+    if !shows_loaded {
+        return peeked.to_vec();
+    }
+    tabs_inside().into_iter().filter(|t| peeked.contains(t) || is_loaded(*t)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +130,25 @@ mod tests {
         let p = peeks(&[(OUTER, &[TAB, OTHER]), (INNER, &[TAB])]);
         assert_eq!(removing(TAB, &p), peeks(&[(OUTER, &[OTHER])]));
         assert!(removing(OTHER, &peeks(&[(OUTER, &[OTHER])])).is_empty());
+    }
+
+    /// Cra's ClosedFolderLoadedTabsTests: a closed folder holding a, b, c and, in a folder inside it,
+    /// d: b is the open tab (peeked), a and d have loaded pages, c has none, e is loaded elsewhere.
+    #[test]
+    fn on_keeps_the_peeked_and_every_loaded_tab_in_sidebar_order() {
+        let inside = || vec!["a", "b", "c", "d"];
+        let loaded = |t: &str| ["a", "d", "e"].contains(&t);
+        assert_eq!(shown(&["b"], true, loaded, inside), vec!["a", "b", "d"]);
+        assert_eq!(shown(&["a"], true, loaded, inside), vec!["a", "d"], "peeked and loaded, listed once");
+        assert_eq!(shown(&[], true, loaded, inside), vec!["a", "d"], "the open tab elsewhere, the loaded ones stay");
+        assert_eq!(shown(&["b"], true, |_| false, inside), vec!["b"], "nothing loaded: only the peeked tab");
+    }
+
+    #[test]
+    fn off_keeps_only_the_peeked_tabs() {
+        let loaded = |t: &str| ["a", "d"].contains(&t);
+        assert_eq!(shown(&["b"], false, loaded, || panic!("read while off")), vec!["b"]);
+        assert!(shown::<&str>(&[], false, loaded, Vec::new).is_empty());
     }
 
     #[test]

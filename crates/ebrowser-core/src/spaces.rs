@@ -465,12 +465,18 @@ impl SidebarDocument {
     /// The rows of `container` as the sidebar lists them: folders with their items while open,
     /// a split as one row.
     pub fn rows(&self, container: Id, prefs: &WindowPrefs) -> Vec<SidebarRow> {
+        self.rows_showing(container, prefs, None)
+    }
+
+    /// The rows, `loaded` telling which tabs have a page when Settings' "Show loaded tabs in
+    /// closed folders" is on: a closed folder then keeps those in sight too.
+    pub fn rows_showing(&self, container: Id, prefs: &WindowPrefs, loaded: Option<&dyn Fn(Id) -> bool>) -> Vec<SidebarRow> {
         let mut out = Vec::new();
-        self.push_rows(container, 0, prefs, &mut out);
+        self.push_rows(container, 0, prefs, loaded, &mut out);
         out
     }
 
-    fn push_rows(&self, parent: Id, depth: usize, prefs: &WindowPrefs, out: &mut Vec<SidebarRow>) {
+    fn push_rows(&self, parent: Id, depth: usize, prefs: &WindowPrefs, loaded: Option<&dyn Fn(Id) -> bool>, out: &mut Vec<SidebarRow>) {
         if depth > 32 {
             return;
         }
@@ -483,11 +489,11 @@ impl SidebarDocument {
                 let expanded = prefs.is_expanded(item);
                 out.push(SidebarRow { id: item.id, depth, kind: RowKind::Folder { expanded } });
                 if expanded {
-                    self.push_rows(item.id, depth + 1, prefs, out);
+                    self.push_rows(item.id, depth + 1, prefs, loaded, out);
                 } else {
                     // Its open tabs kept in sight, one level under it (Arc); a pane shows as its split.
                     let mut shown = Vec::new();
-                    for tab in self.peeked_tabs(item.id, prefs) {
+                    for tab in self.tabs_in_sight(item.id, prefs, loaded) {
                         let parent = self.item(tab).and_then(|t| t.parent_id).and_then(|p| self.item(p));
                         let (id, kind) = match parent.filter(|p| p.is_split()) {
                             Some(split) => (split.id, RowKind::Split),
@@ -507,7 +513,7 @@ impl SidebarDocument {
     /// the nearest below it, else above, among its container's tabs as the sidebar shows them:
     /// open folders' tabs, a closed folder's tabs kept in sight, a split's focused pane, never a
     /// tab hidden in a closed folder. None when `closing` isn't among them.
-    pub fn close_successor_in_sight(&self, closing: Id, prefs: &WindowPrefs) -> Option<Id> {
+    pub fn close_successor_in_sight(&self, closing: Id, prefs: &WindowPrefs, loaded: Option<&dyn Fn(Id) -> bool>) -> Option<Id> {
         let mut root = self.item(closing)?.parent_id?;
         for _ in 0..64 {
             let item = self.item(root)?;
@@ -517,7 +523,7 @@ impl SidebarDocument {
             root = item.parent_id?;
         }
         let shown: Vec<(Id, Id)> = self
-            .rows(root, prefs)
+            .rows_showing(root, prefs, loaded)
             .iter()
             .filter(|r| matches!(r.kind, RowKind::Tab | RowKind::Split))
             .filter_map(|r| self.tab_for_row(r.id).map(|t| (r.id, t)))
@@ -554,6 +560,16 @@ impl SidebarDocument {
         }
         let inside: Vec<Id> = self.tabs_under(folder).iter().map(|t| t.id).collect();
         crate::folder_peek::listed(folder, &prefs.peeked_folders, &inside)
+    }
+
+    /// The tabs a closed folder keeps in sight: its peeked ones, and with `loaded` (Settings' "Show
+    /// loaded tabs in closed folders") every tab inside it with a page, in sidebar order.
+    pub fn tabs_in_sight(&self, folder: Id, prefs: &WindowPrefs, loaded: Option<&dyn Fn(Id) -> bool>) -> Vec<Id> {
+        let peeked = self.peeked_tabs(folder, prefs);
+        match loaded {
+            None => peeked,
+            Some(is_loaded) => crate::folder_peek::shown(&peeked, true, is_loaded, || self.tabs_under(folder).iter().map(|t| t.id).collect()),
+        }
     }
 
     /// The tab a click on a row opens: the tab, or a split's focused pane (its first when the
@@ -664,19 +680,19 @@ mod tests {
         let y = doc.add_tab(folder, "https://y.example/", false).unwrap();
         // Today: a, F[x, y], c; F closed.
         let mut prefs = WindowPrefs::default();
-        assert_eq!(doc.close_successor_in_sight(a, &prefs), Some(c), "past the closed folder");
-        assert_eq!(doc.close_successor_in_sight(c, &prefs), Some(a));
+        assert_eq!(doc.close_successor_in_sight(a, &prefs, None), Some(c), "past the closed folder");
+        assert_eq!(doc.close_successor_in_sight(c, &prefs, None), Some(a));
         // y in sight under the closed F: its neighbours are the rows around it, not x inside.
         prefs.peek_shown_tab(&doc, y);
-        assert_eq!(doc.close_successor_in_sight(y, &prefs), Some(c));
+        assert_eq!(doc.close_successor_in_sight(y, &prefs, None), Some(c));
         assert_ne!(doc.close_successor(folder, y), Some(c), "the folder's siblings would pick x");
         // Opened: x is in sight, right above y.
         let f = doc.item(folder).unwrap().clone();
         prefs.set_folder_expanded(&doc, &f, true, Some(y));
-        assert_eq!(doc.close_successor_in_sight(x, &prefs), Some(y));
+        assert_eq!(doc.close_successor_in_sight(x, &prefs, None), Some(y));
         // A tab hidden in a closed folder isn't among the rows: no answer.
         prefs.set_folder_expanded(&doc, &f, false, None);
-        assert_eq!(doc.close_successor_in_sight(x, &prefs), None);
+        assert_eq!(doc.close_successor_in_sight(x, &prefs, None), None);
     }
 
     /// Cra's dropIntoFolder: a closed folder keeps an open tab it took in sight; others go inside.
@@ -701,6 +717,26 @@ mod tests {
         prefs.set_folder_expanded(&doc, &f, true, None);
         prefs.peek_open_tabs(&doc, &[open]);
         assert!(prefs.peeked_folders.is_empty());
+    }
+
+    /// Show loaded tabs in closed folders: the loaded tabs inside stay in sight too, and a close
+    /// hands over among them.
+    #[test]
+    fn a_closed_folder_shows_its_loaded_tabs_when_asked() {
+        let mut doc = SidebarDocument::fresh();
+        let today = doc.spaces[0].today_container_id;
+        let folder = doc.create_folder("F", today, Some(0)).unwrap();
+        let x = doc.add_tab(folder, "https://x.example/", false).unwrap();
+        let y = doc.add_tab(folder, "https://y.example/", false).unwrap();
+        let z = doc.add_tab(folder, "https://z.example/", false).unwrap();
+        let mut prefs = WindowPrefs::default();
+        prefs.peek_shown_tab(&doc, y);
+        let loaded = |t: Id| t == x || t == y;
+        let ids = |rows: Vec<SidebarRow>| rows.iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(doc.rows(today, &prefs)), vec![folder, y], "off: only the open tab");
+        assert_eq!(ids(doc.rows_showing(today, &prefs, Some(&loaded))), vec![folder, x, y], "on: z has no page");
+        assert_eq!(doc.close_successor_in_sight(y, &prefs, Some(&loaded)), Some(x));
+        assert_eq!(doc.tabs_in_sight(folder, &prefs, Some(&|t| t == z)), vec![y, z]);
     }
 
     #[test]

@@ -196,7 +196,8 @@ impl AppDelegate {
         let pinned_top = y;
 
         if !prefs.is_pinned_collapsed(space_id) {
-            let rows = self.with_doc(|d| d.rows(space.pinned_container_id, &prefs));
+            let loaded = self.loaded_tabs_in_sight();
+            let rows = self.with_doc(|d| d.rows_showing(space.pinned_container_id, &prefs, loaded.as_ref().map(|l| l as &dyn Fn(Id) -> bool)));
             for row in rows {
                 y = self.plan_row(row, y, &mut planned, &mut places);
             }
@@ -214,7 +215,8 @@ impl AppDelegate {
         list.addSubview(&new_tab);
         y += ROW_HEIGHT;
 
-        let rows = self.with_doc(|d| d.rows(space.today_container_id, &prefs));
+        let loaded = self.loaded_tabs_in_sight();
+        let rows = self.with_doc(|d| d.rows_showing(space.today_container_id, &prefs, loaded.as_ref().map(|l| l as &dyn Fn(Id) -> bool)));
         for row in rows {
             y = self.plan_row(row, y, &mut planned, &mut places);
         }
@@ -623,8 +625,19 @@ impl AppDelegate {
         let mark = pick.and_then(|pick| ui::folder_mark(&pick, side, &tint));
         glyph.colour(&tint, &fill, &back, mark.as_deref(), replaces);
         // Arc's dots: the closed folder keeps tabs in sight under it.
-        let peeked = self.with_doc(|d| !d.peeked_tabs(id, &self.ivars().prefs.borrow()).is_empty());
+        let loaded = self.loaded_tabs_in_sight();
+        let peeked = self.with_doc(|d| !d.tabs_in_sight(id, &self.ivars().prefs.borrow(), loaded.as_ref().map(|l| l as &dyn Fn(Id) -> bool)).is_empty());
         glyph.set_peeked(peeked);
+    }
+
+    /// With Settings' "Show loaded tabs in closed folders" on, which tabs have a page: a closed
+    /// folder keeps those in sight too. None while it is off (Arc).
+    pub(crate) fn loaded_tabs_in_sight(&self) -> Option<impl Fn(Id) -> bool + use<>> {
+        if !self.ivars().settings.borrow().show_loaded_tabs_in_closed_folders {
+            return None;
+        }
+        let pages: std::collections::HashSet<Id> = self.ivars().pages.borrow().keys().copied().collect();
+        Some(move |id: Id| pages.contains(&id))
     }
 
     /// Redraws a folder's glyph where it is: the sidebar waits while a picker hangs from the row.

@@ -1772,8 +1772,9 @@ impl AppDelegate {
             other_pane.filter(|t| self.with_doc(|d| d.item(*t).is_some()))
         } else {
             // A row in sight takes its place, never a tab hidden in a closed folder (Arc).
+            let loaded = self.loaded_tabs_in_sight();
             let next = self.with_doc(|d| {
-                d.close_successor_in_sight(id, &self.ivars().prefs.borrow())
+                d.close_successor_in_sight(id, &self.ivars().prefs.borrow(), loaded.as_ref().map(|l| l as &dyn Fn(Id) -> bool))
                     .or_else(|| parent.and_then(|p| d.close_successor(p, id).and_then(|n| d.tab_for_row(n))))
             });
             let mut archive = self.ivars().archive.borrow_mut();

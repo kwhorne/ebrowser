@@ -29,7 +29,7 @@ use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Redirects followed before giving up, as browsers about do.
 const MAX_REDIRECTS: usize = 10;
-const USER_AGENT: &str =
+pub(crate) const USER_AGENT: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 
 /// A response's body and final address; None when it isn't 2xx, Err when refused or failed.

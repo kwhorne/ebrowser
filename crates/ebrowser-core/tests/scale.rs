@@ -82,6 +82,7 @@ fn lots_of_everything() {
         engine: SearchEngine::Google,
         home: "/Users/me",
         now: now(),
+        remote: &[],
     };
     timed("command bar, unindexed: \"site1\"", || ctx.suggestions("site1"));
     let (index, index_t) = timed("command bar: index made when it opens", || ctx.index());
@@ -170,6 +171,7 @@ fn context<'a>(w: &'a World, ranking: &'a RankingData, settings: &'a AppSettings
         engine: SearchEngine::Google,
         home: "/Users/me",
         now: now(),
+        remote: &[],
     }
 }
 

@@ -3,12 +3,15 @@
 
 use ebrowser_core::command_bar::{self, CommandSpec, Context, SearchIndex, Suggestion, SuggestionKind, SuggestionResult, VISIBLE_ROWS};
 use ebrowser_core::favicon::IconRow;
+use ebrowser_core::palette::Rgba;
+use ebrowser_core::site_search::{self, RemoteSuggestions, Scope};
 use ebrowser_core::{Id, Timestamp};
+use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSColor, NSFocusRingType, NSFont, NSFontWeightSemibold, NSTextField,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSApplication, NSAutoresizingMaskOptions, NSButton, NSColor, NSFocusRingType, NSFont, NSFontWeightSemibold, NSTextField,
+    NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
 };
 use objc2_foundation::{NSRange, NSString};
 
@@ -18,6 +21,10 @@ use crate::ui::{self, FlippedView, ScrimView, rect};
 const WIDTH: f64 = 680.0;
 const FIELD_HEIGHT: f64 = 56.0;
 const ROW_HEIGHT: f64 = 48.0;
+/// The notice's banner at the bottom of the bar: Arc's 60 pt, in the last row's place.
+const BANNER_HEIGHT: f64 = 60.0;
+/// The field's inset from the bar's sides.
+const FIELD_X: f64 = 20.0;
 
 /// Where the picked row goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,7 +53,23 @@ pub struct BarState {
     /// The keys every keystroke is scored against, made at the first one and kept while the bar
     /// is open: with a long history, making them is most of a keystroke's work.
     pub index: Option<SearchIndex>,
+    /// The scope Tab entered: a site, or the space's tabs.
+    pub scope: Option<Scope>,
+    /// What was typed when Tab entered the scope; Backspace on the empty field puts it back.
+    pub scope_typed: String,
+    /// The address the bar opened with (⌘L), which Esc in a scope goes back to.
+    pub opened_address: Option<String>,
+    /// The search engine's answers while the bar is open.
+    pub remote: RemoteSuggestions,
+    /// The suggestions notice's banner, opened from the (i) in this ⌘T.
+    pub banner: bool,
+    /// Which opening of the bar this is: an answer to an earlier one is dropped.
+    pub serial: u64,
+    /// The scope's pill, the hint for the scope offered, and the (i): drawn again with each list.
+    pub chrome: Vec<Retained<NSView>>,
 }
+
+static BAR_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The commands the bar finds by name: menu actions with Cra's names and words.
 pub fn commands() -> Vec<CommandSpec> {
@@ -139,7 +162,7 @@ impl AppDelegate {
         panel.addSubview(&blur);
 
         let field = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
-        field.setFrame(rect(20.0, 16.0, width - 40.0, 26.0));
+        field.setFrame(rect(FIELD_X, 16.0, width - 2.0 * FIELD_X, 26.0));
         field.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         field.setBezeled(false);
         field.setDrawsBackground(false);
@@ -166,7 +189,9 @@ impl AppDelegate {
         }
         .filter(|u| u != crate::NEW_TAB_URL);
         let mode = if address.is_some() || !matches!(mode, BarMode::CurrentTab | BarMode::Peek) { mode } else { BarMode::NewTab };
-        *self.ivars().bar_state.borrow_mut() = BarState { mode, showing_address: address.is_some(), ..Default::default() };
+        let serial = BAR_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        *self.ivars().bar_state.borrow_mut() =
+            BarState { mode, showing_address: address.is_some(), opened_address: address.clone(), serial, ..Default::default() };
         *self.ivars().bar.borrow_mut() = Some(scrim);
         *self.ivars().bar_panel.borrow_mut() = Some(panel);
         *self.ivars().bar_field.borrow_mut() = Some(field.clone());
@@ -226,7 +251,7 @@ impl AppDelegate {
         }
     }
 
-    /// Lists what `typed` finds and redraws the rows.
+    /// Lists what `typed` finds and redraws the rows; asks the engine about it.
     pub(crate) fn refresh_command_bar(&self, typed: &str) {
         let query = if self.ivars().bar_state.borrow().showing_address { "" } else { typed };
         let result = self.command_bar_result(query);
@@ -238,6 +263,222 @@ impl AppDelegate {
             state.first = 0;
         }
         self.draw_command_bar_rows();
+        self.draw_bar_chrome();
+        self.ask_for_search_suggestions(query);
+    }
+
+    /// Lists again for the same text (an answer came in), the row picked staying picked.
+    fn relist_command_bar(&self) {
+        let (query, picked) = {
+            let state = self.ivars().bar_state.borrow();
+            let query = if state.showing_address { String::new() } else { state.typed.clone() };
+            (query, state.result.items.get(state.selected).map(|s| s.id.clone()))
+        };
+        let result = self.command_bar_result(&query);
+        {
+            let mut state = self.ivars().bar_state.borrow_mut();
+            let selected = picked.and_then(|id| result.items.iter().position(|s| s.id == id)).unwrap_or(0);
+            let count = result.items.len();
+            state.result = result;
+            state.selected = selected;
+            state.first = command_bar::first_shown_row(selected, count, VISIBLE_ROWS, state.first);
+        }
+        self.draw_command_bar_rows();
+        self.draw_bar_chrome();
+    }
+
+    /// The engine's suggestions for `query`, unless they are off, kept, or the bar is in a scope.
+    fn ask_for_search_suggestions(&self, query: &str) {
+        if !self.ivars().settings.borrow().search_suggestions {
+            return;
+        }
+        let (q, serial) = {
+            let mut state = self.ivars().bar_state.borrow_mut();
+            if state.scope.is_some() {
+                return;
+            }
+            let Some(q) = state.remote.begin(query) else { return };
+            (q, state.serial)
+        };
+        // A test asks a server of its own in place of the engine.
+        let url = match std::env::var("EBROWSER_TEST_SUGGEST_URL") {
+            Ok(template) => site_search::expand(&template, &q),
+            Err(_) => self.search_engine().suggest_url(&q),
+        };
+        crate::suggest::ask(serial, q, url, crate::suggest::accept_language());
+    }
+
+    /// The engine answered `query` for the bar opened as `serial`; None for no answer.
+    pub(crate) fn search_suggestions_arrived(&self, serial: u64, query: String, items: Option<Vec<site_search::RemoteItem>>) {
+        if !self.bar_is_open() {
+            return;
+        }
+        let shown = {
+            let mut state = self.ivars().bar_state.borrow_mut();
+            if state.serial != serial {
+                return;
+            }
+            state.remote.answered(&query, items)
+        };
+        if shown {
+            self.relist_command_bar();
+        }
+    }
+
+    /// Tab on text that offers a scope: the bar searches there, its pill before the field.
+    pub(crate) fn enter_bar_scope(&self) -> bool {
+        let Some(field) = self.ivars().bar_field.borrow().clone() else { return false };
+        {
+            let mut state = self.ivars().bar_state.borrow_mut();
+            if state.scope.is_some() || state.showing_address {
+                return false;
+            }
+            let Some(scope) = state.result.scope else { return false };
+            state.scope = Some(scope);
+            state.scope_typed = state.typed.clone();
+            state.banner = false;
+        }
+        field.setStringValue(&NSString::from_str(""));
+        self.refresh_command_bar("");
+        true
+    }
+
+    /// Backspace on the empty field in a scope: the text it had, and the hint offering it again.
+    pub(crate) fn leave_bar_scope(&self) -> bool {
+        let Some(field) = self.ivars().bar_field.borrow().clone() else { return false };
+        if !field.stringValue().to_string().is_empty() {
+            return false;
+        }
+        let typed = {
+            let mut state = self.ivars().bar_state.borrow_mut();
+            if state.scope.take().is_none() {
+                return false;
+            }
+            std::mem::take(&mut state.scope_typed)
+        };
+        field.setStringValue(&NSString::from_str(&typed));
+        if let Some(editor) = field.currentEditor() {
+            editor.setSelectedRange(NSRange::new(typed.encode_utf16().count(), 0));
+        }
+        self.refresh_command_bar(&typed);
+        true
+    }
+
+    /// Esc in a scope: the bar as it opened, rather than closed (Arc).
+    pub(crate) fn escape_bar_scope(&self) -> bool {
+        let Some(field) = self.ivars().bar_field.borrow().clone() else { return false };
+        let opened = {
+            let mut state = self.ivars().bar_state.borrow_mut();
+            if state.scope.take().is_none() {
+                return false;
+            }
+            state.scope_typed.clear();
+            state.showing_address = state.opened_address.is_some();
+            state.opened_address.clone()
+        };
+        field.setStringValue(&NSString::from_str(opened.as_deref().unwrap_or("")));
+        if opened.is_some() {
+            unsafe { field.selectText(None) };
+        }
+        self.refresh_command_bar(opened.as_deref().unwrap_or(""));
+        true
+    }
+
+    /// The (i): the notice's banner in the bar's last row.
+    pub(crate) fn show_suggestions_notice(&self) {
+        self.ivars().bar_state.borrow_mut().banner = true;
+        self.draw_command_bar_rows();
+        self.draw_bar_chrome();
+        let window = self.ivars().window.borrow().clone();
+        if let (Some(window), Some(field)) = (window, self.ivars().bar_field.borrow().clone()) {
+            window.makeFirstResponder(Some(&field));
+        }
+    }
+
+    /// The banner's Dismiss: no (i) again, on any later ⌘T (windows.json, as Cra keeps it).
+    pub(crate) fn dismiss_suggestions_notice(&self) {
+        self.ivars().prefs.borrow_mut().search_suggestions_notice_dismissed = true;
+        self.save_windows();
+        self.ivars().bar_state.borrow_mut().banner = false;
+        self.draw_command_bar_rows();
+        self.draw_bar_chrome();
+    }
+
+    /// The pill of the scope the bar is in, or the hint for the one Tab would enter, and the (i).
+    fn draw_bar_chrome(&self) {
+        let mtm = self.mtm();
+        let Some(panel) = self.ivars().bar_panel.borrow().clone() else { return };
+        let Some(field) = self.ivars().bar_field.borrow().clone() else { return };
+        let (scope, offered, badge) = {
+            let settings = self.ivars().settings.borrow();
+            let dismissed = self.ivars().prefs.borrow().search_suggestions_notice_dismissed;
+            let mut state = self.ivars().bar_state.borrow_mut();
+            for v in state.chrome.drain(..) {
+                v.removeFromSuperview();
+            }
+            let offered = if state.scope.is_none() && !state.showing_address { state.result.scope } else { None };
+            let badge = site_search::shows_notice_badge(
+                settings.search_suggestions,
+                dismissed,
+                state.banner,
+                state.scope.is_some(),
+                offered.is_some(),
+            );
+            (state.scope, offered, badge)
+        };
+        let width = panel.frame().size.width;
+        let mut left = FIELD_X;
+        let mut right = width - FIELD_X;
+        let mut chrome: Vec<Retained<NSView>> = Vec::new();
+        let semibold = NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold });
+        if let Some(scope) = scope {
+            let text = ui::label(mtm, scope.name(), &semibold, &NSColor::whiteColor());
+            let w = text.fittingSize().width.ceil() + 20.0;
+            let pill = FlippedView::new(mtm, rect(16.0, 15.0, w, 26.0));
+            pill.setWantsLayer(true);
+            let fill = scope.color().and_then(ebrowser_core::palette::hex::components).map(ui::ns_color).unwrap_or_else(NSColor::controlAccentColor);
+            if let Some(layer) = pill.layer() {
+                layer.setCornerRadius(7.0);
+                layer.setBackgroundColor(Some(&fill.CGColor()));
+            }
+            text.setFrame(rect(10.0, 4.0, w - 20.0, 18.0));
+            pill.addSubview(&text);
+            panel.addSubview(&pill);
+            left = 16.0 + w + 8.0;
+            chrome.push(Retained::into_super(pill));
+        }
+        if let Some(offered) = offered {
+            let cap = ui::fill_box(mtm, rect(right - 36.0, 17.0, 36.0, 22.0), None, 5.0);
+            cap.setFillColor(&NSColor::labelColor().colorWithAlphaComponent(0.1));
+            let key = ui::label(mtm, "Tab", &NSFont::systemFontOfSize_weight(11.0, unsafe { NSFontWeightSemibold }), &NSColor::secondaryLabelColor());
+            key.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+            key.setFrame(rect(right - 36.0, 20.0, 36.0, 16.0));
+            let hint = ui::label(mtm, &offered.hint(), &semibold, &NSColor::labelColor().colorWithAlphaComponent(0.33));
+            let hw = hint.fittingSize().width.ceil();
+            hint.setFrame(rect(right - 36.0 - 10.0 - hw, 19.0, hw, 18.0));
+            let views: [Retained<NSView>; 3] =
+                [Retained::into_super(cap), Retained::into_super(Retained::into_super(key)), Retained::into_super(Retained::into_super(hint))];
+            for v in views {
+                panel.addSubview(&v);
+                chrome.push(v);
+            }
+            right -= 36.0 + 10.0 + hw + 8.0;
+        } else if badge
+            && let Some(image) = ui::symbol("info.circle")
+        {
+            let button = unsafe { NSButton::buttonWithImage_target_action(&image, Some(self.as_any()), Some(sel!(commandBarNotice:)), mtm) };
+            button.setBordered(false);
+            button.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+            button.setFrame(rect(right - 20.0, 18.0, 20.0, 20.0));
+            button.setToolTip(Some(&NSString::from_str("Search suggestions")));
+            panel.addSubview(&button);
+            chrome.push(Retained::into_super(Retained::into_super(button)));
+            right -= 28.0;
+        }
+        field.setFrame(rect(left, 16.0, (right - left).max(40.0), 26.0));
+        let placeholder = if scope.is_some() { "Search…" } else { "Search or Enter URL…" };
+        field.setPlaceholderString(Some(&NSString::from_str(placeholder)));
+        self.ivars().bar_state.borrow_mut().chrome = chrome;
     }
 
     fn command_bar_result(&self, query: &str) -> SuggestionResult {
@@ -252,6 +493,10 @@ impl AppDelegate {
         let settings = self.ivars().settings.borrow();
         let commands = commands();
         let home = crate::home_directory();
+        let (scope, remote) = {
+            let state = self.ivars().bar_state.borrow();
+            (state.scope, if state.scope.is_none() { state.remote.items(query) } else { Vec::new() })
+        };
         let ctx = Context {
             doc,
             archive: &archive,
@@ -265,7 +510,13 @@ impl AppDelegate {
             engine,
             home: &home,
             now: Timestamp::now(),
+            remote: &remote,
         };
+        match scope {
+            Some(Scope::Site(site)) => return ctx.suggestions_in_site(query, site),
+            Some(Scope::Tabs) => return ctx.suggestions_in_tabs(query),
+            None => {}
+        }
         if query.trim().is_empty() {
             return ctx.suggestions(query);
         }
@@ -284,7 +535,9 @@ impl AppDelegate {
         }
         let state = self.ivars().bar_state.borrow();
         let items = &state.result.items;
-        let shown = items.len().min(VISIBLE_ROWS);
+        let banner = state.banner;
+        // The banner takes the last of the rows' places (Arc lists four rows, not five).
+        let shown = items.len().min(if banner { VISIBLE_ROWS - 1 } else { VISIBLE_ROWS });
         let width = panel.frame().size.width;
         let label = NSColor::labelColor();
         let secondary = NSColor::secondaryLabelColor();
@@ -342,7 +595,25 @@ impl AppDelegate {
             }
             rows.addSubview(&hit);
         }
-        let rows_h = if shown > 0 { shown as f64 * ROW_HEIGHT + 6.0 } else { 0.0 };
+        let mut rows_h = if shown > 0 { shown as f64 * ROW_HEIGHT + 6.0 } else { 0.0 };
+        if banner {
+            let bar = ui::fill_box(mtm, rect(0.0, rows_h, width, BANNER_HEIGHT), Some(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), 0.0);
+            rows.addSubview(&bar);
+            let text = ui::label(mtm, site_search::NOTICE_TEXT, &NSFont::systemFontOfSize(12.5), &NSColor::whiteColor());
+            text.setFrame(rect(20.0, rows_h + 21.0, width - 260.0, 18.0));
+            rows.addSubview(&text);
+            let target = self.as_any();
+            let settings = unsafe {
+                NSButton::buttonWithTitle_target_action(&NSString::from_str("Search Settings…"), Some(target), Some(sel!(commandBarSearchSettings:)), mtm)
+            };
+            settings.setFrame(rect(width - 236.0, rows_h + 15.0, 130.0, 30.0));
+            rows.addSubview(&settings);
+            let dismiss =
+                unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Dismiss"), Some(target), Some(sel!(commandBarDismissNotice:)), mtm) };
+            dismiss.setFrame(rect(width - 100.0, rows_h + 15.0, 84.0, 30.0));
+            rows.addSubview(&dismiss);
+            rows_h += BANNER_HEIGHT;
+        }
         let mut r = rows.frame();
         r.size.height = rows_h;
         rows.setFrame(r);
@@ -361,7 +632,8 @@ impl AppDelegate {
             }
             let next = (state.selected as isize + by).clamp(0, count as isize - 1) as usize;
             state.selected = next;
-            state.first = command_bar::first_shown_row(next, count, VISIBLE_ROWS, state.first);
+            let visible = if state.banner { VISIBLE_ROWS - 1 } else { VISIBLE_ROWS };
+            state.first = command_bar::first_shown_row(next, count, visible, state.first);
         }
         self.draw_command_bar_rows();
     }

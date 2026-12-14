@@ -29,6 +29,7 @@ pub mod palette;
 pub mod passwords;
 pub mod settings;
 pub mod sidebar;
+pub mod site_search;
 pub mod sidebar_header;
 pub mod spaces;
 pub mod split;

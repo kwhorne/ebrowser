@@ -31,6 +31,7 @@ mod tidy;
 mod broom;
 mod ui;
 mod work;
+mod suggest;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -362,7 +363,16 @@ define_class!(
                 self.run_bar_row(selected);
                 true
             } else if command == sel!(cancelOperation:) {
-                self.close_command_bar();
+                // In a scope, Esc returns the bar to how it opened (Arc).
+                if !self.escape_bar_scope() {
+                    self.close_command_bar();
+                }
+                true
+            } else if command == sel!(deleteBackward:) {
+                // Backspace on the empty field leaves the scope.
+                self.leave_bar_scope()
+            } else if command == sel!(insertTab:) && self.enter_bar_scope() {
+                // Tab on text that offers a site or "%": the bar searches there.
                 true
             } else if command == sel!(insertTab:) {
                 let end = text_view.string().length();
@@ -1054,6 +1064,24 @@ define_class!(
                 return;
             }
             self.open_command_bar(BarMode::CurrentTab);
+        }
+
+        /// The (i) at the end of the command bar's field.
+        #[unsafe(method(commandBarNotice:))]
+        fn command_bar_notice(&self, _sender: Option<&AnyObject>) {
+            self.show_suggestions_notice();
+        }
+
+        #[unsafe(method(commandBarDismissNotice:))]
+        fn command_bar_dismiss_notice(&self, _sender: Option<&AnyObject>) {
+            self.dismiss_suggestions_notice();
+        }
+
+        /// The banner's Search Settings…: Settings, where the engine and its suggestions are.
+        #[unsafe(method(commandBarSearchSettings:))]
+        fn command_bar_search_settings(&self, _sender: Option<&AnyObject>) {
+            self.close_command_bar();
+            self.show_settings();
         }
 
         #[unsafe(method(commandRowClicked:))]

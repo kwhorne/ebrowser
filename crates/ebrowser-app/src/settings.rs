@@ -49,10 +49,11 @@ pub enum Switch {
     FadePinned = 12,
     FadeToday = 13,
     TidyTabs = 14,
+    SearchSuggestions = 15,
 }
 
 impl Switch {
-    const ALL: [Switch; 14] = [
+    const ALL: [Switch; 15] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -66,6 +67,7 @@ impl Switch {
         Switch::TabSleepOnPressure,
         Switch::FadePinned,
         Switch::FadeToday,
+        Switch::SearchSuggestions,
         Switch::TidyTabs,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
@@ -298,18 +300,21 @@ impl AppDelegate {
         let engine = ENGINES.iter().position(|e| *e == settings.search_engine).unwrap_or(0);
         let labels: Vec<&str> = ENGINES.iter().map(|e| e.label()).collect();
         general.addSubview(&popup(mtm, &labels, engine, target, sel!(settingsSearchEngine:), LEFT + 170.0, 46.0));
-        general.addSubview(&heading(mtm, "Default Browser", 100.0));
+        // Cra's Profiles ▸ "Include search engine suggestions": what is typed in the command bar
+        // goes to the engine.
+        general.addSubview(&checkbox(mtm, "Include search engine suggestions", settings.search_suggestions, Switch::SearchSuggestions as isize, target, sel!(settingsToggle:), 80.0));
+        general.addSubview(&heading(mtm, "Default Browser", 124.0));
         let default_note = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
         default_note.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-        default_note.setFrame(rect(LEFT, 126.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
+        default_note.setFrame(rect(LEFT, 150.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
         general.addSubview(&default_note);
         let default_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Make Default"), Some(target), Some(sel!(settingsMakeDefault:)), mtm) };
-        default_button.setFrame(rect(LEFT - 6.0, 164.0, 220.0, 32.0));
+        default_button.setFrame(rect(LEFT - 6.0, 188.0, 220.0, 32.0));
         general.addSubview(&default_button);
         // Arc Max's Tidy Tabs, with Apple Intelligence on this Mac (Cra's Max pane).
-        general.addSubview(&heading(mtm, "Apple Intelligence", 228.0));
-        general.addSubview(&checkbox(mtm, "Tidy Tabs", settings.tidy_tabs, Switch::TidyTabs as isize, target, sel!(settingsToggle:), 256.0));
-        general.addSubview(&note(mtm, crate::tidy::ModelStatus::now().note(), 280.0, 34.0));
+        general.addSubview(&heading(mtm, "Apple Intelligence", 252.0));
+        general.addSubview(&checkbox(mtm, "Tidy Tabs", settings.tidy_tabs, Switch::TidyTabs as isize, target, sel!(settingsToggle:), 280.0));
+        general.addSubview(&note(mtm, crate::tidy::ModelStatus::now().note(), 304.0, 34.0));
         add_tab(mtm, &tabs, "General", &general);
 
         // Tabs (Cra's own pane)
@@ -502,6 +507,7 @@ impl AppDelegate {
                 Switch::FadePinned => s.fade_unloaded_pinned_tabs = on,
                 Switch::FadeToday => s.fade_unloaded_today_tabs = on,
                 Switch::TidyTabs => s.tidy_tabs = on,
+                Switch::SearchSuggestions => s.search_suggestions = on,
             }
         }
         self.save_settings();

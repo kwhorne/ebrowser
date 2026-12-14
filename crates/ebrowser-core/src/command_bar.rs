@@ -654,6 +654,8 @@ pub struct SuggestionResult {
     pub inline_completion: Option<String>,
     pub completion_row_id: Option<String>,
     pub query: String,
+    /// The scope Tab would enter for this text: "Search YouTube  Tab" at the end of the field.
+    pub scope: Option<crate::site_search::Scope>,
 }
 
 /// Everything the bar reads.
@@ -671,6 +673,8 @@ pub struct Context<'a> {
     /// `~` in a typed path.
     pub home: &'a str,
     pub now: Timestamp,
+    /// The search engine's suggestions for the text, as far as they came in.
+    pub remote: &'a [crate::site_search::RemoteItem],
 }
 
 const LOOSE_BELOW: f64 = 50.0;
@@ -1031,11 +1035,98 @@ impl Context<'_> {
             FirstRow::Command => items.insert(1.min(items.len()), typed),
             FirstRow::Typed => items.insert(0, typed),
         }
+        // The engine's suggestions go before the first loose match, as long as they reach the rows shown.
+        if self.settings.search_suggestions {
+            let at = items.iter().position(|s| s.loose).unwrap_or(items.len());
+            if at < VISIBLE_ROWS {
+                let found = self.search_suggestions(query, &items);
+                let room = VISIBLE_ROWS - at;
+                items.splice(at..at, found.into_iter().take(room));
+            }
+        }
         let rows = (self.settings.command_bar_rows.clamp(5, 30)) as usize;
         items.truncate(rows);
         result.items = items;
         result.completion_row_id = completion.as_ref().map(|(_, id)| id.clone());
+        result.scope = crate::site_search::Scope::offered(query, completion.as_ref().map(|(text, _)| text.as_str()));
         result.inline_completion = completion.map(|(text, _)| text);
+        result
+    }
+
+    /// The engine's suggestions not already listed, as search rows, or site rows for its sites.
+    fn search_suggestions(&self, query: &str, items: &[Suggestion]) -> Vec<Suggestion> {
+        let q = query.to_lowercase();
+        let titles: HashSet<String> = items.iter().map(|s| s.title.to_lowercase()).collect();
+        let urls: HashSet<&str> = items.iter().filter_map(|s| s.url.as_deref()).collect();
+        self.remote
+            .iter()
+            .filter_map(|r| {
+                let t = r.text.to_lowercase();
+                if t == q || titles.contains(&t) {
+                    return None;
+                }
+                let Some(url) = &r.url else {
+                    let mut s = Suggestion::new(format!("sugg:{t}"), SuggestionKind::Search, r.text.clone(), Some(self.engine.search_url(&r.text)), 0.0);
+                    s.symbol = Some("magnifyingglass".into());
+                    return Some(s);
+                };
+                if urls.contains(url.as_str()) {
+                    return None;
+                }
+                let mut s = Suggestion::new(format!("sugg:{url}"), SuggestionKind::History, r.text.clone(), Some(url.clone()), 0.0);
+                s.symbol = Some("globe".into());
+                Some(s)
+            })
+            .collect()
+    }
+
+    /// The bar scoped to a site (after Tab): one row, the typed text searched there.
+    pub fn suggestions_in_site(&self, raw: &str, site: &crate::site_search::SiteSearch) -> SuggestionResult {
+        let query = raw.trim();
+        let mut result = SuggestionResult { query: query.to_string(), ..Default::default() };
+        if query.is_empty() {
+            return result;
+        }
+        let mut s = Suggestion::new("typed".into(), SuggestionKind::Search, query.into(), Some(site.search_url(query)), 1000.0);
+        s.subtitle = format!("Search {}", site.name);
+        s.symbol = Some("magnifyingglass".into());
+        s.favicon_key = None;
+        result.items = vec![s];
+        result
+    }
+
+    /// The bar scoped to the space's open tabs ("%" Tab): its favorites, pinned and Today tabs but
+    /// the one in front, and nothing from history, the Archive or the network.
+    pub fn suggestions_in_tabs(&self, raw: &str) -> SuggestionResult {
+        let query = raw.trim();
+        let q = query.to_lowercase();
+        let mut result = SuggestionResult { query: query.to_string(), ..Default::default() };
+        let Some(space) = self.doc.space(self.focused_space) else { return result };
+        let tabs: Vec<&SidebarItem> = [space.favorites_container_id, space.pinned_container_id, space.today_container_id]
+            .into_iter()
+            .flat_map(|c| self.doc.tabs_under(c))
+            .filter(|t| Some(t.id) != self.current_tab)
+            .scan(HashSet::new(), |seen, t| Some(seen.insert(t.id).then_some(t)))
+            .flatten()
+            .collect();
+        let candidates: Vec<crate::site_search::TabCandidate<Id>> = tabs
+            .iter()
+            .map(|t| {
+                let url = t.tab().map_or("", |d| d.url.as_str());
+                let score = if q.is_empty() { 0.0 } else { score::score(&q, &searchable(&t.display_title(), url)) };
+                crate::site_search::TabCandidate { id: t.id, score, last_active: t.tab().and_then(|d| d.time_last_active_at).map(|t| t.as_datetime().timestamp()) }
+            })
+            .collect();
+        result.items = crate::site_search::rank_tabs(&candidates, !q.is_empty())
+            .into_iter()
+            .take(VISIBLE_ROWS)
+            .filter_map(|id| tabs.iter().find(|t| t.id == id))
+            .map(|t| {
+                let mut row = self.tab_row(t, 0.0);
+                row.subtitle = human_url(t.tab().map_or("", |d| d.url.as_str()));
+                row
+            })
+            .collect();
         result
     }
 
@@ -1249,6 +1340,7 @@ mod tests {
             engine: SearchEngine::Google,
             home: "/Users/me",
             now,
+            remote: &[],
         }
     }
 
@@ -1341,6 +1433,60 @@ mod tests {
         ranking.record_query("serde", "https://b.example/serde");
         let ctx = context(&doc, &history, &ranking, &settings, &[], now);
         assert_eq!(first(&ctx.suggestions("serde")).as_deref(), Some("https://b.example/serde"));
+    }
+
+    #[test]
+    fn the_engines_suggestions_and_the_scopes() {
+        use crate::site_search::{RemoteItem, Scope, SiteSearch};
+        let now: Timestamp = "2026-12-12T10:00:00Z".parse().unwrap();
+        let mut doc = SidebarDocument::fresh();
+        let today = doc.spaces[0].today_container_id;
+        let cats = doc.add_tab(today, "https://cats.example/", true).unwrap();
+        doc.item_mut(cats).unwrap().note_page_title("Cats", false, false);
+        let dogs = doc.add_tab(today, "https://dogs.example/", true).unwrap();
+        doc.item_mut(dogs).unwrap().note_page_title("Dogs", false, false);
+        let history = History::default();
+        let ranking = RankingData::default();
+        let mut settings = AppSettings::default();
+        let remote = vec![
+            RemoteItem { text: "cats".into(), url: None },
+            RemoteItem { text: "cat food".into(), url: None },
+            RemoteItem { text: "cats.example".into(), url: Some("https://cats.example/".into()) },
+            RemoteItem { text: "cat videos".into(), url: None },
+        ];
+        let mut ctx = context(&doc, &history, &ranking, &settings, &[], now);
+        ctx.remote = &remote;
+        let r = ctx.suggestions("cats");
+        let ids: Vec<&str> = r.items.iter().map(|s| s.id.as_str()).collect();
+        // The typed text and the open tab's page aren't offered twice.
+        assert!(ids.contains(&"sugg:cat food") && ids.contains(&"sugg:cat videos"), "{ids:?}");
+        assert!(!ids.contains(&"sugg:cats") && !ids.iter().any(|i| i.starts_with("sugg:https")), "{ids:?}");
+        let food = r.items.iter().find(|s| s.id == "sugg:cat food").unwrap();
+        assert_eq!(food.url.as_deref(), Some("https://www.google.com/search?q=cat%20food"));
+        settings.search_suggestions = false;
+        let mut ctx = context(&doc, &history, &ranking, &settings, &[], now);
+        ctx.remote = &remote;
+        assert!(!ctx.suggestions("cats").items.iter().any(|s| s.id.starts_with("sugg:")));
+
+        // The scope the text offers.
+        assert_eq!(ctx.suggestions("youtu").scope.map(|s| s.name()), Some("YouTube"));
+        assert_eq!(ctx.suggestions("%").scope, Some(Scope::Tabs));
+        assert_eq!(ctx.suggestions("cats food").scope, None);
+
+        // In a site: one row, searched there.
+        let yt = SiteSearch::matching("youtube", None).unwrap();
+        let r = ctx.suggestions_in_site(" lofi ", yt);
+        assert_eq!(r.items.len(), 1);
+        assert_eq!(r.items[0].url.as_deref(), Some("https://www.youtube.com/results?search_query=lofi"));
+        assert!(ctx.suggestions_in_site("  ", yt).items.is_empty());
+
+        // In the tabs: the space's tabs only, the one shown left out.
+        let mut ctx = context(&doc, &history, &ranking, &settings, &[], now);
+        ctx.current_tab = Some(dogs);
+        assert_eq!(ctx.suggestions_in_tabs("").items.iter().map(|s| s.tab_id()).collect::<Vec<_>>(), vec![Some(cats)]);
+        assert!(ctx.suggestions_in_tabs("zebra").items.is_empty());
+        ctx.current_tab = None;
+        assert_eq!(ctx.suggestions_in_tabs("dog").items.first().and_then(|s| s.tab_id()), Some(dogs));
     }
 
     #[test]

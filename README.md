@@ -192,8 +192,17 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
 - [x] Command bar (⌘T new tab, ⌘L current tab, "New Tab" row): Cra's scoring, ranking, dedupe,
       inline and typed-site completion, learned picks; open tabs, archive, history, popular sites,
       commands, "Focus on <space>", "Move Tab to <space>"; history.json and commandbar.json kept
-- [ ] Command bar: search engine suggestions, site search scopes (`yt cats`), tab scope (`%`),
-      Ask ChatGPT, folder rows, NFC normalisation
+- [x] Command bar: the search engine's suggestions (Cra's SearchSuggestions): searches and sites
+      before the first loose match, asked for the newest text on one thread, with no cookies and
+      no proxy, the last answer held while the next loads; Arc's (i) notice ("We talk to your
+      search engine…", Search Settings…, Dismiss for good) and General ▸ "Include search engine
+      suggestions". Arc's site search: the start of a site's host (`you`, `github`, `wiki`) offers
+      "Search YouTube  Tab", Tab puts the site's pill before the field and Return searches there;
+      `%` Tab searches the space's open tabs (Cra #49); Backspace on the empty field leaves the
+      scope with its text, Esc returns the bar to how it opened
+- [ ] Command bar: keywords among Chromium's engines (`yt cats`, Space after a keyword), the actions
+      scope (Tab on the empty field), the bar in the site's colour, Ask ChatGPT, folder rows, NFC
+      normalisation
 - [x] Library in the sidebar (⇧⌘L, ⌘Y for History, Esc): Archived Tabs grouped by day with search,
       Cra's filter (how the tab closed, where it was), restore with Cra's "Tab restored…" toast,
       Open in New Tab, Copy Link, Remove, Clear Archive…; History grouped by day (ebrowser's own

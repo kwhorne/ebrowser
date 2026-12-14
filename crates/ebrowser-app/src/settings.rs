@@ -53,10 +53,11 @@ pub enum Switch {
     TidyTabs = 14,
     SearchSuggestions = 15,
     BackgroundTabsBelow = 16,
+    SidebarOnRight = 17,
 }
 
 impl Switch {
-    const ALL: [Switch; 16] = [
+    const ALL: [Switch; 17] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -73,6 +74,7 @@ impl Switch {
         Switch::SearchSuggestions,
         Switch::TidyTabs,
         Switch::BackgroundTabsBelow,
+        Switch::SidebarOnRight,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -571,6 +573,10 @@ impl AppDelegate {
         bars.addSubview(&checkbox(mtm, "Hide Peek's bar until the pointer reaches its top", settings.auto_hide_peek_toolbar, Switch::AutoHidePeekBar as isize, target, sel!(settingsToggle:), 156.0));
         bars.addSubview(&heading(mtm, "Little Windows", 200.0));
         bars.addSubview(&checkbox(mtm, "Hide a Little Window's bar until the pointer reaches its top", settings.auto_hide_little_window_toolbar, Switch::AutoHideLittleStrip as isize, target, sel!(settingsToggle:), 228.0));
+        // Cra's own, not in Arc (GitHub #464).
+        bars.addSubview(&heading(mtm, "Sidebar", 272.0));
+        bars.addSubview(&checkbox(mtm, "Sidebar on the right", settings.sidebar_side == ebrowser_core::settings::SidebarSide::Right, Switch::SidebarOnRight as isize, target, sel!(settingsToggle:), 300.0));
+        bars.addSubview(&note(mtm, "The window laid out in a mirror: the sidebar, its window buttons and the hidden sidebar's edge on the right.", 324.0, 34.0));
         add_tab(mtm, &tabs, "Toolbar", &bars);
 
         // Passwords
@@ -747,12 +753,20 @@ impl AppDelegate {
                 Switch::FadeToday => s.fade_unloaded_today_tabs = on,
                 Switch::TidyTabs => s.tidy_tabs = on,
                 Switch::SearchSuggestions => s.search_suggestions = on,
+                Switch::SidebarOnRight => {
+                    s.sidebar_side = if on { ebrowser_core::settings::SidebarSide::Right } else { ebrowser_core::settings::SidebarSide::Left }
+                }
             }
         }
         self.save_settings();
         if matches!(switch, Switch::MoreFolderIcons | Switch::ShowLoadedTabsInClosedFolders | Switch::FadePinned | Switch::FadeToday | Switch::TidyTabs) {
             // A folder's emoji and Replace Folder show, or go, at once.
             self.reload_sidebar();
+        }
+        if switch == Switch::SidebarOnRight {
+            // The window laid out in a mirror at once (Cra's SidebarSide).
+            self.apply_sidebar_layout(false);
+            self.layout_panes();
         }
         if matches!(switch, Switch::AutoHideToolbar | Switch::AutoHidePeekBar | Switch::AutoHideLittleStrip) {
             // The bars float, or take their room again, at once.

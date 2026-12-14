@@ -19,6 +19,7 @@ use objc2_app_kit::{
 use objc2_foundation::NSTimer;
 
 use crate::AppDelegate;
+use objc2_app_kit::NSAutoresizingMaskOptions;
 use crate::ui::{self, rect};
 
 /// Arc's slide out.
@@ -38,7 +39,15 @@ pub struct FloatIvars {
     /// Under the backdrop: the page behind blurred, so the floating sidebar reads as glass.
     glass: RefCell<Option<Retained<objc2_app_kit::NSVisualEffectView>>>,
     clock: Instant,
+    /// ⌃Space brought it out at this time: it holds 3 s while the pointer stays off it (Cra's
+    /// revealHolds, #1094).
+    by_key: Cell<Option<f64>>,
+    /// Where macOS put the window's buttons, before a right-hand sidebar took them along.
+    lights_base: RefCell<Option<Vec<f64>>>,
 }
+
+/// Arc's hold for a ⌃Space reveal.
+const REVEAL_HOLD: f64 = 3.0;
 
 impl Default for FloatIvars {
     fn default() -> Self {
@@ -50,6 +59,8 @@ impl Default for FloatIvars {
             backdrop: RefCell::default(),
             glass: RefCell::default(),
             clock: Instant::now(),
+            by_key: Cell::new(None),
+            lights_base: RefCell::default(),
         }
     }
 }
@@ -77,6 +88,47 @@ fn window_buttons(window: &NSWindow, hidden: bool) {
 }
 
 impl AppDelegate {
+    /// Settings ▸ Sidebar on the right (Cra's SidebarSide, #464): the window laid out in a mirror.
+    pub(crate) fn sidebar_on_right(&self) -> bool {
+        self.ivars().settings.borrow().sidebar_side == ebrowser_core::settings::SidebarSide::Right
+    }
+
+    /// `r`, laid out for a left-hand sidebar in a content `width` wide, where it goes on this side.
+    pub(crate) fn on_side(&self, r: objc2_foundation::NSRect, width: f64) -> objc2_foundation::NSRect {
+        if self.sidebar_on_right() { rect(width - r.origin.x - r.size.width, r.origin.y, r.size.width, r.size.height) } else { r }
+    }
+
+    /// The window's buttons in the sidebar's top row, wherever it docks: on the right they go along
+    /// (Cra's positionTrafficLights). Full screen's are the system's.
+    pub(crate) fn place_window_buttons(&self) {
+        let (Some(window), Some(sidebar)) = (self.ivars().window.borrow().clone(), self.ivars().sidebar.borrow().clone()) else { return };
+        if self.full_screen() {
+            return;
+        }
+        let buttons: Vec<_> = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton]
+            .into_iter()
+            .filter_map(|b| window.standardWindowButton(b))
+            .collect();
+        if buttons.len() != 3 {
+            return;
+        }
+        let mut base = self.ivars().float.lights_base.borrow_mut();
+        let base = base.get_or_insert_with(|| buttons.iter().map(|b| b.frame().origin.x).collect());
+        let offset = if self.sidebar_on_right() {
+            let left_x = if self.sidebar_visible() { 0.0 } else { geometry::MARGIN };
+            (sidebar.frame().origin.x - left_x).max(0.0)
+        } else {
+            0.0
+        };
+        for (b, x) in buttons.iter().zip(base.iter()) {
+            let mut f = b.frame();
+            if (f.origin.x - (x + offset)).abs() > 0.5 {
+                f.origin.x = x + offset;
+                b.setFrameOrigin(f.origin);
+            }
+        }
+    }
+
     /// Whether this window docks its sidebar (windows.json's `sidebarVisible`).
     pub(crate) fn sidebar_visible(&self) -> bool {
         let Some(id) = self.ivars().window_id.get() else { return true };
@@ -122,9 +174,13 @@ impl AppDelegate {
         let out = !docked && self.ivars().float.out.get();
         // In full screen with the sidebar hidden, the page fills the screen (Cra's CardFill).
         let inset = if ebrowser_core::full_screen::page_fills_window(self.full_screen(), docked) { 0.0 } else { crate::PAGE_INSET };
+        let right = self.sidebar_on_right();
+        // On the right the sidebar keeps to the window's right edge as it resizes.
+        let side_mask = if right { NSAutoresizingMaskOptions::ViewHeightSizable | NSAutoresizingMaskOptions::ViewMinXMargin } else { NSAutoresizingMaskOptions::ViewHeightSizable };
+        sidebar.setAutoresizingMask(side_mask);
         if docked {
-            page_area.setFrame(rect(width, inset, (w - width - inset).max(0.0), (h - 2.0 * inset).max(0.0)));
-            sidebar.setFrame(rect(0.0, 0.0, width, h));
+            page_area.setFrame(self.on_side(rect(width, inset, (w - width - inset).max(0.0), (h - 2.0 * inset).max(0.0)), w));
+            sidebar.setFrame(self.on_side(rect(0.0, 0.0, width, h), w));
             content.addSubview_positioned_relativeTo(&sidebar, NSWindowOrderingMode::Below, Some(&page_area));
         } else {
             page_area.setFrame(rect(inset, inset, (w - 2.0 * inset).max(0.0), (h - 2.0 * inset).max(0.0)));
@@ -133,14 +189,19 @@ impl AppDelegate {
         }
         self.style_floating(&sidebar, !docked);
         let m = geometry::MARGIN;
-        let target = if docked {
-            rect(0.0, 0.0, width, h)
-        } else if out {
-            rect(m, m, width, h - 2.0 * m)
-        } else {
-            rect(tucked_x(width), m, width, h - 2.0 * m)
-        };
+        let target = self.on_side(
+            if docked {
+                rect(0.0, 0.0, width, h)
+            } else if out {
+                rect(m, m, width, h - 2.0 * m)
+            } else {
+                rect(tucked_x(width), m, width, h - 2.0 * m)
+            },
+            w,
+        );
+        let sliding = sidebar.clone();
         if animated && !docked {
+            let sidebar = sliding.clone();
             let duration = if out { REVEAL_DURATION } else { geometry::HIDE_DURATION };
             let block = RcBlock::new(move |ctx: NonNull<NSAnimationContext>| {
                 let ctx = unsafe { ctx.as_ref() };
@@ -155,10 +216,17 @@ impl AppDelegate {
             sidebar.setFrame(target);
         }
         window_buttons(&window, window_buttons_hidden(!docked && !out, self.full_screen(), self.leaving_full_screen()));
+        if !out {
+            self.ivars().float.by_key.set(None);
+        }
+        self.place_window_buttons();
         self.round_panes();
         self.layout_sidebar_header();
+        // The handle on the sidebar's edge, docked or out over the page (Cra's floating resize).
+        self.place_resize_handle(width);
         if let Some(handle) = self.ivars().drag.handle.borrow().as_ref() {
-            handle.setHidden(!docked || self.library_page().is_some());
+            handle.setHidden(!(docked || out) || self.library_page().is_some());
+            content.addSubview_positioned_relativeTo(handle, NSWindowOrderingMode::Above, Some(&sliding));
         }
         self.layout_panes();
         self.update_edge_watch();
@@ -246,7 +314,12 @@ impl AppDelegate {
         }
         let f = window.frame();
         let bounds = Frame { x: f.origin.x, y: f.origin.y, width: f.size.width, height: f.size.height };
-        let p = NSEvent::mouseLocation();
+        let mut p = NSEvent::mouseLocation();
+        let real = p;
+        // On the right, the pointer seen as in a mirror: the same left-hand rules hold.
+        if self.sidebar_on_right() {
+            p.x = 2.0 * f.origin.x + f.size.width - p.x;
+        }
         let now = self.ivars().float.clock.elapsed().as_secs_f64();
         let width = self.ivars().sidebar.borrow().as_ref().map_or(0.0, |s| s.frame().size.width);
         let out = self.ivars().float.out.get();
@@ -255,8 +328,8 @@ impl AppDelegate {
             // Only while ebrowser is in front, and the pointer is on this window, not another over it.
             let active = NSApplication::sharedApplication(self.mtm()).isActive();
             let on_window = || {
-                let inside = p.x >= f.origin.x && p.x <= f.origin.x + f.size.width;
-                !inside || NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(p, 0, self.mtm()) == window.windowNumber()
+                let inside = real.x >= f.origin.x && real.x <= f.origin.x + f.size.width;
+                !inside || NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(real, 0, self.mtm()) == window.windowNumber()
             };
             let in_strip = active && geometry::should_reveal(p.x, p.y, &bounds, false, margin) && on_window();
             let dwell = self.ivars().float.dwell.borrow_mut().sample(in_strip, now);
@@ -271,6 +344,21 @@ impl AppDelegate {
         }
         if !self.presentation().may_retract || self.sidebar_keeps_out() {
             return;
+        }
+        // A ⌃Space reveal holds while the pointer stays off it; once on it, the pointer decides.
+        if let Some(at) = self.ivars().float.by_key.get() {
+            let on_it = self.ivars().sidebar.borrow().as_ref().is_some_and(|s| {
+                let r = s.convertRect_toView(s.bounds(), None);
+                let r = window.convertRectToScreen(r);
+                real.x >= r.origin.x && real.x <= r.origin.x + r.size.width && real.y >= r.origin.y && real.y <= r.origin.y + r.size.height
+            });
+            if on_it {
+                self.ivars().float.by_key.set(None);
+            } else if now - at < REVEAL_HOLD {
+                return;
+            } else {
+                self.ivars().float.by_key.set(None);
+            }
         }
         let buttons = NSEvent::pressedMouseButtons();
         if geometry::should_hide(p.x, p.y, &bounds, width, buttons, false, margin) {
@@ -288,8 +376,8 @@ impl AppDelegate {
                 editor.is_some_and(|e| std::ptr::eq(Retained::as_ptr(&e).cast::<AnyObject>(), (&*r as *const objc2_app_kit::NSResponder).cast::<AnyObject>()))
             })
         });
-        // The Library lives in the sidebar: it stays out while the Library is open.
-        editing || self.is_dragging_row() || self.library_page().is_some()
+        // The Library lives in the sidebar: it stays out while the Library is open, or its edge is dragged.
+        editing || self.is_dragging_row() || self.library_page().is_some() || self.is_resizing_sidebar()
     }
 
     /// The sidebar out over the page while it is hidden, for what lives in it (the Library).
@@ -299,6 +387,48 @@ impl AppDelegate {
         }
         self.ivars().float.out.set(true);
         self.apply_sidebar_layout(true);
+    }
+
+    /// ⌃Space, Reveal Tab in Sidebar (Cra's revealSelectedTab): the open tab's folders opened and its
+    /// row scrolled into sight; with the sidebar hidden it slides out and holds 3 s, and a second
+    /// press while it holds sends it back.
+    pub(crate) fn reveal_tab_in_sidebar(&self) {
+        let Some(id) = self.ivars().selected.get() else { return };
+        if !self.sidebar_visible() && self.ivars().float.out.get() && self.ivars().float.by_key.get().is_some() {
+            self.ivars().float.by_key.set(None);
+            self.ivars().float.out.set(false);
+            self.apply_sidebar_layout(true);
+            return;
+        }
+        let row = self.with_doc(|d| d.split_containing(id).map_or(id, |s| s.id));
+        let (chain, space, pinned) = self.with_doc(|d| {
+            let space = d.space_of_item(row);
+            let pinned = matches!(d.root_container(row), Some(ebrowser_core::ContainerKind::Pinned { .. }));
+            (d.folder_chain(row), space, pinned)
+        });
+        {
+            let doc_items: Vec<_> = self.with_doc(|d| chain.iter().filter_map(|f| d.item(*f).cloned()).collect());
+            let mut prefs = self.ivars().prefs.borrow_mut();
+            for f in &doc_items {
+                prefs.set_expanded(f, true);
+            }
+            if pinned && let Some(space) = space {
+                prefs.collapsed_pinned_spaces.remove(&space);
+            }
+        }
+        self.save_windows();
+        if self.library_page().is_some() {
+            self.close_library();
+        }
+        if !self.sidebar_visible() {
+            self.ivars().float.by_key.set(Some(self.ivars().float.clock.elapsed().as_secs_f64()));
+            if !self.ivars().float.out.get() {
+                self.ivars().float.out.set(true);
+                self.apply_sidebar_layout(true);
+            }
+        }
+        self.reload_sidebar();
+        self.scroll_row_into_sight(row);
     }
 
     /// The floating ground follows the space's colours.

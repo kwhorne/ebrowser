@@ -303,8 +303,16 @@ impl AppDelegate {
     /// The frame where the handle for a sidebar `width` wide goes, in the window's content.
     fn handle_frame(&self, width: f64) -> Option<NSRect> {
         let window = self.ivars().window.borrow().clone()?;
-        let h = window.contentView()?.bounds().size.height;
-        Some(rect(width - HANDLE / 2.0, 0.0, HANDLE, (h - crate::TITLEBAR_INSET).max(0.0)))
+        let bounds = window.contentView()?.bounds();
+        let (w, h) = (bounds.size.width, bounds.size.height);
+        let r = if self.sidebar_visible() {
+            rect(width - HANDLE / 2.0, 0.0, HANDLE, (h - crate::TITLEBAR_INSET).max(0.0))
+        } else {
+            // Out over the page: on the floating sidebar's own edge, inside its margin.
+            let m = ebrowser_core::floating::geometry::MARGIN;
+            rect(m + width - HANDLE / 2.0, m, HANDLE, (h - 2.0 * m - crate::TITLEBAR_INSET).max(0.0))
+        };
+        Some(self.on_side(r, w))
     }
 
     /// Puts the resize handle on the sidebar's edge.
@@ -314,12 +322,19 @@ impl AppDelegate {
         let handle = ResizeHandle::new(self.mtm(), frame);
         handle.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable);
         content.addSubview(&handle);
+        handle.setHidden(!self.sidebar_visible());
         *self.ivars().drag.handle.borrow_mut() = Some(handle);
     }
 
     pub(crate) fn place_resize_handle(&self, width: f64) {
         let frame = self.handle_frame(width);
         if let (Some(handle), Some(frame)) = (self.ivars().drag.handle.borrow().as_ref(), frame) {
+            let mask = if self.sidebar_on_right() {
+                objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable | objc2_app_kit::NSAutoresizingMaskOptions::ViewMinXMargin
+            } else {
+                objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable
+            };
+            handle.setAutoresizingMask(mask);
             handle.setFrame(frame);
             if let Some(w) = handle.window() {
                 w.invalidateCursorRectsForView(handle);
@@ -328,6 +343,11 @@ impl AppDelegate {
     }
 
     // MARK: Resizing
+
+    /// The sidebar's edge is held.
+    pub(crate) fn is_resizing_sidebar(&self) -> bool {
+        self.ivars().drag.resizing.borrow().is_some()
+    }
 
     fn sidebar_resize_began(&self, x: f64) -> bool {
         // The Library keeps its own width.
@@ -346,11 +366,12 @@ impl AppDelegate {
             let Some(r) = resizing.as_mut() else { return };
             let now = Instant::now();
             let dt = now.duration_since(r.last_time).as_secs_f64().max(1.0 / 240.0);
-            let speed = (x - r.last_x) / dt;
+            // On the right the sidebar widens as the pointer goes left (Cra's place(dx:)).
+            let sign = if self.sidebar_on_right() { -1.0 } else { 1.0 };
+            let speed = sign * (x - r.last_x) / dt;
             r.last_x = x;
             r.last_time = now;
-            // ebrowser cannot hide its sidebar yet: under Arc's hiding width it stays at the narrowest.
-            match r.resize.update(x - r.start_x, speed) {
+            match r.resize.update(sign * (x - r.start_x), speed) {
                 ResizeOutcome::Width(w) => {
                     r.width = w;
                     Some(w)
@@ -360,7 +381,9 @@ impl AppDelegate {
         };
         match width {
             Some(width) => self.sidebar_resize_to(width, false),
-            // Under Arc's hiding width the sidebar goes, at the width it had.
+            // Under Arc's hiding width a docked sidebar goes, at the width it had; one already out
+            // over the page stays at the narrowest.
+            None if !self.sidebar_visible() => self.sidebar_resize_to(width::clamped(0.0), false),
             None => {
                 let Some(r) = self.ivars().drag.resizing.borrow_mut().take() else { return };
                 self.sidebar_resize_to(r.start_width, true);

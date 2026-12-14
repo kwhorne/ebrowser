@@ -304,6 +304,15 @@ define_class!(
 
         /// A window lost the keys: a Little Window's "Open in" menu closes, as a click elsewhere
         /// closes Arc's.
+        /// AppKit lays the title bar out again as the window resizes: a right-hand sidebar's
+        /// window buttons go back to it.
+        #[unsafe(method(windowDidResize:))]
+        fn window_did_resize(&self, _note: &NSNotification) {
+            if self.sidebar_on_right() {
+                self.place_window_buttons();
+            }
+        }
+
         #[unsafe(method(windowDidResignKey:))]
         fn window_did_resign_key(&self, notification: &NSNotification) {
             if let Some(window) = notification.object().and_then(|o| o.downcast::<objc2_app_kit::NSWindow>().ok()) {
@@ -719,6 +728,12 @@ define_class!(
             if let Some(id) = ui::marked_id(sender) {
                 self.folder_picks(id);
             }
+        }
+
+        /// ⌃Space.
+        #[unsafe(method(revealTab:))]
+        fn reveal_tab(&self, _sender: Option<&AnyObject>) {
+            self.reveal_tab_in_sidebar();
         }
 
         #[unsafe(method(sharePicked:))]
@@ -1923,14 +1938,21 @@ impl AppDelegate {
         let (w, h) = (content.bounds().size.width, content.bounds().size.height);
         let mut f = sidebar.frame();
         f.size.width = width;
-        // Hidden and tucked away left of the window: it stays wholly off as it widens.
-        if !self.sidebar_visible() && !self.ivars().float.out.get() {
-            f.origin.x = floating::tucked_x(width);
-        }
-        sidebar.setFrame(f);
+        let m = ebrowser_core::floating::geometry::MARGIN;
+        // Laid out as on the left, then mirrored for a right-hand sidebar. Hidden and tucked away,
+        // it stays wholly off as it widens.
+        f.origin.x = if self.sidebar_visible() {
+            0.0
+        } else if self.ivars().float.out.get() {
+            m
+        } else {
+            floating::tucked_x(width)
+        };
+        sidebar.setFrame(self.on_side(f, w));
         if self.sidebar_visible() {
-            page_area.setFrame(rect(width, PAGE_INSET, (w - width - PAGE_INSET).max(0.0), (h - 2.0 * PAGE_INSET).max(0.0)));
+            page_area.setFrame(self.on_side(rect(width, PAGE_INSET, (w - width - PAGE_INSET).max(0.0), (h - 2.0 * PAGE_INSET).max(0.0)), w));
         }
+        self.place_window_buttons();
         // The sidebar's own parts span it.
         let inner = width - 16.0;
         let resize = |view: &NSView, x: f64, w: f64| {
@@ -1956,8 +1978,8 @@ impl AppDelegate {
         }
         self.place_resize_handle(width);
         if let Some(handle) = self.ivars().drag.handle.borrow().as_ref() {
-            // Only on a docked sidebar, as apply_sidebar_layout has it.
-            handle.setHidden(!self.sidebar_visible() || self.library_page().is_some());
+            // On a docked sidebar or one out over the page, as apply_sidebar_layout has it.
+            handle.setHidden(!(self.sidebar_visible() || self.ivars().float.out.get()) || self.library_page().is_some());
         }
         self.layout_sidebar_header();
     }
@@ -2921,6 +2943,7 @@ impl AppDelegate {
         let up = char::from_u32(0xF700).map(String::from).unwrap_or_default();
         add_item(mtm, &tabs, "Next Tab", Some(sel!(nextTab:)), &down, cmd | NSEventModifierFlags::Option);
         add_item(mtm, &tabs, "Previous Tab", Some(sel!(previousTab:)), &up, cmd | NSEventModifierFlags::Option);
+        add_item(mtm, &tabs, "Reveal Tab in Sidebar", Some(sel!(revealTab:)), " ", NSEventModifierFlags::Control);
         add_item(mtm, &tabs, "Next Recent Tab", Some(sel!(recentTab:)), "\t", NSEventModifierFlags::Control);
         add_item(mtm, &tabs, "Previous Recent Tab", Some(sel!(recentTabBackward:)), "\t", NSEventModifierFlags::Control | NSEventModifierFlags::Shift);
         let go_to = submenu(mtm, &tabs, "Go to Tab");

@@ -246,8 +246,16 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       typing in its address field, and goes back after; a window with no tab holds it out
 - [x] Floating sidebar: comes out on a spring that overshoots a little and settles, over glass
       (the page behind blurred under the space's colour)
-- [ ] Floating sidebar: its own resize handle, ⌃Space reveal,
-      sidebar on the right, slide over a full-screen page
+- [x] Floating sidebar: its own resize handle on its edge (it stays out while dragged and stops at
+      the narrowest instead of hiding); Reveal Tab in Sidebar (⌃Space, Cra's revealSelectedTab):
+      the open tab's folders opened and its row scrolled into sight, a hidden sidebar out for 3 s
+      while the pointer stays off it, a second press sending it back
+- [x] Settings ▸ Toolbar ▸ Sidebar on the right (Cra's SidebarSide, GitHub #464): the window in a
+      mirror, the window's buttons in the sidebar's top row, the hidden sidebar's edge, its
+      floating slide and the resize drag on the right
+- [ ] Floating sidebar over a page in full screen (⌘S over a video): WebKit shows an element in
+      full screen in a window of its own, which the sidebar cannot go over; Cra's ⌃Space key ring
+      (moving between rows with the arrow keys)
 - [ ] Theme editor, hover fills, grain texture, Peek of closed folders
 - [x] Command bar (⌘T new tab, ⌘L current tab, "New Tab" row): Cra's scoring, ranking, dedupe,
       inline and typed-site completion, learned picks; open tabs, archive, history, popular sites,

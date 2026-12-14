@@ -590,6 +590,14 @@ impl AppDelegate {
         self.ivars().sidebar_rows.borrow().planned.iter().filter(|r| matches!(r.row.kind, RowKind::Tab | RowKind::Split)).map(|r| r.row.id).collect()
     }
 
+    /// Scrolls the list so the row of `id` is in sight, a row's height of room around it.
+    pub(crate) fn scroll_row_into_sight(&self, id: Id) {
+        let top = self.ivars().sidebar_rows.borrow().planned.iter().find(|r| r.row.id == id).map(|r| r.top);
+        let (Some(top), Some(list)) = (top, self.ivars().sidebar_list.borrow().clone()) else { return };
+        let w = list.frame().size.width;
+        list.scrollRectToVisible(crate::ui::rect(0.0, (top - ROW_HEIGHT).max(0.0), w, 3.0 * ROW_HEIGHT));
+    }
+
     pub(crate) fn listed_tabs(&self) -> Vec<Id> {
         self.ivars().sidebar_rows.borrow().planned.iter().filter(|r| r.row.kind == RowKind::Tab).map(|r| r.row.id).collect()
     }

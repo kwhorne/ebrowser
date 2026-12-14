@@ -681,6 +681,20 @@ impl AppDelegate {
             self.open_little_window(Some(&url), None);
             return true;
         }
+        // ⌥-click (or ⌘⌥) opens the link in Split View beside the page, as in Arc (Cra's LinkSplitClick).
+        if ebrowser_core::split_layouts::link_opens_split(&url, shift, control, option, command) {
+            self.open_link_in_pane(tab, &url);
+            return true;
+        }
+        // A middle click in a pane of a split adds a pane, with Links ▸ "Middle-click a link in a
+        // split to add a pane" on (Cra's own).
+        let panes = self.with_doc(|d| d.pane_tabs(tab).len());
+        if unsafe { action.buttonNumber() } == 2
+            && ebrowser_core::split_layouts::middle_click_adds_pane(&url, settings.split_middle_click_adds_pane, panes, self.pane_limit(), shift || control || option || command)
+        {
+            self.open_link_in_pane(tab, &url);
+            return true;
+        }
         if command || option || control {
             return false;
         }

@@ -10,6 +10,7 @@ use std::ptr::NonNull;
 use block2::RcBlock;
 use ebrowser_core::sidebar::SplitOrientation;
 use ebrowser_core::split::{PaneLayout, pane_limit};
+use ebrowser_core::split_layouts::{Arranged, Divider, GridLayout, StackLayout, arranged_panes};
 use ebrowser_core::{Id, Timestamp};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -23,8 +24,34 @@ use crate::ui::{self, rect};
 /// Arc's pane corners.
 const CORNER: f64 = 10.0;
 
-/// A divider drag: its index, where it began and the panes' shares then.
-type DividerDrag = (usize, f64, Vec<(Id, f64)>);
+/// How a split's panes sit: one row or column, stacks, or a grid.
+#[derive(Clone)]
+pub(crate) enum Shape {
+    Panes(PaneLayout),
+    Stacks(StackLayout),
+    Grid(GridLayout),
+}
+
+impl Shape {
+    pub(crate) fn arranged(&self) -> Arranged {
+        match self {
+            Shape::Panes(l) => arranged_panes(l),
+            Shape::Stacks(l) => l.compute(),
+            Shape::Grid(l) => l.compute(),
+        }
+    }
+
+    fn ids(&self) -> Vec<Id> {
+        match self {
+            Shape::Panes(l) => l.panes.iter().map(|(id, _)| *id).collect(),
+            Shape::Stacks(l) => l.stacks.order(),
+            Shape::Grid(l) => l.ids.clone(),
+        }
+    }
+}
+
+/// A divider drag: which divider, where it began and the shape then.
+type DividerDrag = (Divider, f64, Shape);
 
 #[derive(Default)]
 pub struct SplitIvars {
@@ -223,35 +250,55 @@ impl AppDelegate {
         self.with_doc(|d| d.split_containing(tab).and_then(|s| s.split()).map(|s| s.orientation)).unwrap_or_default()
     }
 
-    /// The panes on screen with their stored shares.
-    fn pane_layout(&self) -> Option<(PaneLayout, Option<Id>)> {
+    /// The panes on screen as they sit: stacks with Links ▸ "Stack panes in a split" on and a
+    /// split stacked, a grid with "Show four panes as a grid" on and four or more, else a row or
+    /// a column with their stored shares.
+    pub(crate) fn pane_shape(&self) -> Option<(Shape, Option<Id>)> {
         let area = self.ivars().page_area.borrow().clone()?;
         let shown = self.ivars().split.shown.borrow().clone();
         let first = *shown.first()?;
-        let (split, orientation, stored) = self.with_doc(|d| {
+        let (split, data) = self.with_doc(|d| {
             let s = d.split_containing(first);
-            (s.map(|s| s.id), s.and_then(|s| s.split()).map(|s| s.orientation).unwrap_or_default(), s.and_then(|s| s.split()).map(|s| s.width_factors.clone()).unwrap_or_default())
+            (s.map(|s| s.id), s.and_then(|s| s.split()).cloned())
         });
-        let factors = PaneLayout::normalized_factors(&shown, &stored);
+        let data = data.unwrap_or_default();
         let size = area.bounds().size;
+        let scale = area.window().map_or(2.0, |w| w.backingScaleFactor());
+        let (stacks_on, grid_on) = {
+            let s = self.ivars().settings.borrow();
+            (s.split_stacks, s.split_grid)
+        };
+        if stacks_on && let Some(stacks) = data.stacks.as_ref().map(|st| st.pruned(&shown)).filter(|st| st.is_stacked()) {
+            let mut l = StackLayout::new(&shown, &stacks, data.orientation, size.width, size.height);
+            l.scale = scale;
+            return Some((Shape::Stacks(l), split));
+        }
+        if GridLayout::applies(shown.len(), grid_on) {
+            let mut l = GridLayout::new(&shown, data.orientation, size.width, size.height, data.grid.clone().unwrap_or_default());
+            l.scale = scale;
+            return Some((Shape::Grid(l), split));
+        }
+        let factors = PaneLayout::normalized_factors(&shown, &data.width_factors);
         let panes = shown.iter().map(|id| (*id, factors.get(id).copied().unwrap_or(0.0))).collect();
-        let mut layout = PaneLayout::new(panes, orientation, size.width, size.height);
-        layout.scale = area.window().map_or(2.0, |w| w.backingScaleFactor());
-        Some((layout, split))
+        let mut layout = PaneLayout::new(panes, data.orientation, size.width, size.height);
+        layout.scale = scale;
+        Some((Shape::Panes(layout), split))
     }
 
     /// Puts the panes and dividers where the layout says, and rings the focused pane.
     pub(crate) fn layout_panes(&self) {
-        let Some((layout, _)) = self.pane_layout() else { return };
-        let result = layout.compute();
+        let Some((shape, _)) = self.pane_shape() else { return };
+        let arranged = shape.arranged();
+        let result = &arranged.layout;
+        let ids = shape.ids();
         let selected = self.ivars().selected.get();
-        let several = layout.panes.len() > 1;
+        let several = ids.len() > 1;
         let pages = self.ivars().pages.borrow();
         let area = self.ivars().page_area.borrow().clone();
         // A page in its own full screen is in WebKit's window until it is back: left alone.
         let here = |page: &&Retained<objc2_web_kit::WKWebView>| unsafe { page.superview() }.is_some_and(|s| area.as_deref() == Some(&*s));
-        let radius = ebrowser_core::full_screen::page_corner_radius(self.full_screen(), self.sidebar_visible(), layout.panes.len(), CORNER);
-        for (id, _) in &layout.panes {
+        let radius = ebrowser_core::full_screen::page_corner_radius(self.full_screen(), self.sidebar_visible(), ids.len(), CORNER);
+        for id in &ids {
             if let (Some(page), Some(f)) = (pages.get(id).filter(here), result.frames.get(id)) {
                 // Under its bar, when the toolbar shows.
                 page.setFrame(self.place_toolbar(*id, rect(f.x, f.y, f.width, f.height), radius));
@@ -269,6 +316,8 @@ impl AppDelegate {
             (Some(ring), None) => ring.setHidden(true),
             _ => {}
         }
+        // A stack or a grid has dividers of its own: as many as it has gaps, each knowing its way.
+        self.match_dividers(&arranged);
         for (divider, gap) in self.ivars().split.dividers.borrow().iter().zip(&result.gaps) {
             divider.setFrame(rect(gap.x, gap.y, gap.width, gap.height));
             if let Some(w) = divider.window() {
@@ -280,17 +329,50 @@ impl AppDelegate {
 
     // MARK: Dividers
 
+    /// One divider view per gap, each with its index and the way it moves.
+    fn match_dividers(&self, arranged: &Arranged) {
+        let Some(area) = self.ivars().page_area.borrow().clone() else { return };
+        let mut dividers = self.ivars().split.dividers.borrow_mut();
+        let wanted: Vec<(usize, bool)> = arranged.dividers.iter().enumerate().map(|(i, d)| (i, d.axis == SplitOrientation::Horizontal)).collect();
+        let have: Vec<(usize, bool)> = dividers.iter().map(|d| d.ivars().get()).collect();
+        if have == wanted {
+            return;
+        }
+        for d in dividers.drain(..) {
+            d.removeFromSuperview();
+        }
+        let mtm = self.mtm();
+        for (i, horizontal) in wanted {
+            let d = SplitDivider::new(mtm, i, horizontal);
+            area.addSubview(&d);
+            dividers.push(d);
+        }
+    }
+
     fn split_divider_began(&self, index: usize, start: f64) {
-        let Some((layout, _)) = self.pane_layout() else { return };
-        *self.ivars().split.drag.borrow_mut() = Some((index, start, layout.panes));
+        let Some((shape, _)) = self.pane_shape() else { return };
+        let Some(divider) = shape.arranged().dividers.get(index).copied() else { return };
+        *self.ivars().split.drag.borrow_mut() = Some((divider, start, shape));
     }
 
     fn split_divider_moved(&self, at: f64) {
-        let Some((index, start, panes)) = self.ivars().split.drag.borrow().clone() else { return };
-        let Some((mut layout, Some(split))) = self.pane_layout() else { return };
-        layout.panes = panes;
-        let (factors, _) = layout.dragging(index, at - start);
-        self.with_doc(|d| d.set_split_width_factors(split, factors));
+        let Some((divider, start, shape)) = self.ivars().split.drag.borrow().clone() else { return };
+        let Some((_, Some(split))) = self.pane_shape() else { return };
+        let delta = at - start;
+        match shape {
+            Shape::Panes(layout) => {
+                let (factors, _) = layout.dragging(divider.index, delta);
+                self.with_doc(|d| d.set_split_width_factors(split, factors));
+            }
+            Shape::Stacks(layout) => {
+                let (stacks, _) = layout.dragging(divider, delta);
+                self.with_doc(|d| d.set_split_stacks(split, Some(stacks)));
+            }
+            Shape::Grid(layout) => {
+                let (grid, _) = layout.dragging(divider, delta);
+                self.with_doc(|d| d.set_split_grid(split, Some(grid)));
+            }
+        }
         self.layout_panes();
     }
 
@@ -300,14 +382,44 @@ impl AppDelegate {
         }
     }
 
+    /// Lays the split of `pane` out as `preset`, `pane` the big one.
+    pub(crate) fn apply_split_layout(&self, pane: Id, preset: ebrowser_core::split_layouts::LayoutPreset) {
+        let Some(split) = self.with_doc(|d| d.split_containing(pane).map(|s| s.id)) else { return };
+        self.with_doc(|d| d.apply_split_preset(split, preset, Some(pane)));
+        self.save();
+        self.split_changed(pane);
+    }
+
+    /// `a` and `b` trade places, keeping the places' sizes.
+    pub(crate) fn swap_panes(&self, a: Id, b: Id) {
+        if self.with_doc(|d| d.swap_panes(a, b)) {
+            self.save();
+            self.split_changed(a);
+        }
+    }
+
+    /// The split of `pane` changed its order or shape: shown again, the sidebar's row too.
+    fn split_changed(&self, pane: Id) {
+        if self.ivars().split.shown.borrow().contains(&pane) {
+            // Its panes in their new order.
+            self.ivars().split.shown.borrow_mut().clear();
+            if let Some(tab) = self.ivars().selected.get() {
+                self.show_panes(tab);
+            }
+        }
+        self.reload_sidebar();
+    }
+
     // MARK: Focus
 
     /// Watches clicks in the window: one in another pane focuses it.
     pub(crate) fn watch_pane_clicks(&self) {
         let block = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
             let e = unsafe { event.as_ref() };
-            if let Some(app) = MainThreadMarker::new().and_then(app_delegate) {
-                app.pane_clicked(e);
+            if let Some(app) = MainThreadMarker::new().and_then(app_delegate)
+                && app.pane_clicked(e)
+            {
+                return std::ptr::null_mut();
             }
             event.as_ptr()
         });
@@ -315,26 +427,108 @@ impl AppDelegate {
         *self.ivars().split.monitor.borrow_mut() = monitor;
     }
 
-    fn pane_clicked(&self, event: &NSEvent) {
+    /// True: the press was taken (a pane dragged by its bar).
+    fn pane_clicked(&self, event: &NSEvent) -> bool {
         if event.window(self.mtm()).as_deref() == self.ivars().window.borrow().as_deref() {
             self.note_click(event.locationInWindow());
         }
         let shown = self.ivars().split.shown.borrow().clone();
         if shown.len() < 2 {
-            return;
+            return false;
         }
-        let Some(area) = self.ivars().page_area.borrow().clone() else { return };
+        let Some(area) = self.ivars().page_area.borrow().clone() else { return false };
         if event.window(self.mtm()).as_deref() != area.window().as_deref() {
-            return;
+            return false;
         }
         // The view the click lands on: a card, the Peek, the command bar or the floating sidebar
         // over a pane takes its own click, and the pane is not focused under it.
-        let Some(content) = area.window().and_then(|w| w.contentView()) else { return };
-        let Some(target) = content.hitTest(event.locationInWindow()) else { return };
+        let Some(content) = area.window().and_then(|w| w.contentView()) else { return false };
+        let Some(target) = content.hitTest(event.locationInWindow()) else { return false };
+        // A pane's bar, off its buttons: dragged onto another pane, the two trade places.
+        if let Some(pane) = self.pane_of_bar(&target).filter(|p| shown.contains(p)) {
+            self.drag_pane(pane, event, &area, &target);
+            return true;
+        }
         let pages = self.ivars().pages.borrow().clone();
         let hit = shown.into_iter().find(|id| pages.get(id).is_some_and(|page| target.isDescendantOf(page)));
         if let Some(tab) = hit.filter(|t| Some(*t) != self.ivars().selected.get()) {
             self.select(tab);
+        }
+        false
+    }
+
+    /// Cra's SplitDropRegionView: an empty pane where a dragged tab or pane would land, the
+    /// window's ground showing through, a faint edge and, with a label, a pill saying where the
+    /// page goes ("Add Bottom Split"). It takes no clicks.
+    pub(crate) fn drop_region(&self, frame: NSRect, text: Option<&str>) -> Retained<objc2_app_kit::NSBox> {
+        let mtm = self.mtm();
+        let p = self.palette();
+        let edge = if p.is_dark { ebrowser_core::palette::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.10 } } else { ebrowser_core::palette::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.08 } };
+        let region = ui::fill_box(mtm, frame, Some(ebrowser_core::palette::Rgba { a: 1.0, ..p.ground }), CORNER);
+        region.setBorderWidth(1.0);
+        region.setBorderColor(&ui::ns_color(edge));
+        if let (Some(text), Some(content)) = (text, region.contentView()) {
+            let font = objc2_app_kit::NSFont::systemFontOfSize_weight(13.0, unsafe { objc2_app_kit::NSFontWeightMedium });
+            let ink = if p.is_dark { ebrowser_core::palette::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } } else { ebrowser_core::palette::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } };
+            let label = ui::label(mtm, text, &font, &ui::ns_color(ink));
+            label.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+            let size = label.fittingSize();
+            let (h, w) = ((size.height + 12.0).ceil(), (frame.size.width - 16.0).min(size.width.ceil() + 26.0));
+            // Hidden while the region is too small to hold it.
+            if w >= 60.0 && frame.size.height >= h + 8.0 {
+                let fill = if p.is_dark { ebrowser_core::palette::Rgba { r: 0.22, g: 0.22, b: 0.22, a: 0.92 } } else { ebrowser_core::palette::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.92 } };
+                let pill = ui::fill_box(mtm, rect(((frame.size.width - w) / 2.0).round(), ((frame.size.height - h) / 2.0).round(), w, h), Some(fill), h / 2.0);
+                label.setFrame(rect(12.0, (h - size.height) / 2.0, w - 24.0, size.height));
+                if let Some(pc) = pill.contentView() {
+                    pc.addSubview(&label);
+                }
+                content.addSubview(&pill);
+            }
+        }
+        region
+    }
+
+    /// A pane's bar pressed: moved past a few points it carries the pane, and each time the
+    /// pointer crosses into another pane the two trade places at once, so the dragged pane lands
+    /// under the pointer (Cra's movePane, SplitPaneSwap). A press that never moved focuses it.
+    fn drag_pane(&self, pane: Id, event: &NSEvent, area: &NSView, pressed: &NSView) {
+        use ebrowser_core::split_layouts::{SWAP_DRAG_THRESHOLD, swap_target};
+        let Some(window) = area.window() else { return };
+        let start = event.locationInWindow();
+        let mask = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
+        let mut moved = false;
+        loop {
+            let next = crate::drag::next_event(&window, mask);
+            let released = next.as_ref().is_some_and(|e| e.r#type() == NSEventType::LeftMouseUp) || (next.is_none() && crate::drag::left_button_up());
+            let at = window.mouseLocationOutsideOfEventStream();
+            if !moved && (at.x - start.x).hypot(at.y - start.y) > SWAP_DRAG_THRESHOLD {
+                moved = true;
+                NSCursor::closedHandCursor().set();
+            }
+            if moved {
+                let p = area.convertPoint_fromView(at, None);
+                let frames = self.pane_shape().map(|(s, _)| s.arranged().layout.frames).unwrap_or_default();
+                if let Some(other) = swap_target((p.x, p.y), pane, &frames) {
+                    self.swap_panes(pane, other);
+                }
+            }
+            if released {
+                break;
+            }
+        }
+        NSCursor::arrowCursor().set();
+        if moved {
+            return;
+        }
+        if let Some(button) = pressed.downcast_ref::<objc2_app_kit::NSButton>() {
+            // The address's own click: the command bar on its page.
+            unsafe { button.performClick(None) };
+        } else if event.clickCount() == 2 {
+            if let Some(window) = area.window() {
+                crate::toolbar::title_double_click(&window);
+            }
+        } else if Some(pane) != self.ivars().selected.get() {
+            self.select(pane);
         }
     }
 
@@ -354,6 +548,18 @@ impl AppDelegate {
     /// A page chosen for a new pane.
     pub(crate) fn open_in_new_pane(&self, url: &str) {
         let Some(tab) = self.ivars().selected.get() else { return self.open_tab(url) };
+        let limit = self.pane_limit();
+        match self.with_doc(|d| d.add_pane(tab, url, limit, Timestamp::now())) {
+            Some(pane) => {
+                self.save();
+                self.select(pane);
+            }
+            None => self.open_tab(url),
+        }
+    }
+
+    /// A link opened in Split View beside `tab`'s page; a full split opens it as a tab instead.
+    pub(crate) fn open_link_in_pane(&self, tab: Id, url: &str) {
         let limit = self.pane_limit();
         match self.with_doc(|d| d.add_pane(tab, url, limit, Timestamp::now())) {
             Some(pane) => {

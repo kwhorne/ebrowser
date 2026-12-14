@@ -58,10 +58,14 @@ pub enum Switch {
     CommandBarCurrentSpaceOnly = 19,
     StartOnNewTab = 20,
     HttpsOnly = 21,
+    SplitMiddleClick = 22,
+    SplitMorePanes = 23,
+    SplitGrid = 24,
+    SplitStacks = 25,
 }
 
 impl Switch {
-    const ALL: [Switch; 21] = [
+    const ALL: [Switch; 25] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -83,6 +87,10 @@ impl Switch {
         Switch::CommandBarCurrentSpaceOnly,
         Switch::StartOnNewTab,
         Switch::HttpsOnly,
+        Switch::SplitMiddleClick,
+        Switch::SplitMorePanes,
+        Switch::SplitGrid,
+        Switch::SplitStacks,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -564,6 +572,13 @@ impl AppDelegate {
         links.addSubview(&heading(mtm, "New Tabs", 300.0));
         links.addSubview(&checkbox(mtm, "Open background tabs below the current tab", settings.background_tabs_below_current, Switch::BackgroundTabsBelow as isize, target, sel!(settingsToggle:), 328.0));
         links.addSubview(&note(mtm, "A link you ⌘-click goes right below the tab it came from, after the ones that tab opened before. Off, it goes where new tabs go. A page's own new tab in front always goes below it.", 352.0, 34.0));
+        // Cra's own (GitHub #498, Discussion #1050), not in Arc.
+        links.addSubview(&heading(mtm, "Split View", 400.0));
+        links.addSubview(&checkbox(mtm, "Middle-click a link in a split to add a pane", settings.split_middle_click_adds_pane, Switch::SplitMiddleClick as isize, target, sel!(settingsToggle:), 428.0));
+        links.addSubview(&checkbox(mtm, "More than four panes in a split", settings.split_more_panes, Switch::SplitMorePanes as isize, target, sel!(settingsToggle:), 456.0));
+        links.addSubview(&checkbox(mtm, "Show four panes as a grid", settings.split_grid, Switch::SplitGrid as isize, target, sel!(settingsToggle:), 484.0));
+        links.addSubview(&checkbox(mtm, "Stack panes in a split", settings.split_stacks, Switch::SplitStacks as isize, target, sel!(settingsToggle:), 512.0));
+        links.addSubview(&note(mtm, "A tab dropped on a pane's top or bottom edge goes above or below that pane, and a split's menu offers its layouts. A split holds up to eight panes with more panes on; a grid shows four two by two.", 536.0, 34.0));
         add_tab(mtm, &tabs, "Links", &links);
 
         // Profiles (Arc's pane)
@@ -771,6 +786,10 @@ impl AppDelegate {
                 Switch::CommandBarCurrentSpaceOnly => s.command_bar_current_space_only = on,
                 Switch::StartOnNewTab => s.start_on_new_tab = on,
                 Switch::HttpsOnly => s.https_only = on,
+                Switch::SplitMiddleClick => s.split_middle_click_adds_pane = on,
+                Switch::SplitMorePanes => s.split_more_panes = on,
+                Switch::SplitGrid => s.split_grid = on,
+                Switch::SplitStacks => s.split_stacks = on,
                 Switch::SidebarOnRight => {
                     s.sidebar_side = if on { ebrowser_core::settings::SidebarSide::Right } else { ebrowser_core::settings::SidebarSide::Left }
                 }
@@ -779,6 +798,11 @@ impl AppDelegate {
         self.save_settings();
         if matches!(switch, Switch::MoreFolderIcons | Switch::ShowLoadedTabsInClosedFolders | Switch::FadePinned | Switch::FadeToday | Switch::TidyTabs) {
             // A folder's emoji and Replace Folder show, or go, at once.
+            self.reload_sidebar();
+        }
+        if matches!(switch, Switch::SplitGrid | Switch::SplitStacks) {
+            // The split on screen takes its new shape, and its row's menu its layouts.
+            self.layout_panes();
             self.reload_sidebar();
         }
         if switch == Switch::SidebarOnRight {

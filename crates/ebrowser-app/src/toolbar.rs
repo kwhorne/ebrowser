@@ -28,10 +28,56 @@ use ebrowser_core::toolbar::{self, Composition, Item, Kind, Pane, auto_hide};
 use crate::AppDelegate;
 use crate::ui::{self, FlippedView, rect};
 
+objc2::define_class!(
+    /// A pane's bar. It lies in the hidden title bar's band, so macOS would move the window on a
+    /// press there; it moves the window itself instead, or in a split carries its pane (the press
+    /// is taken by the split's monitor first), and a double click on it zooms the window as macOS
+    /// is set to (Cra's PaneToolbarView).
+    #[unsafe(super(FlippedView, NSView, objc2_app_kit::NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[name = "EBPaneBar"]
+    pub struct PaneBar;
+
+    impl PaneBar {
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let Some(window) = self.window() else { return };
+            if event.clickCount() == 2 {
+                title_double_click(&window);
+            } else {
+                window.performWindowDragWithEvent(event);
+            }
+        }
+    }
+);
+
+impl PaneBar {
+    pub fn new(mtm: MainThreadMarker, frame: objc2_foundation::NSRect) -> Retained<Self> {
+        unsafe { objc2::msg_send![<Self as objc2::MainThreadOnly>::alloc(mtm), initWithFrame: frame] }
+    }
+}
+
+/// A double click on the window's top: zoom, minimize or nothing, as System Settings ▸ Desktop &
+/// Dock ▸ "Double-click a window's title bar to" says (AppleActionOnDoubleClick).
+pub(crate) fn title_double_click(window: &NSWindow) {
+    let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
+    let action = defaults.stringForKey(&NSString::from_str("AppleActionOnDoubleClick")).map(|s| s.to_string());
+    match action.as_deref() {
+        Some("Minimize") => window.miniaturize(None),
+        Some("None") => {}
+        _ => window.zoom(None),
+    }
+}
+
 #[derive(Default)]
 pub struct ToolbarIvars {
     /// The shown panes' bars.
-    bars: RefCell<HashMap<Id, Retained<FlippedView>>>,
+    bars: RefCell<HashMap<Id, Retained<PaneBar>>>,
     /// Each page's bar colour, read off it once it loaded, by the page's address in memory: tabs',
     /// the Peek's and Little Windows' alike.
     colours: RefCell<HashMap<usize, Retained<NSColor>>>,
@@ -173,7 +219,7 @@ impl AppDelegate {
             let bar = bars
                 .entry(*id)
                 .or_insert_with(|| {
-                    let bar = FlippedView::new(mtm, rect(0.0, 0.0, 100.0, toolbar::HEIGHT));
+                    let bar = PaneBar::new(mtm, rect(0.0, 0.0, 100.0, toolbar::HEIGHT));
                     bar.setWantsLayer(true);
                     area.addSubview(&bar);
                     bar
@@ -272,6 +318,17 @@ impl AppDelegate {
     }
 
     /// Lays a pane out under its bar: `card` is the pane's whole place. Returns the page's frame.
+    /// The pane whose bar `view` is, or lies in off its buttons and fields.
+    pub(crate) fn pane_of_bar(&self, view: &objc2_app_kit::NSView) -> Option<Id> {
+        let bars = self.ivars().toolbar.bars.borrow();
+        let (id, bar) = bars.iter().find(|(_, b)| view.isDescendantOf(b))?;
+        let on_bar = std::ptr::eq(view, &****bar as &objc2_app_kit::NSView);
+        // The address carries the pane too (Cra's ToolbarURLButton); a press that never moved is its click.
+        let address = view.downcast_ref::<NSButton>().is_some_and(|b| b.tag() == ADDRESS);
+        let control = view.downcast_ref::<NSButton>().is_some() || view.downcast_ref::<objc2_app_kit::NSTextField>().is_some_and(|f| f.isEditable());
+        (on_bar || address || !control).then_some(*id)
+    }
+
     pub(crate) fn place_toolbar(&self, id: Id, card: objc2_foundation::NSRect, radius: f64) -> objc2_foundation::NSRect {
         let bars = self.ivars().toolbar.bars.borrow();
         let page = self.ivars().pages.borrow().get(&id).cloned();

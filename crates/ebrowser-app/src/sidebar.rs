@@ -464,11 +464,12 @@ impl AppDelegate {
         let ground = fill_box(mtm, frame, Some(if any_selected { p.selected_fill } else { p.hover_fill }), 8.0);
         list.addSubview(&ground);
         views.push(ground.into_super());
-        let menu = self.split_row_menu(row.id, &panes);
         let n = panes.len().max(1) as f64;
         let inner = frame.size.width - 8.0;
         let cell_w = (inner - 2.0 * (n - 1.0)) / n;
         for (i, pane) in panes.iter().enumerate() {
+            // Each pane's own: its layouts make it the big one, its swaps start from it.
+            let menu = self.split_row_menu(row.id, &panes, *pane);
             let cx = frame.origin.x + 4.0 + i as f64 * (cell_w + 2.0);
             let is_selected = selected == Some(*pane);
             if is_selected {
@@ -495,15 +496,52 @@ impl AppDelegate {
     /// A split row's menu: Arc's Separate All Tabs, Add Tab…, the flip, and each pane's
     /// "Separate from Split View".
     /// The split-wide items name the split's first pane, which finds the split.
-    fn split_row_menu(&self, split: Id, panes: &[Id]) -> Retained<NSMenu> {
+    /// With Links ▸ "Stack panes in a split" on, a Layout section comes first (Cra's
+    /// SplitLayoutPreset): each way the panes can sit, the split's own checked, `pane` the big
+    /// one. Swap Panes or Swap With ▸ trade `pane`'s place with another's (SplitPaneSwap).
+    fn split_row_menu(&self, split: Id, panes: &[Id], pane: Id) -> Retained<NSMenu> {
+        use ebrowser_core::split_layouts::{LayoutPreset, SwapEntry, swap_entry};
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
         let target = self.as_any();
         let first = panes.first().map(Id::to_string).unwrap_or_default();
-        let vertical = self.with_doc(|d| d.item(split).and_then(|s| s.split()).map(|s| s.orientation)) == Some(ebrowser_core::sidebar::SplitOrientation::Vertical);
+        let data = self.with_doc(|d| d.item(split).and_then(|s| s.split()).cloned()).unwrap_or_default();
+        let vertical = data.orientation == ebrowser_core::sidebar::SplitOrientation::Vertical;
+        let (stacking, grid) = {
+            let s = self.ivars().settings.borrow();
+            (s.split_stacks, s.split_grid)
+        };
+        if stacking && panes.len() >= 2 {
+            let header = NSMenuItem::new(mtm);
+            header.setTitle(&objc2_foundation::NSString::from_str("Layout"));
+            header.setEnabled(false);
+            menu.addItem(&header);
+            let current = LayoutPreset::current(panes, data.orientation, data.stacks.as_ref(), true, grid);
+            for preset in LayoutPreset::presets(panes.len()) {
+                let item = ui::marked_item(mtm, &menu, &preset.title(panes.len()), sel!(splitLayoutRow:), target, &format!("{pane} {}", preset.id()));
+                item.setIndentationLevel(1);
+                if current == Some(preset) {
+                    item.setState(objc2_app_kit::NSControlStateValueOn);
+                }
+            }
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
         ui::marked_item(mtm, &menu, "Separate All Tabs", sel!(separateAllRow:), target, &first);
         ui::marked_item(mtm, &menu, "Add Tab…", sel!(addTabToSplitRow:), target, &first);
         ui::marked_item(mtm, &menu, if vertical { "Convert to Horizontal Split View" } else { "Convert to Vertical Split View" }, sel!(flipSplitRow:), target, &first);
+        let title_of = |id: Id| -> String { self.with_doc(|d| d.item(id).map(|i| i.display_title()).unwrap_or_default()).chars().take(30).collect() };
+        match swap_entry(pane, panes) {
+            Some(SwapEntry::Swap(other)) => {
+                ui::marked_item(mtm, &menu, "Swap Panes", sel!(swapPanesRow:), target, &format!("{pane} {other}"));
+            }
+            Some(SwapEntry::SwapWith(others)) => {
+                let sub = ui::submenu(mtm, &menu, "Swap With");
+                for other in others {
+                    ui::marked_item(mtm, &sub, &title_of(other), sel!(swapPanesRow:), target, &format!("{pane} {other}"));
+                }
+            }
+            None => {}
+        }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         for pane in panes {
             let title = self.with_doc(|d| d.item(*pane).map(|i| i.display_title()).unwrap_or_default());

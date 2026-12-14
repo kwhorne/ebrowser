@@ -320,8 +320,22 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       Current Split, Flip Orientation, Next/Previous, ⌃⇧1–4; split rows as pane cells with
       Separate All Tabs, Add Tab…, Convert to Vertical/Horizontal and per-pane Separate; a pinned
       tab stays and a copy of its page joins; a split left with one pane gives way to it
-- [ ] Split View: grids and stacks, layout presets, dropping a tab on the page to split, swapping
-      panes by drag, full-screen video in a pane, middle-click to add a pane, Option-click links
+- [x] Split View's shapes after Cra: with Links ▸ "Show four panes as a grid" four or more panes
+      sit two by two, and with "Stack panes in a split" panes stack in lines, each with its own
+      dividers (`GridLayout`, `StackLayout`); a split row's menu has Layout (Side by Side, One
+      Left / Three Stacked, Grid, Stacked, One on Top… with the one showing checked, the pane
+      whose menu it is the big one) and Swap Panes / Swap With ▸; a tab dragged from the sidebar
+      onto the page opens where it is let go, or takes a pane's place, or stacks on a pane's top
+      or bottom, over an empty region with Cra's "Add Bottom Split" pill; a pane dragged by its
+      bar or address trades places with the pane under the pointer (the bar no longer moves the
+      window in a split; alone it moves it, and a double click zooms as macOS is set to);
+      ⌥-click opens a link in a new pane, and a middle click in a split adds one with Links ▸
+      "Middle-click a link in a split to add a pane"; Links ▸ Split View has Cra's four switches
+      (`SplitStacks`, `SplitGridLayout`, `SplitLayoutPreset`, `SplitPaneSwap`,
+      `SplitDropProposal`, `LinkSplitClick`)
+- [ ] Split View: the pane bar's own menu (Layout, Swap, Copy Link, Close this Split Pane), the
+      drop region opening with the panes moving aside (it is drawn over them), a link dragged
+      from a page to a pane's edge, full-screen video in a pane checked in the app
 - [x] Peek after Cra: a pinned tab's link to another host, a Shift-click, or a pinned tab's pop-up
       opens on a card over the page (80 % wide, 12 pt from top and bottom, Cra's PeekLayout
       measured on Arc), growing from the click with Arc's timings while the page behind fades to

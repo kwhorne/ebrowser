@@ -71,6 +71,9 @@ struct Dragging {
     /// moved down for it with where it was (Cra's SidebarDragGap, Dia 1.60).
     gap: Option<f64>,
     moved: Vec<(Retained<NSView>, f64)>,
+    /// Over the page: what letting go there does (Cra's SplitDropProposal), and its mark.
+    page: Option<ebrowser_core::split_layouts::DropTarget>,
+    page_mark: Option<Retained<NSView>>,
 }
 
 /// A drag of the sidebar's edge.
@@ -441,6 +444,8 @@ impl AppDelegate {
             marks: Vec::new(),
                 gap: None,
                 moved: Vec::new(),
+                page: None,
+                page_mark: None,
         });
         self.dim_dragged_row();
         true
@@ -473,6 +478,58 @@ impl AppDelegate {
         self.autoscroll(point);
         self.page_at_edge(point);
         self.update_drop(point);
+        self.update_page_drop(point);
+    }
+
+    /// A tab over the page: where it would go if let go there, marked over the panes. Arc opens
+    /// a pane where the tab is let go, or the tab takes a pane's place; with Links ▸ "Stack panes
+    /// in a split" on, a pane's top or bottom stacks it with that pane (Cra's SplitDropProposal).
+    fn update_page_drop(&self, point: NSPoint) {
+        use ebrowser_core::split_layouts::{drop_label, drop_mark, propose};
+        let old = self.ivars().drag.dragging.borrow_mut().as_mut().and_then(|d| {
+            d.page = None;
+            d.page_mark.take()
+        });
+        if let Some(mark) = old {
+            mark.removeFromSuperview();
+        }
+        let Some(item) = self.ivars().drag.dragging.borrow().as_ref().map(|d| d.item) else { return };
+        let Some(area) = self.ivars().page_area.borrow().clone() else { return };
+        let shown = self.ivars().split.shown.borrow().clone();
+        if shown.is_empty() || shown.contains(&item) || !self.with_doc(|d| d.item(item).is_some_and(|i| i.is_tab())) {
+            return;
+        }
+        // Over the floating sidebar the drag is still the sidebar's.
+        if self.ivars().sidebar.borrow().as_ref().is_some_and(|s| {
+            let p = s.convertPoint_fromView(point, None);
+            !s.isHidden() && s.bounds().size.width > 0.0 && p.x >= 0.0 && p.y >= 0.0 && p.x <= s.bounds().size.width && p.y <= s.bounds().size.height
+        }) {
+            return;
+        }
+        let Some((shape, _)) = self.pane_shape() else { return };
+        let arranged = shape.arranged();
+        let p = area.convertPoint_fromView(point, None);
+        let size = area.bounds().size;
+        let whole = ebrowser_core::split::Rect { x: 0.0, y: 0.0, width: size.width, height: size.height };
+        let orientation = self.with_doc(|d| d.split_containing(shown[0]).and_then(|s| s.split()).map(|s| s.orientation)).unwrap_or_default();
+        let (stacking, grid) = (self.ivars().settings.borrow().split_stacks, matches!(shape, crate::split::Shape::Grid(_)));
+        let lines = match &shape {
+            crate::split::Shape::Stacks(l) => Some(l.stacks.lines.clone()),
+            _ => None,
+        };
+        let docked_left = self.sidebar_visible() && !self.sidebar_on_right();
+        let Some(target) = propose((p.x, p.y), &shown, &arranged.layout.frames, orientation, &whole, docked_left, false, self.pane_limit(), stacking && !grid, lines.as_deref())
+        else {
+            return;
+        };
+        let Some(r) = drop_mark(target, &shown, &arranged.layout.frames, &whole) else { return };
+        // Arc's region says nothing; with stacking on it says where the page goes, as Cra's does.
+        let mark = self.drop_region(rect(r.x, r.y, r.width, r.height), stacking.then(|| drop_label(target, shown.len(), orientation)));
+        area.addSubview_positioned_relativeTo(&mark, objc2_app_kit::NSWindowOrderingMode::Above, None);
+        if let Some(d) = self.ivars().drag.dragging.borrow_mut().as_mut() {
+            d.page = Some(target);
+            d.page_mark = Some(mark.into_super());
+        }
     }
 
     /// Scrolls the list while the pointer is near its top or bottom.
@@ -715,7 +772,26 @@ impl AppDelegate {
         }
         self.clear_drag_marks();
         NSCursor::arrowCursor().set();
-        let Some(d) = self.ivars().drag.dragging.borrow_mut().take() else { return };
+        let Some(mut d) = self.ivars().drag.dragging.borrow_mut().take() else { return };
+        if let Some(mark) = d.page_mark.take() {
+            mark.removeFromSuperview();
+        }
+        // Let go over the page: a split where it was let go.
+        if !cancelled && let Some(target) = d.page {
+            let shown = self.ivars().split.shown.borrow().clone();
+            let (stacking, limit) = (self.ivars().settings.borrow().split_stacks, self.pane_limit());
+            let split = self.with_doc(|doc| doc.drop_on_page(d.item, &shown, target, stacking, limit, Timestamp::now()));
+            if let Some(pane) = split.and_then(|s| self.with_doc(|doc| doc.item(s).and_then(|i| i.split()).and_then(|s| s.focus_tab_id))) {
+                self.ivars().picks.borrow_mut().clear(None);
+                self.save();
+                self.ivars().split.shown.borrow_mut().clear();
+                self.select(pane);
+                self.save_windows();
+                return;
+            }
+            self.reload_sidebar();
+            return;
+        }
         let mut moved = false;
         // A picked row drags every pick with it, in their order (Cra's group(for:)).
         let group = self.picked_group(d.item);

@@ -266,7 +266,7 @@ impl SidebarDocument {
         }
     }
 
-    fn split_data_mut(&mut self, split: Id) -> Option<&mut SplitData> {
+    pub(crate) fn split_data_mut(&mut self, split: Id) -> Option<&mut SplitData> {
         match &mut self.item_mut(split)?.data {
             crate::sidebar::ItemData::Split(s) => Some(s),
             _ => None,

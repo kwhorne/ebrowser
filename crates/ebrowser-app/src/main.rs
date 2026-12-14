@@ -1590,6 +1590,25 @@ define_class!(
             }
         }
 
+        /// A split row's Layout ▸ row: "<pane> <preset>".
+        #[unsafe(method(splitLayoutRow:))]
+        fn split_layout_row(&self, sender: &NSMenuItem) {
+            let Some(mark) = ui::mark_of(sender) else { return };
+            let mut parts = mark.split(' ');
+            let (Some(pane), Some(preset)) = (parts.next().and_then(|p| p.parse::<Id>().ok()), parts.next().and_then(ebrowser_core::split_layouts::LayoutPreset::from_id)) else { return };
+            self.apply_split_layout(pane, preset);
+        }
+
+        /// Swap Panes, or a Swap With ▸ row: "<pane> <other>".
+        #[unsafe(method(swapPanesRow:))]
+        fn swap_panes_row(&self, sender: &NSMenuItem) {
+            let Some(mark) = ui::mark_of(sender) else { return };
+            let ids: Vec<Id> = mark.split(' ').filter_map(|p| p.parse().ok()).collect();
+            if let [a, b] = ids[..] {
+                self.swap_panes(a, b);
+            }
+        }
+
         /// A pane of a split row: its "Separate from Split View"; the menu item's object is the tab.
         #[unsafe(method(separatePaneRow:))]
         fn separate_pane_row(&self, sender: &NSMenuItem) {

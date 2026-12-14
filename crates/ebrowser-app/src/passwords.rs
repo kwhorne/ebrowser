@@ -446,6 +446,13 @@ impl AppDelegate {
                 controller.addUserScript(&crate::keys::key_script(mtm));
                 // Where a link was pressed, for a Peek to grow from it.
                 controller.addUserScript(&crate::link_rect::link_script(mtm));
+                // Each frame below the top one says it is there, for find to search it.
+                controller.addUserScript(&crate::find_bar::frame_script(mtm));
+                controller.addScriptMessageHandler_contentWorld_name(
+                    ProtocolObject::from_ref(&*crate::find_bar::FrameReporter::new(mtm)),
+                    &world,
+                    &NSString::from_str(crate::find_bar::FRAME_HANDLER),
+                );
                 controller.addScriptMessageHandler_contentWorld_name(
                     ProtocolObject::from_ref(&*crate::link_rect::LinkRectReporter::new(mtm)),
                     &world,

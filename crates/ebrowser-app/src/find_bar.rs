@@ -14,7 +14,11 @@ use objc2_app_kit::{
     NSVisualEffectView, NSWindow,
 };
 use objc2_foundation::{NSError, NSString};
-use objc2_web_kit::{WKContentWorld, WKWebView};
+use objc2_web_kit::{
+    WKContentWorld, WKFrameInfo, WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+};
+use objc2::MainThreadMarker;
+use objc2_foundation::NSObjectProtocol;
 
 pub struct FindBar {
     pub window: Retained<NSWindow>,
@@ -24,6 +28,11 @@ pub struct FindBar {
     count: Retained<NSTextField>,
     /// Answers to older searches are dropped.
     generation: u64,
+    /// The words last searched, the frames searched (None the top one) and the current match in
+    /// them, which Next and Previous move from.
+    query: String,
+    frames: Vec<Option<Retained<WKFrameInfo>>>,
+    at: Option<(usize, usize)>,
 }
 
 #[derive(Default)]
@@ -33,6 +42,66 @@ pub struct FindIvars {
     last_query: std::cell::RefCell<String>,
     after_load: std::cell::RefCell<Vec<usize>>,
     generation: std::cell::Cell<u64>,
+    /// Each page's frames below the top one, as they reported (an id per document, and WebKit's
+    /// frame to run scripts in), so find searches inside them too.
+    frames: std::cell::RefCell<std::collections::HashMap<usize, Vec<(String, Retained<WKFrameInfo>)>>>,
+}
+
+/// A page shows no more frames than this to search (ads can bring dozens).
+const MAX_FRAMES: usize = 40;
+
+/// The handler the frame script reports to.
+pub(crate) const FRAME_HANDLER: &str = "ebrowserFrame";
+
+/// In every frame below the top one, in ebrowser's own world: the frame says it is there, with an
+/// id for its document.
+const FRAME_SCRIPT: &str = "(()=>{if(window.top===window)return;try{webkit.messageHandlers.ebrowserFrame.postMessage(Math.random().toString(36).slice(2))}catch(e){}})()";
+
+pub(crate) fn frame_script(mtm: MainThreadMarker) -> Retained<WKUserScript> {
+    let world = unsafe { WKContentWorld::defaultClientWorld(mtm) };
+    unsafe {
+        WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(FRAME_SCRIPT),
+            WKUserScriptInjectionTime::AtDocumentEnd,
+            false,
+            &world,
+        )
+    }
+}
+
+objc2::define_class!(
+    #[unsafe(super(objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EBFrameReporter"]
+    pub(crate) struct FrameReporter;
+
+    unsafe impl NSObjectProtocol for FrameReporter {}
+
+    unsafe impl WKScriptMessageHandler for FrameReporter {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            let frame = unsafe { message.frameInfo() };
+            if unsafe { frame.isMainFrame() } {
+                return;
+            }
+            let Some(page) = (unsafe { message.webView() }) else { return };
+            let Some(id) = unsafe { message.body() }.downcast::<NSString>().ok().map(|s| s.to_string()) else { return };
+            if let Some(app) = crate::little::app_delegate(self.mtm()) {
+                let mut all = app.ivars().find.frames.borrow_mut();
+                let list = all.entry(key(&page)).or_default();
+                if list.len() < MAX_FRAMES && !list.iter().any(|(i, _)| *i == id) {
+                    list.push((id, frame));
+                }
+            }
+        }
+    }
+);
+
+impl FrameReporter {
+    pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        unsafe { objc2::msg_send![Self::alloc(mtm), init] }
+    }
 }
 
 fn key(page: &WKWebView) -> usize {
@@ -40,11 +109,23 @@ fn key(page: &WKWebView) -> usize {
 }
 
 fn run(page: &WKWebView, script: &str, done: impl Fn(Option<String>) + 'static) {
+    run_in(page, None, script, done);
+}
+
+/// In one frame of the page (None: the top one); `done` gets None when the frame is gone.
+fn run_in(page: &WKWebView, frame: Option<&WKFrameInfo>, script: &str, done: impl Fn(Option<String>) + 'static) {
     let world = unsafe { WKContentWorld::defaultClientWorld(page.mtm()) };
     let block = RcBlock::new(move |result: *mut AnyObject, _error: *mut NSError| {
         done(unsafe { result.as_ref() }.and_then(|r| r.downcast_ref::<NSString>()).map(|s| s.to_string()));
     });
-    unsafe { page.evaluateJavaScript_inFrame_inContentWorld_completionHandler(&NSString::from_str(script), None, &world, Some(&block)) };
+    unsafe { page.evaluateJavaScript_inFrame_inContentWorld_completionHandler(&NSString::from_str(script), frame, &world, Some(&block)) };
+}
+
+/// Every frame of a find bar's page, the top one first.
+fn run_everywhere(page: &WKWebView, frames: &[Option<Retained<WKFrameInfo>>], script: &str) {
+    for f in frames {
+        run_in(page, f.as_deref(), script, |_| {});
+    }
 }
 
 impl AppDelegate {
@@ -188,7 +269,7 @@ impl AppDelegate {
             b.setFrame(square);
             view.addSubview(&b);
         }
-        FindBar { window: window.retain(), page: page.retain(), view, field, count, generation: 0 }
+        FindBar { window: window.retain(), page: page.retain(), view, field, count, generation: 0, query: String::new(), frames: vec![None], at: None }
     }
 
     /// Each bar in its page's top trailing corner; a bar whose page left the screen goes, its marks
@@ -222,7 +303,7 @@ impl AppDelegate {
     fn end_find(&self, bar: FindBar) {
         let had_keys = bar.field.currentEditor().is_some();
         bar.view.removeFromSuperview();
-        run(&bar.page, &find::clear_script(), |_| {});
+        run_everywhere(&bar.page, &bar.frames, &find::clear_script());
         if had_keys && bar.page.window().is_some() {
             bar.window.makeFirstResponder(Some(&bar.page));
         }
@@ -280,37 +361,95 @@ impl AppDelegate {
         self.find_search(window, step);
     }
 
+    /// Counts the words in every frame of the bar's page, then makes one match current: the frames
+    /// answer one by one, and the last answer picks.
     fn find_search(&self, window: &NSWindow, step: i32) {
         let Some(i) = self.bar_index(window) else { return };
         let generation = self.ivars().find.generation.get() + 1;
         self.ivars().find.generation.set(generation);
-        let (page, query) = {
+        let (page, query, old_frames) = {
             let mut bars = self.ivars().find.bars.borrow_mut();
             let bar = &mut bars[i];
             bar.generation = generation;
-            (bar.page.clone(), bar.field.stringValue().to_string())
+            (bar.page.clone(), bar.field.stringValue().to_string(), bar.frames.clone())
         };
         if !query.is_empty() {
             *self.ivars().find.last_query.borrow_mut() = query.clone();
         }
         self.ivars().find.after_load.borrow_mut().retain(|k| *k != key(&page));
         let at = key(&page);
-        run(&page, &find::search_script(&query, step), move |answer| {
-            let query = query.clone();
-            crate::work::on_main(move |app| app.find_answered(at, generation, &query, answer.as_deref()));
-        });
+        let ids: Vec<String> = self.ivars().find.frames.borrow().get(&at).map(|l| l.iter().map(|(id, _)| id.clone()).collect()).unwrap_or_default();
+        let mut frames: Vec<Option<Retained<WKFrameInfo>>> = vec![None];
+        frames.extend(self.ivars().find.frames.borrow().get(&at).into_iter().flatten().map(|(_, f)| Some(f.clone())));
+        // Frames searched last time and gone from the list since lose their marks.
+        for old in old_frames.iter().flatten() {
+            if !frames.iter().flatten().any(|f| std::ptr::eq(&**f, &**old)) {
+                run_in(&page, Some(old), &find::clear_script(), |_| {});
+            }
+        }
+        let answers: std::rc::Rc<std::cell::RefCell<Vec<Option<Option<find::FrameCount>>>>> = std::rc::Rc::new(std::cell::RefCell::new(vec![None; frames.len()]));
+        let script = find::count_script(&query);
+        for (n, frame) in frames.iter().enumerate() {
+            let answers = answers.clone();
+            let (query, ids) = (query.clone(), ids.clone());
+            run_in(&page, frame.as_deref(), &script, move |answer| {
+                let done = {
+                    let mut a = answers.borrow_mut();
+                    a[n] = Some(answer.as_deref().and_then(find::parse_frame_count));
+                    a.iter().all(Option::is_some)
+                };
+                if done {
+                    let counts: Vec<Option<find::FrameCount>> = answers.borrow().iter().map(|a| a.flatten()).collect();
+                    let (query, ids) = (query.clone(), ids.clone());
+                    crate::work::on_main(move |app| app.find_counted(at, generation, &query, step, &counts, &ids));
+                }
+            });
+        }
+        if let Some(bar) = self.ivars().find.bars.borrow_mut().get_mut(i) {
+            bar.frames = frames;
+        }
     }
 
-    fn find_answered(&self, page: usize, generation: u64, query: &str, answer: Option<&str>) {
-        let bars = self.ivars().find.bars.borrow();
-        let Some(bar) = bars.iter().find(|b| key(&b.page) == page && b.generation == generation) else { return };
-        let (active, total) = answer.and_then(find::parse_count).unwrap_or((0, 0));
+    /// Every frame answered (None: gone, which leaves the page's list): one match current, the
+    /// others none, and the count across them.
+    fn find_counted(&self, page: usize, generation: u64, query: &str, step: i32, counts: &[Option<find::FrameCount>], ids: &[String]) {
+        // Frames that didn't answer have gone with their document.
+        let gone: Vec<&String> = counts.iter().skip(1).zip(ids).filter(|(c, _)| c.is_none()).map(|(_, id)| id).collect();
+        if !gone.is_empty()
+            && let Some(list) = self.ivars().find.frames.borrow_mut().get_mut(&page)
+        {
+            list.retain(|(id, _)| !gone.contains(&id));
+        }
+        let mut bars = self.ivars().find.bars.borrow_mut();
+        let Some(bar) = bars.iter_mut().find(|b| key(&b.page) == page && b.generation == generation) else { return };
+        let counts: Vec<find::FrameCount> = counts.iter().map(|c| c.unwrap_or_default()).collect();
+        let previous = if bar.query == query { bar.at } else { None };
+        let picked = find::pick(&counts, previous, step);
+        bar.query = query.to_string();
+        bar.at = picked.map(|(f, local, _, _)| (f, local));
+        let (active, total) = picked.map_or((0, counts.iter().map(|c| c.total).sum()), |(_, _, a, t)| (a, t));
         bar.count.setStringValue(&NSString::from_str(&find::count_label(query, active, total)));
+        for (n, frame) in bar.frames.iter().enumerate() {
+            let current = picked.filter(|(f, ..)| *f == n).map(|(_, local, ..)| local);
+            if counts.get(n).is_none_or(|c| c.total == 0) && current.is_none() {
+                continue;
+            }
+            // A match inside a frame: the frame comes into view in the page first.
+            if current.is_some()
+                && let Some(f) = frame
+                && let Some(url) = unsafe { f.request().URL() }.and_then(|u| u.absoluteString())
+            {
+                run(&bar.page, &find::frame_into_view_script(&url.to_string()), |_| {});
+            }
+            run_in(&bar.page, frame.as_deref(), &find::show_script(current), |_| {});
+        }
     }
 
     /// A page with a bar started loading another document: its search ended, and runs again once
     /// that has loaded (Cra's FindAfterLoad).
     pub(crate) fn find_page_committed(&self, page: &WKWebView) {
+        // The frames went with the document.
+        self.ivars().find.frames.borrow_mut().remove(&key(page));
         let bars = self.ivars().find.bars.borrow();
         if let Some(bar) = bars.iter().find(|b| *b.page == *page) {
             bar.count.setStringValue(&NSString::from_str(""));
@@ -336,6 +475,7 @@ impl AppDelegate {
 
     /// A page that goes away takes its bar.
     pub(crate) fn forget_find_page(&self, page: &WKWebView) {
+        self.ivars().find.frames.borrow_mut().remove(&key(page));
         let at = self.ivars().find.bars.borrow().iter().position(|b| *b.page == *page);
         if let Some(i) = at {
             let bar = self.ivars().find.bars.borrow_mut().remove(i);

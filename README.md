@@ -69,6 +69,15 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
 - [x] Address versus search (`TypedURL`) and search engines
 - [x] Minimal app: sidebar with Today tabs, address field, one WKWebView per tab, ⌘W/⌘R/⌘[/⌘];
       reads settings.json for the search engine and where new tabs go
+- [x] What pages ask of the person (Cra's WebKitBrowser): `alert()`, `confirm()` and `prompt()` as
+      sheets on the page's window ("example.com says"); a file input's open panel (several files
+      and folders when the input takes them); the camera and microphone behind Arc's question
+      ("Allow meet.google.com to access your camera, microphone?", Allow and Not Now, Allow kept
+      for the site until the app quits, after macOS's own prompt for the app)
+- [x] Downloads: a response marked as an attachment, a link with `download`, or a type WebKit can't
+      show is saved into ~/Downloads under its own name, made safe and numbered as Chromium does
+      ("report (1).pdf"); Arc's toast counts it up and, when it's done, shows the file in Finder
+      on a click; the file is quarantined as a web download
 - [x] `windows.json` (windows, frames, selected tab per space, sidebar width, Little Window site
       profiles, legacy single-window files) and `archive.json`, `history.json`, `commandbar.json`
       (all their fixtures)

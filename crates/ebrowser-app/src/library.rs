@@ -66,6 +66,8 @@ const SPACE_FILTER: isize = 100;
 pub enum ToastAction {
     OpenArchive,
     ShowTab(Id),
+    /// A finished download, shown in Finder.
+    RevealDownload(u64),
 }
 
 #[derive(Default)]
@@ -649,6 +651,7 @@ impl AppDelegate {
                 self.close_library();
                 self.select(tab);
             }
+            Some(ToastAction::RevealDownload(id)) => self.reveal_download(id),
             _ => {}
         }
     }

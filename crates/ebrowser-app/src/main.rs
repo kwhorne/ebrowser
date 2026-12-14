@@ -32,6 +32,8 @@ mod broom;
 mod ui;
 mod work;
 mod suggest;
+mod page_dialogs;
+mod downloads;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -59,7 +61,7 @@ use objc2_app_kit::{NSPopoverDelegate, NSSegmentedControl, NSPopUpButton,
 use objc2::Message;
 use objc2_foundation::{NSArray, NSObjectNSKeyValueObserverRegistration, NSKeyValueObservingOptions, NSNotification, NSRect, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
-    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
+    WKDownloadDelegate, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
 
 use command_bar::{BarMode, BarState};
@@ -123,6 +125,11 @@ struct Ivars {
     /// The tabs the window showed before the one on screen, newest first: where a close goes back
     /// to (Cra's ShownTabs, #1443). In memory only.
     shown_tabs: RefCell<ebrowser_core::close_successor::ShownTabs<Id>>,
+    /// The sites allowed the camera or microphone until the app quits.
+    granted: RefCell<ebrowser_core::permission::Granted>,
+    /// This run's downloads, newest last.
+    downloads: RefCell<Vec<downloads::Download>>,
+    next_download: Cell<u64>,
     /// The favorite Remove Favorite took off last, for ⌘Z (Cra #806). In memory only.
     removed_favorite: RefCell<Option<ebrowser_core::remove_favorite::RemovedFavorite>>,
     /// Pages whose title is observed (attach_page), until retire_page lets them go.
@@ -441,8 +448,41 @@ define_class!(
         /// A link clicked in a tab: into a Peek or a Little Window when Cra's rules say so.
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide_policy(&self, web_view: &WKWebView, action: &WKNavigationAction, handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
-            let policy = if self.link_goes_elsewhere(web_view, action) { WKNavigationActionPolicy::Cancel } else { WKNavigationActionPolicy::Allow };
+            let policy = if unsafe { action.shouldPerformDownload() } {
+                WKNavigationActionPolicy::Download
+            } else if self.link_goes_elsewhere(web_view, action) {
+                WKNavigationActionPolicy::Cancel
+            } else {
+                WKNavigationActionPolicy::Allow
+            };
             handler.call((policy,));
+        }
+
+        /// A response marked as an attachment, or one WebKit can't show, is saved (Cra).
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn decide_response(
+            &self,
+            _web_view: &WKWebView,
+            response: &objc2_web_kit::WKNavigationResponse,
+            handler: &block2::DynBlock<dyn Fn(objc2_web_kit::WKNavigationResponsePolicy)>,
+        ) {
+            let answer = unsafe { response.response() };
+            let disposition = answer
+                .downcast_ref::<objc2_foundation::NSHTTPURLResponse>()
+                .and_then(|h| h.valueForHTTPHeaderField(&NSString::from_str("Content-Disposition")))
+                .map(|d| d.to_string());
+            let saves = ebrowser_core::downloads::saves(disposition.as_deref(), unsafe { response.canShowMIMEType() });
+            handler.call((if saves { objc2_web_kit::WKNavigationResponsePolicy::Download } else { objc2_web_kit::WKNavigationResponsePolicy::Allow },));
+        }
+
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn action_became_download(&self, _web_view: &WKWebView, _action: &WKNavigationAction, download: &objc2_web_kit::WKDownload) {
+            self.adopt_download(download);
+        }
+
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn response_became_download(&self, _web_view: &WKWebView, _response: &objc2_web_kit::WKNavigationResponse, download: &objc2_web_kit::WKDownload) {
+            self.adopt_download(download);
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
@@ -456,6 +496,29 @@ define_class!(
             if let Some(tab) = tab {
                 self.load_page_icon(web_view, tab);
             }
+        }
+    }
+
+    unsafe impl WKDownloadDelegate for AppDelegate {
+        #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
+        fn download_destination_for(
+            &self,
+            download: &objc2_web_kit::WKDownload,
+            response: &objc2_foundation::NSURLResponse,
+            suggested: &NSString,
+            handler: &block2::DynBlock<dyn Fn(*mut NSURL)>,
+        ) {
+            self.download_destination(download, response, suggested, handler.copy());
+        }
+
+        #[unsafe(method(downloadDidFinish:))]
+        fn download_did_finish(&self, download: &objc2_web_kit::WKDownload) {
+            self.download_finished(download, ebrowser_core::downloads::DownloadState::Complete);
+        }
+
+        #[unsafe(method(download:didFailWithError:resumeData:))]
+        fn download_did_fail(&self, download: &objc2_web_kit::WKDownload, error: &objc2_foundation::NSError, _resume: Option<&objc2_foundation::NSData>) {
+            self.download_failed(download, error);
         }
     }
 
@@ -475,6 +538,51 @@ define_class!(
         #[unsafe(method(webViewDidClose:))]
         fn web_view_did_close(&self, web_view: &WKWebView) {
             self.page_closed_itself(web_view);
+        }
+
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn run_alert(&self, web_view: &WKWebView, message: &NSString, frame: &objc2_web_kit::WKFrameInfo, handler: &block2::DynBlock<dyn Fn()>) {
+            self.js_alert(web_view, message, frame, handler.copy());
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn run_confirm(&self, web_view: &WKWebView, message: &NSString, frame: &objc2_web_kit::WKFrameInfo, handler: &block2::DynBlock<dyn Fn(objc2::runtime::Bool)>) {
+            self.js_confirm(web_view, message, frame, handler.copy());
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn run_prompt(
+            &self,
+            web_view: &WKWebView,
+            prompt: &NSString,
+            default_text: Option<&NSString>,
+            frame: &objc2_web_kit::WKFrameInfo,
+            handler: &block2::DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            self.js_prompt(web_view, prompt, default_text, frame, handler.copy());
+        }
+
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn run_open_panel(
+            &self,
+            web_view: &WKWebView,
+            parameters: &objc2_web_kit::WKOpenPanelParameters,
+            _frame: &objc2_web_kit::WKFrameInfo,
+            handler: &block2::DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
+        ) {
+            self.open_panel(web_view, parameters, handler.copy());
+        }
+
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn request_media_capture(
+            &self,
+            web_view: &WKWebView,
+            origin: &objc2_web_kit::WKSecurityOrigin,
+            _frame: &objc2_web_kit::WKFrameInfo,
+            kind: objc2_web_kit::WKMediaCaptureType,
+            handler: &block2::DynBlock<dyn Fn(objc2_web_kit::WKPermissionDecision)>,
+        ) {
+            self.media_capture(web_view, origin, kind, handler.copy());
         }
     }
 
@@ -771,6 +879,11 @@ define_class!(
         #[unsafe(method(toastClicked:))]
         fn toast_clicked_action(&self, _sender: Option<&AnyObject>) {
             self.toast_clicked();
+        }
+
+        #[unsafe(method(downloadTick:))]
+        fn download_tick_action(&self, _sender: Option<&AnyObject>) {
+            self.download_tick();
         }
 
         #[unsafe(method(toastTimedOut:))]

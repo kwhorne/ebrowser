@@ -18,6 +18,7 @@ pub mod import;
 pub mod keep_active;
 pub mod library;
 pub mod peek;
+pub mod reopen_group;
 pub mod repair;
 pub mod reveal;
 pub mod filter_lists;

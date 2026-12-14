@@ -115,6 +115,9 @@ struct Ivars {
     sleep: tab_sleep::SleepState,
     /// Tidy Tabs: what each space's last run saw, and the runs waiting for the model.
     tidy: tidy::TidyState,
+    /// Folders and groups taken away whole, as they were, for ⇧⌘T and ⌘Z (Cra's closedGroups). In
+    /// memory only.
+    closed_groups: RefCell<ebrowser_core::reopen_group::Records>,
     /// Pages whose title is observed (attach_page), until retire_page lets them go.
     watched_pages: RefCell<Vec<Retained<WKWebView>>>,
     history: RefCell<History>,
@@ -577,6 +580,14 @@ define_class!(
         fn delete_row(&self, sender: &NSMenuItem) {
             let Some(id) = ui::marked_id(sender) else { return };
             self.forget_tidy_undo();
+            // Read before its tabs go, so ⇧⌘T and ⌘Z can build it again (Cra #1207).
+            let record = self.with_doc(|d| {
+                let prefs = self.ivars().prefs.borrow();
+                ebrowser_core::reopen_group::closing(d, id, true, |f| prefs.is_expanded(f))
+            });
+            if let Some(record) = record {
+                self.ivars().closed_groups.borrow_mut().keep(record);
+            }
             let gone: Vec<Id> = self.with_doc(|d| d.tabs_under(id).iter().map(|t| t.id).collect());
             {
                 let mut archive = self.ivars().archive.borrow_mut();
@@ -1104,7 +1115,7 @@ define_class!(
         /// ⇧⌘T: the tab closed last, back at its place.
         #[unsafe(method(reopenClosedTab:))]
         fn reopen_closed_tab(&self, _sender: Option<&AnyObject>) {
-            self.reopen_last_closed();
+            self.reopen_last_closed(false);
         }
 
         #[unsafe(method(focusAddress:))]
@@ -1579,11 +1590,41 @@ impl AppDelegate {
         count
     }
 
-    pub(crate) fn reopen_last_closed(&self) {
+    /// ⇧⌘T, and ⌘Z (`undo`) with nothing else to undo: the tab closed last, at its place. A tab of a
+    /// folder or group taken away whole brings it back too: all of it on ⌘Z and for a Tidy Tabs
+    /// group, and for ⇧⌘T after Delete Folder the folder first, then a tab a press (Cra #1207).
+    pub(crate) fn reopen_last_closed(&self, undo: bool) {
         self.forget_tidy_undo();
         let Some(space) = self.ivars().space.get() else { return };
         let newest = self.ivars().archive.borrow().front().map(|a| a.id());
         let Some(id) = newest else { return };
+        let group = {
+            let archive = self.ivars().archive.borrow();
+            self.with_doc(|d| self.ivars().closed_groups.borrow_mut().reopening(id, undo, space, d, &archive))
+        };
+        if let Some((back, open)) = group {
+            let restored = {
+                let mut archive = self.ivars().archive.borrow_mut();
+                self.with_doc(|d| {
+                    let restored = d.apply_reopened(&back, &mut archive, Timestamp::now());
+                    // Each folder open or closed as it was.
+                    let mut prefs = self.ivars().prefs.borrow_mut();
+                    for f in back.frames.iter().filter(|f| f.is_folder()) {
+                        prefs.set_expanded(f, open.contains(&f.id));
+                    }
+                    restored
+                })
+            };
+            self.save_archive();
+            self.save();
+            self.save_windows();
+            if restored.contains(&id) {
+                self.select(id);
+            } else {
+                self.reload_sidebar();
+            }
+            return;
+        }
         let restored = {
             let mut archive = self.ivars().archive.borrow_mut();
             self.with_doc(|d| d.restore_archived(&mut archive, id, space, true, Timestamp::now()))

@@ -74,7 +74,11 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       (all their fixtures)
 - [x] Archive: ⌘W archives a Today tab, ⇧⌘T puts it back at its place (or into its folder), and
       so does ⌘Z in the browser window as in Arc (Cra's undoClosedTab), unless the keys are in a
-      text field or a page's editable element, whose own undo it is, or a tidy is there to undo;
+      text field or a page's editable element, whose own undo it is, or a tidy is there to undo.
+      After Delete Folder or a Tidy group's Close Group (Cra's ReopenClosedGroup, #1207), ⌘Z
+      builds it again in its place with its tabs, folders open or closed as they were; ⇧⌘T after
+      Delete Folder brings the folder first and then a tab a press (Arc 1.176.1), and a Tidy group
+      whole. Kept in memory only: after a relaunch the tabs come back one at a time;
       auto-archive of idle Today tabs per profile at launch and when the app becomes active
 - [x] App remembers its window frame, focused space and selected tab across launches
 - [ ] `keybindings.json` and the other fixtures

@@ -214,7 +214,7 @@ impl AppDelegate {
     /// The browser's ⌘Z: the last tidy, else the tab closed last.
     fn undo_last(&self) {
         if !self.undo_tidy() {
-            self.reopen_last_closed();
+            self.reopen_last_closed(true);
         }
     }
 

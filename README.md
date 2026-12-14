@@ -78,7 +78,10 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       After Delete Folder or a Tidy group's Close Group (Cra's ReopenClosedGroup, #1207), ⌘Z
       builds it again in its place with its tabs, folders open or closed as they were; ⇧⌘T after
       Delete Folder brings the folder first and then a tab a press (Arc 1.176.1), and a Tidy group
-      whole. Kept in memory only: after a relaunch the tabs come back one at a time;
+      whole. Kept in memory only: after a relaunch the tabs come back one at a time. A favorite's
+      Remove Favorite (Cra #806) sends it to the Archive, or deletes a shared one, and ⌘Z puts it
+      back in its place while nothing was closed since; a space's own split favorite has Remove
+      from Favorites, which puts it in Pinned;
       auto-archive of idle Today tabs per profile at launch and when the app becomes active
 - [x] App remembers its window frame, focused space and selected tab across launches
 - [ ] `keybindings.json` and the other fixtures

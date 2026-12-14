@@ -211,11 +211,65 @@ impl AppDelegate {
         true
     }
 
-    /// The browser's ⌘Z: the last tidy, else the tab closed last.
+    /// The browser's ⌘Z: the last tidy, else the favorite removed last, else the tab closed last.
     fn undo_last(&self) {
-        if !self.undo_tidy() {
+        if !self.undo_tidy() && !self.undo_remove_favorite() {
             self.reopen_last_closed(true);
         }
+    }
+
+    /// Remove Favorite (Cra #806): to the Archive, or for good from a shared list; ⌘Z puts it back.
+    pub(crate) fn remove_favorite(&self, id: Id) {
+        self.forget_tidy_undo();
+        let selected = self.ivars().selected.get();
+        let removed = {
+            let mut archive = self.ivars().archive.borrow_mut();
+            self.with_doc(|d| d.remove_favorite(id, &mut archive, selected, ebrowser_core::codec::Timestamp::now()))
+        };
+        let Some(removed) = removed else { return };
+        let gone: Vec<Id> = removed.items.iter().filter(|i| i.is_tab()).map(|i| i.id).collect();
+        *self.ivars().removed_favorite.borrow_mut() = Some(removed);
+        self.forget_pages(&gone);
+        self.save_archive();
+        self.save();
+        if selected.is_some_and(|s| gone.contains(&s)) {
+            self.show_no_tab();
+        } else {
+            self.reload_sidebar();
+        }
+    }
+
+    /// ⌘Z after Remove Favorite, when nothing closed since (that comes back first): the favorite in
+    /// its place, shown again if it was.
+    fn undo_remove_favorite(&self) -> bool {
+        let Some(removed) = self.ivars().removed_favorite.borrow().clone() else { return false };
+        // Back already (the Library, ⇧⌘T) or its list gone: nothing to undo.
+        if !self.with_doc(|d| d.item(removed.container).is_some() && removed.items.iter().all(|i| d.item(i.id).is_none())) {
+            self.ivars().removed_favorite.borrow_mut().take();
+            return false;
+        }
+        let comes_back = {
+            let archive = self.ivars().archive.borrow();
+            self.with_doc(|d| d.removed_favorite_comes_back(&removed, &archive))
+        };
+        if !comes_back {
+            return false;
+        }
+        self.ivars().removed_favorite.borrow_mut().take();
+        let back = {
+            let mut archive = self.ivars().archive.borrow_mut();
+            self.with_doc(|d| d.undo_remove_favorite(&removed, &mut archive))
+        };
+        if !back {
+            return false;
+        }
+        self.save_archive();
+        self.save();
+        match removed.selected {
+            Some(tab) => self.select(tab),
+            None => self.reload_sidebar(),
+        }
+        true
     }
 
     /// ⌘Z after a tidy (Cra's undoTidy): Today as it was, and Tidy offered again.

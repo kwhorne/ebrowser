@@ -118,6 +118,8 @@ struct Ivars {
     /// Folders and groups taken away whole, as they were, for ⇧⌘T and ⌘Z (Cra's closedGroups). In
     /// memory only.
     closed_groups: RefCell<ebrowser_core::reopen_group::Records>,
+    /// The favorite Remove Favorite took off last, for ⌘Z (Cra #806). In memory only.
+    removed_favorite: RefCell<Option<ebrowser_core::remove_favorite::RemovedFavorite>>,
     /// Pages whose title is observed (attach_page), until retire_page lets them go.
     watched_pages: RefCell<Vec<Retained<WKWebView>>>,
     history: RefCell<History>,
@@ -522,6 +524,23 @@ define_class!(
         fn toggle_pin_row(&self, sender: &NSMenuItem) {
             if let Some(id) = ui::marked_id(sender) {
                 self.toggle_pinned(id);
+            }
+        }
+
+        #[unsafe(method(removeFavoriteRow:))]
+        fn remove_favorite_row(&self, sender: &NSMenuItem) {
+            if let Some(id) = ui::marked_id(sender) {
+                self.remove_favorite(id);
+            }
+        }
+
+        #[unsafe(method(unfavoriteRow:))]
+        fn unfavorite_row(&self, sender: &NSMenuItem) {
+            if let Some(id) = ui::marked_id(sender)
+                && self.with_doc(|d| d.unfavorite_to_pinned(id))
+            {
+                self.save();
+                self.reload_sidebar();
             }
         }
 

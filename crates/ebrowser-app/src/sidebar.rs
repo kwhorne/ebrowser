@@ -548,7 +548,14 @@ impl AppDelegate {
         let item = |menu: &NSMenu, title: &str, action| ui::marked_item(mtm, menu, title, action, target, &mark);
         if is_tab {
             if favorite {
-                item(&menu, "Remove from Favorites", sel!(togglePinRow:));
+                // Arc: Remove Favorite deletes it (to the Archive, a shared one for good; ⌘Z puts it
+                // back, Cra #806); a space's own split goes to Pinned.
+                let (split, shared) = self.with_doc(|d| (d.split_containing(id).is_some() || d.item(id).is_some_and(|i| i.is_split()), d.is_shared_favorite(id)));
+                if split && !shared {
+                    item(&menu, "Remove from Favorites", sel!(unfavoriteRow:));
+                } else {
+                    item(&menu, "Remove Favorite", sel!(removeFavoriteRow:));
+                }
             } else {
                 item(&menu, if pinned { "Unpin Tab" } else { "Pin Tab" }, sel!(togglePinRow:));
                 item(&menu, "Add to Favorites", sel!(favoriteRow:));

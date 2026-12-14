@@ -239,6 +239,21 @@ fn test_secret(name: &str) -> Option<Zeroizing<String>> {
     if cfg!(debug_assertions) { std::env::var(name).ok().filter(|s| !s.is_empty()).map(Zeroizing::new) } else { None }
 }
 
+/// A Chromium browser's "<Name> Safe Storage" secret: macOS asks the user to allow it.
+pub fn browser_secret(service: &str, account: &str, name: &str) -> Result<Zeroizing<String>, String> {
+    if let Some(s) = test_secret("EBROWSER_TEST_BROWSER_SECRET") {
+        return Ok(s);
+    }
+    security_framework::passwords::get_generic_password(service, account)
+        .map_err(|e| format!("macOS did not unlock {name}'s passwords ({}).", e.code()))
+        .and_then(|b| String::from_utf8(b).map(Zeroizing::new).map_err(|_| format!("{name}'s Keychain secret is unreadable.")))
+}
+
+/// A file to import from, picked in tests without the file panel (debug builds only).
+pub fn test_import_file() -> Option<std::path::PathBuf> {
+    test_secret("EBROWSER_TEST_IMPORT_FILE").map(|p| std::path::PathBuf::from(p.as_str()))
+}
+
 /// Arc's "Arc Safe Storage" secret: macOS asks the user to allow it.
 pub fn arc_secret() -> Result<Zeroizing<String>, String> {
     if let Some(s) = test_secret("EBROWSER_TEST_ARC_SECRET") {

@@ -293,6 +293,16 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       files and both Keychain secrets are read on a thread of their own (the Import pane looks at
       Arc in the background too), so the window goes on while macOS asks; only the merge into the
       sidebar runs on the main thread
+- [x] Import from other browsers (Settings ▸ Import ▸ "Import from", after Cra's BrowserSources,
+      ChromiumImporter, FirefoxImporter, SafariImporter and PasswordCSV): Chrome, Brave, Edge,
+      Opera, Opera GX, Vivaldi, Chromium and Helium give each profile a space (its bookmarks bar
+      pinned, the rest in "Other Bookmarks", its last session's tabs in Today) on a profile of its
+      name, and their passwords, cookies, history and search engines; Firefox gives its default
+      profile's bookmarks, last session (mozLz4) and history; Safari what it exports itself (the
+      .zip of File ▸ Export Browsing Data to File…: bookmarks without the Reading List, passwords
+      and history); a bookmarks .html file from any browser a space; and "Passwords from a .csv
+      File…" any browser's or password manager's export. Only browsers whose folder is there are
+      listed, and nothing inside one is read before it is chosen
 - [x] Work off the main thread (crates/ebrowser-app/src/work.rs): icons are fetched and made
       PNGs on a pool of six worker threads, not a thread per page load, and written to disk one
       at a time in order. Every data file is copied on the main thread and turned into JSON and
@@ -418,7 +428,7 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       (Arc 1.173); a new tab a page's link opens goes to its route's space too (Cra #868, the
       first address only). Import from Arc brings StorableLinkRouting.json with the spaces, its
       routes to a space going to the one made for it
-- [ ] Passwords: passkeys; import from Chrome, Safari, Firefox, Dia
+- [ ] Passwords: passkeys; import from Dia
 - [x] Profiles (Arc's, after Cra's pane and WebKitStores): each profile's pages keep their cookies,
       site storage and cache in a WebKit store of their own (Default keeps WebKit's default one,
       where Arc's cookies went); Settings ▸ Profiles lists them with how many spaces use each,

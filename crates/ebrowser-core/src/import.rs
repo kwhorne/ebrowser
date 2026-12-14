@@ -135,6 +135,8 @@ impl ImportPlan {
 pub enum ImportError {
     NotFound,
     Unreadable,
+    /// Nothing of `0` (a browser's name) was found.
+    NotFoundIn(String),
 }
 
 impl std::fmt::Display for ImportError {
@@ -142,6 +144,7 @@ impl std::fmt::Display for ImportError {
         match self {
             ImportError::NotFound => f.write_str("Arc data was not found on this Mac."),
             ImportError::Unreadable => f.write_str("Could not read Arc's sidebar."),
+            ImportError::NotFoundIn(name) => write!(f, "Nothing to import was found in {name}."),
         }
     }
 }

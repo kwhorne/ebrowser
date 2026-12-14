@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 
+use ebrowser_core::browser_import::{self, BrowserSource, SourceKind};
 use ebrowser_core::import::{self, ImportChoice};
 use ebrowser_core::chromium_history::{self, ChromiumPage};
 use ebrowser_core::cookies::{self, PlainCookie};
@@ -99,7 +100,11 @@ pub struct SettingsViews {
     import_status: Retained<NSTextField>,
     import_result: Retained<NSTextField>,
     import_button: Retained<NSButton>,
-    today_box: Retained<NSButton>,
+    /// Import's browser, its checkboxes (in `choices`' order), its note and the .csv button.
+    import_source: Retained<NSPopUpButton>,
+    import_boxes: Vec<Retained<NSButton>>,
+    import_note: Retained<NSTextField>,
+    csv_button: Retained<NSButton>,
     default_note: Retained<NSTextField>,
     default_button: Retained<NSButton>,
     pub keep_active_detail: Retained<NSTextField>,
@@ -119,8 +124,10 @@ pub struct SettingsIvars {
     pub routes: RefCell<Option<crate::air_traffic::RoutesSheet>>,
     /// Import's checkboxes: spaces, Today, archive, passwords, cookies, history, search engines.
     choices: Cell<[bool; 7]>,
-    /// What the last look at Arc's files found; None before the first.
+    /// What the last look at the chosen browser's files found; None before the first.
     scan: RefCell<Option<ArcScan>>,
+    /// The browser Import reads, by its id ("arc", "chrome").
+    source: RefCell<String>,
     /// An import is running on its own thread.
     importing: Cell<bool>,
     /// Show and Copy on saved passwords.
@@ -138,10 +145,12 @@ enum ArcScan {
     Unreadable(String),
 }
 
-/// Arc's files read on the import thread, for the main thread to apply.
+/// A browser's files read on the import thread, for the main thread to apply.
 struct ArcRead {
+    /// The browser's name, for what the pane says.
+    name: String,
     plan: Option<Result<import::ImportPlan, String>>,
-    /// Each by Arc's Chromium profile folder ("Default", "Profile 1").
+    /// Each by the browser's Chromium profile folder ("Default", "Profile 1").
     logins: Option<Result<(ByFolder<passwords::PlainLogin>, passwords::LoginKey), String>>,
     cookies: Option<Result<ByFolder<PlainCookie>, String>>,
     history: Option<Result<ByFolder<ChromiumPage>, String>>,
@@ -166,101 +175,206 @@ fn by_profile<T>(found: ByFolder<T>, profile: impl Fn(&str) -> Option<Id>) -> Ve
     out
 }
 
-/// Looks at Arc's files: whether it is here, and what its sidebar holds. Any thread.
-fn scan_arc_files(dir: &std::path::Path) -> ArcScan {
-    if !import::arc_is_available(dir) {
+/// "a, b and c".
+fn listed(items: &[String]) -> String {
+    match items.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Looks at a browser's files: whether it is here, and what it holds. Any thread. A browser
+/// read from a file it exported says what to choose instead.
+fn scan_source(source: &BrowserSource, home: &std::path::Path) -> ArcScan {
+    let name = source.name;
+    match source.kind {
+        SourceKind::Safari => return ArcScan::Found("In Safari, choose File ▸ Export Browsing Data to File…, then choose the .zip it made here. Its bookmarks, passwords and history come in.".into()),
+        SourceKind::BookmarksFile => return ArcScan::Found("Choose a bookmarks .html file exported from any browser. Its bookmarks come in as a space.".into()),
+        _ => {}
+    }
+    if !source.is_available(home) {
         return ArcScan::Missing;
     }
-    match import::arc_plan_from(dir) {
-        Ok(plan) => {
-            let n = plan.counts();
-            let logins = passwords::chromium_profiles(&dir.join("User Data")).len();
-            let cookies = cookies::count_chromium_cookies(&dir.join("User Data"), cookies::chromium_now());
-            let pages = chromium_history::count_chromium_history(&dir.join("User Data"));
-            let engines = search_engines::count_chromium_engines(&dir.join("User Data"));
-            let mut more: Vec<String> = Vec::new();
-            if logins > 0 {
-                more.push("saved passwords".into());
-            }
-            if cookies > 0 {
-                more.push(format!("{cookies} {}", plural(cookies, "cookie", "cookies")));
-            }
-            if pages > 0 {
-                more.push(format!("{pages} history {}", plural(pages, "page", "pages")));
-            }
-            if engines > 0 {
-                more.push(format!("{engines} search {}", plural(engines, "engine", "engines")));
-            }
-            let routes = plan.routing.as_ref().map_or(0, |r| r.routes.len());
-            if routes > 0 {
-                more.push(format!("{routes} Air Traffic Control {}", plural(routes, "route", "routes")));
-            }
-            let extras = match more.split_last() {
-                None => String::new(),
-                Some((last, [])) => format!(", and {last}"),
-                Some((last, rest)) => format!(", {} and {last}", rest.join(", ")),
-            };
-            ArcScan::Found(format!(
-                "Found in Arc: {} {}, {} pinned {}, {} {}, {} {} in Today and {} archived {}{}.",
-                n.spaces,
-                plural(n.spaces, "space", "spaces"),
-                n.pinned,
-                plural(n.pinned, "tab", "tabs"),
-                n.favorites,
-                plural(n.favorites, "favorite", "favorites"),
-                n.today,
-                plural(n.today, "tab", "tabs"),
-                n.archived,
-                plural(n.archived, "tab", "tabs"),
-                extras
-            ))
+    let dir = source.data_dir(home);
+    let ud = source.user_data(home);
+    let plan = match source.kind {
+        SourceKind::Arc if !import::arc_is_available(&dir) => return ArcScan::Missing,
+        SourceKind::Arc => import::arc_plan_from(&dir),
+        SourceKind::Firefox => browser_import::firefox_plan(&dir),
+        _ => browser_import::chromium_plan(name, &ud),
+    };
+    let plan = match plan {
+        Ok(p) => p,
+        Err(e) => return ArcScan::Unreadable(e.to_string()),
+    };
+    let n = plan.counts();
+    let mut more: Vec<String> = Vec::new();
+    if source.kind != SourceKind::Firefox {
+        if !passwords::chromium_profiles(&ud).is_empty() {
+            more.push("saved passwords".into());
         }
-        Err(e) => ArcScan::Unreadable(e.to_string()),
+        let cookies = cookies::count_chromium_cookies(&ud, cookies::chromium_now());
+        if cookies > 0 {
+            more.push(format!("{cookies} {}", plural(cookies, "cookie", "cookies")));
+        }
+        let pages = chromium_history::count_chromium_history(&ud);
+        if pages > 0 {
+            more.push(format!("{pages} history {}", plural(pages, "page", "pages")));
+        }
+        let engines = search_engines::count_chromium_engines(&ud);
+        if engines > 0 {
+            more.push(format!("{engines} search {}", plural(engines, "engine", "engines")));
+        }
+    } else if browser_import::firefox_history(&dir).is_ok_and(|p| !p.is_empty()) {
+        more.push("history".into());
     }
+    let routes = plan.routing.as_ref().map_or(0, |r| r.routes.len());
+    if routes > 0 {
+        more.push(format!("{routes} Air Traffic Control {}", plural(routes, "route", "routes")));
+    }
+    let mut parts = vec![
+        format!("{} {}", n.spaces, plural(n.spaces, "space", "spaces")),
+        format!("{} pinned {}", n.pinned, plural(n.pinned, "tab", "tabs")),
+    ];
+    if source.kind == SourceKind::Arc {
+        parts.push(format!("{} {}", n.favorites, plural(n.favorites, "favorite", "favorites")));
+    }
+    parts.push(format!("{} {} in Today", n.today, plural(n.today, "tab", "tabs")));
+    if source.kind == SourceKind::Arc {
+        parts.push(format!("{} archived {}", n.archived, plural(n.archived, "tab", "tabs")));
+    }
+    parts.extend(more);
+    ArcScan::Found(format!("Found in {name}: {}.", listed(&parts)))
 }
 
-/// Arc's key, from its "Arc Safe Storage" secret: macOS asks the user. Any thread.
-fn arc_key() -> Result<zeroize::Zeroizing<passwords::Key>, String> {
-    let secret = crate::passwords::arc_secret()?;
-    Ok(zeroize::Zeroizing::new(passwords::chromium_key(&secret).ok_or("Arc's Keychain secret is unusable.")?))
+/// A browser's key, from its "<Name> Safe Storage" secret: macOS asks the user. Any thread.
+fn source_key(source: &BrowserSource) -> Result<zeroize::Zeroizing<passwords::Key>, String> {
+    let secret = match source.kind {
+        SourceKind::Arc => crate::passwords::arc_secret()?,
+        SourceKind::Chromium { service, account } => crate::passwords::browser_secret(service, account, source.name)?,
+        _ => return Err(format!("{} keeps no passwords ebrowser can read.", source.name)),
+    };
+    Ok(zeroize::Zeroizing::new(passwords::chromium_key(&secret).ok_or_else(|| format!("{}'s Keychain secret is unusable.", source.name))?))
 }
 
-/// Arc's cookies that are still good, decrypted with Arc's key. Any thread.
-fn read_arc_cookies(dir: &std::path::Path, arc: &passwords::Key) -> Result<ByFolder<PlainCookie>, String> {
-    match cookies::read_chromium_cookies_by_profile(&dir.join("User Data"), arc, cookies::chromium_now()) {
+/// A browser's cookies that are still good, decrypted with its key. Any thread.
+fn read_cookies(ud: &std::path::Path, key: &passwords::Key, name: &str) -> Result<ByFolder<PlainCookie>, String> {
+    match cookies::read_chromium_cookies_by_profile(ud, key, cookies::chromium_now()) {
         Ok(found) => Ok(found),
-        Err(passwords::ReadError::NotFound) => Err("No cookies in Arc.".into()),
-        Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read Arc's cookies ({e}).")),
+        Err(passwords::ReadError::NotFound) => Err(format!("No cookies in {name}.")),
+        Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read {name}'s cookies ({e}).")),
     }
 }
 
-/// Arc's search engines with a keyword, and its choice of Space or Tab. Any thread.
-fn read_arc_engines(dir: &std::path::Path) -> Result<search_engines::ChromiumEngines, String> {
-    match search_engines::read_chromium_engines(&dir.join("User Data")) {
+/// A browser's search engines with a keyword, and its choice of Space or Tab. Any thread.
+fn read_engines(ud: &std::path::Path, name: &str) -> Result<search_engines::ChromiumEngines, String> {
+    match search_engines::read_chromium_engines(ud) {
         Ok(found) => Ok(found),
-        Err(passwords::ReadError::NotFound) => Err("No search engines in Arc.".into()),
-        Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read Arc's search engines ({e}).")),
+        Err(passwords::ReadError::NotFound) => Err(format!("No search engines in {name}.")),
+        Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read {name}'s search engines ({e}).")),
     }
 }
 
-/// Arc's most typed and most recent pages. Any thread; no key is needed.
-fn read_arc_history(dir: &std::path::Path) -> Result<ByFolder<ChromiumPage>, String> {
-    match chromium_history::read_chromium_history_by_profile(&dir.join("User Data")) {
+/// A browser's most typed and most recent pages. Any thread; no key is needed.
+fn read_history(ud: &std::path::Path, name: &str) -> Result<ByFolder<ChromiumPage>, String> {
+    match chromium_history::read_chromium_history_by_profile(ud) {
         Ok(found) => Ok(found),
-        Err(passwords::ReadError::NotFound) => Err("No history in Arc.".into()),
-        Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read Arc's history ({e}).")),
+        Err(passwords::ReadError::NotFound) => Err(format!("No history in {name}.")),
+        Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read {name}'s history ({e}).")),
     }
 }
 
-/// Arc's passwords, decrypted, and ebrowser's key to keep them under. Any thread: the Keychain
-/// read may wait on macOS asking the user.
-fn read_arc_logins(dir: &std::path::Path, own: Option<passwords::LoginKey>, arc: &passwords::Key) -> Result<(ByFolder<passwords::PlainLogin>, passwords::LoginKey), String> {
+/// A browser's passwords, decrypted, and ebrowser's key to keep them under. Any thread: the
+/// Keychain read may wait on macOS asking the user.
+fn read_logins(ud: &std::path::Path, own: Option<passwords::LoginKey>, key: &passwords::Key, name: &str) -> Result<(ByFolder<passwords::PlainLogin>, passwords::LoginKey), String> {
     let own = own.or_else(crate::passwords::read_own_key).ok_or("Passwords: ebrowser could not use its Keychain item.")?;
-    match passwords::read_chromium_logins_by_profile(&dir.join("User Data"), arc) {
+    match passwords::read_chromium_logins_by_profile(ud, key) {
         Ok(found) => Ok((found, own)),
-        Err(passwords::ReadError::NotFound) => Err("No saved passwords in Arc.".into()),
-        Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read Arc's passwords ({e}).")),
+        Err(passwords::ReadError::NotFound) => Err(format!("No saved passwords in {name}.")),
+        Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read {name}'s passwords ({e}).")),
     }
+}
+
+/// Unpacks Safari's .zip into a folder of ebrowser's own (removed with the guard), or takes the
+/// folder it unpacked to.
+fn safari_folder(file: &std::path::Path) -> Result<(std::path::PathBuf, Option<TempFolder>), String> {
+    if file.is_dir() {
+        return Ok((file.to_path_buf(), None));
+    }
+    if !file.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+        return Err("Please select a folder or zip file.".into());
+    }
+    let dest = std::env::temp_dir().join(format!("ebrowser-safari-{}", Id::new()));
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(&dest).map_err(|e| e.to_string())?;
+    }
+    let guard = TempFolder(dest.clone());
+    let ok = std::process::Command::new("/usr/bin/ditto").arg("-x").arg("-k").arg(file).arg(&dest).status().is_ok_and(|s| s.success());
+    if !ok {
+        return Err("The selected file is invalid. Please try again.".into());
+    }
+    Ok((dest, Some(guard)))
+}
+
+struct TempFolder(std::path::PathBuf);
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Reads what was chosen from `source` on the import thread.
+fn read_source(source: &BrowserSource, home: &std::path::Path, file: Option<&std::path::Path>, own: Option<passwords::LoginKey>, want: [bool; 7]) -> ArcRead {
+    let [spaces, _today, archive, logins, cookies, history, engines] = want;
+    let name = source.name.to_string();
+    let dir = source.data_dir(home);
+    let ud = source.user_data(home);
+    let mut read = ArcRead { name: name.clone(), plan: None, logins: None, cookies: None, history: None, engines: None, profile_names: std::collections::HashMap::new() };
+    fn one<T>(v: Vec<T>) -> ByFolder<T> {
+        vec![("Default".to_string(), v)]
+    }
+    match source.kind {
+        SourceKind::Arc | SourceKind::Chromium { .. } => {
+            // One Keychain read for both: macOS asks once.
+            let key = if logins || cookies { source_key(source) } else { Err(String::new()) };
+            read.plan = (spaces || archive).then(|| match source.kind {
+                SourceKind::Arc => import::arc_plan_from(&dir).map_err(|e| e.to_string()),
+                _ => browser_import::chromium_plan(&name, &ud).map_err(|e| e.to_string()),
+            });
+            read.logins = logins.then(|| key.clone().and_then(|k| read_logins(&ud, own, &k, &name)));
+            read.cookies = cookies.then(|| key.clone().and_then(|k| read_cookies(&ud, &k, &name)));
+            read.history = history.then(|| read_history(&ud, &name));
+            read.engines = engines.then(|| read_engines(&ud, &name));
+            read.profile_names = import::chromium_profile_names(&ud);
+        }
+        SourceKind::Firefox => {
+            read.plan = spaces.then(|| browser_import::firefox_plan(&dir).map_err(|e| e.to_string()));
+            read.history = history.then(|| browser_import::firefox_history(&dir).map(one).map_err(|_| "No history in Firefox.".to_string()));
+        }
+        SourceKind::Safari => {
+            let export = file.ok_or_else(|| "No file was chosen.".to_string()).and_then(safari_folder).and_then(|(folder, _guard)| {
+                browser_import::safari_export(&folder, cookies::chromium_now()).map_err(|_| "The folder is missing required files. Please try again.".to_string())
+            });
+            match export {
+                Ok(e) => {
+                    read.plan = spaces.then_some(Ok(e.plan));
+                    read.logins = (logins && !e.logins.is_empty()).then(|| {
+                        let own = own.or_else(crate::passwords::read_own_key).ok_or("Passwords: ebrowser could not use its Keychain item.".to_string())?;
+                        Ok((one(e.logins), own))
+                    });
+                    read.history = (history && !e.pages.is_empty()).then_some(Ok(one(e.pages)));
+                }
+                Err(e) => read.plan = Some(Err(e)),
+            }
+        }
+        SourceKind::BookmarksFile => {
+            let html = file.ok_or_else(|| "No file was chosen.".to_string()).and_then(|f| std::fs::read_to_string(f).map_err(|e| format!("Could not read the file ({e}).")));
+            read.plan = Some(html.map(|h| browser_import::bookmarks_file_plan(&h, "Bookmarks")));
+        }
+    }
+    read
 }
 
 fn flipped(mtm: objc2::MainThreadMarker) -> Retained<FlippedView> {
@@ -470,30 +584,60 @@ impl AppDelegate {
         pw.addSubview(&scroll);
         add_tab(mtm, &tabs, "Passwords", &pw);
 
-        // Import
+        // Import (Cra's import sheet: Arc, the Chromium browsers, Firefox, Safari's export, a
+        // bookmarks file)
         let imp = flipped(mtm);
-        imp.addSubview(&heading(mtm, "Import from Arc", 20.0));
+        imp.addSubview(&heading(mtm, "Import", 20.0));
+        let from = label(mtm, "Import from", &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
+        from.setFrame(rect(LEFT, 48.0, 100.0, 20.0));
+        imp.addSubview(&from);
+        let home = home_directory();
+        let offered: Vec<BrowserSource> = browser_import::sources().into_iter().filter(|s| s.is_available(std::path::Path::new(&home))).collect();
+        let import_source = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(LEFT + 100.0, 44.0, 220.0, 26.0), false);
+        for src in &offered {
+            import_source.addItemWithTitle(&NSString::from_str(src.name));
+            if let Some(item) = import_source.lastItem() {
+                crate::ui::mark_item(&item, src.id);
+            }
+        }
+        let chosen = self.ivars().settings_ui.source.borrow().clone();
+        let at = offered.iter().position(|s| s.id == chosen).unwrap_or(0);
+        import_source.selectItemAtIndex(at as isize);
+        *self.ivars().settings_ui.source.borrow_mut() = offered.get(at).map_or_else(|| "arc".to_string(), |s| s.id.to_string());
+        unsafe {
+            import_source.setTarget(Some(target));
+            import_source.setAction(Some(sel!(settingsImportSource:)));
+        }
+        imp.addSubview(&import_source);
         let import_status = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
-        import_status.setFrame(rect(LEFT, 44.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
+        import_status.setFrame(rect(LEFT, 78.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
         imp.addSubview(&import_status);
         let choices = [true, true, true, true, true, true, true];
         self.ivars().settings_ui.choices.set(choices);
-        imp.addSubview(&checkbox(mtm, "Spaces, pinned tabs, folders, favorites and link routes", choices[0], IMPORT_SPACES, target, sel!(settingsImportChoice:), 88.0));
-        let today_box = checkbox(mtm, "Today's tabs", choices[1], IMPORT_TODAY, target, sel!(settingsImportChoice:), 114.0);
-        today_box.setFrame(rect(LEFT + 20.0, 114.0, WIDTH - 2.0 * LEFT - 20.0, 22.0));
-        imp.addSubview(&today_box);
-        imp.addSubview(&checkbox(mtm, "Archived tabs", choices[2], IMPORT_ARCHIVE, target, sel!(settingsImportChoice:), 140.0));
-        imp.addSubview(&checkbox(mtm, "Passwords", choices[3], IMPORT_PASSWORDS, target, sel!(settingsImportChoice:), 166.0));
-        imp.addSubview(&checkbox(mtm, "Cookies, to stay signed in to sites", choices[4], IMPORT_COOKIES, target, sel!(settingsImportChoice:), 192.0));
-        imp.addSubview(&checkbox(mtm, "History", choices[5], IMPORT_HISTORY, target, sel!(settingsImportChoice:), 218.0));
-        imp.addSubview(&checkbox(mtm, "Search engines and their keywords", choices[6], IMPORT_ENGINES, target, sel!(settingsImportChoice:), 244.0));
-        imp.addSubview(&note(mtm, "macOS asks for your password to let ebrowser read Arc's saved passwords and cookies. Arc's spaces come in as new spaces next to yours; nothing in Arc changes.", 272.0, 34.0));
-        let import_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Import from Arc"), Some(target), Some(sel!(settingsImport:)), mtm) };
-        import_button.setFrame(rect(LEFT - 6.0, 314.0, 160.0, 32.0));
+        let titles = ["Spaces, pinned tabs, folders, favorites and link routes", "Today's tabs", "Archived tabs", "Passwords", "Cookies, to stay signed in to sites", "History", "Search engines and their keywords"];
+        let tags = [IMPORT_SPACES, IMPORT_TODAY, IMPORT_ARCHIVE, IMPORT_PASSWORDS, IMPORT_COOKIES, IMPORT_HISTORY, IMPORT_ENGINES];
+        let import_boxes: Vec<Retained<NSButton>> = (0..7)
+            .map(|i| {
+                let b = checkbox(mtm, titles[i], choices[i], tags[i], target, sel!(settingsImportChoice:), 120.0 + 26.0 * i as f64);
+                if i == 1 {
+                    b.setFrame(rect(LEFT + 20.0, 146.0, WIDTH - 2.0 * LEFT - 20.0, 22.0));
+                }
+                imp.addSubview(&b);
+                b
+            })
+            .collect();
+        let import_note = note(mtm, "", 304.0, 34.0);
+        imp.addSubview(&import_note);
+        let import_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Import"), Some(target), Some(sel!(settingsImport:)), mtm) };
+        import_button.setFrame(rect(LEFT - 6.0, 346.0, 190.0, 32.0));
         import_button.setKeyEquivalent(&NSString::from_str("\r"));
         imp.addSubview(&import_button);
+        // Any password manager's or browser's export (Cra's PasswordCSV).
+        let csv_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Passwords from a .csv File…"), Some(target), Some(sel!(settingsImportCSV:)), mtm) };
+        csv_button.setFrame(rect(LEFT + 190.0, 346.0, 220.0, 32.0));
+        imp.addSubview(&csv_button);
         let import_result = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
-        import_result.setFrame(rect(LEFT, 354.0, WIDTH - 2.0 * LEFT - 20.0, 90.0));
+        import_result.setFrame(rect(LEFT, 386.0, WIDTH - 2.0 * LEFT - 20.0, 90.0));
         imp.addSubview(&import_result);
         add_tab(mtm, &tabs, "Import", &imp);
 
@@ -506,7 +650,10 @@ impl AppDelegate {
             import_status,
             import_result,
             import_button,
-            today_box,
+            import_source,
+            import_boxes,
+            import_note,
+            csv_button,
             default_note,
             default_button,
             keep_active_detail,
@@ -621,14 +768,36 @@ impl AppDelegate {
         self.refresh_import_status();
     }
 
-    /// Looks at Arc's files on a worker thread; the pane says what it found when it is back.
+    /// The browser Import is set to.
+    fn import_source(&self) -> BrowserSource {
+        let id = self.ivars().settings_ui.source.borrow().clone();
+        let all = browser_import::sources();
+        all.iter().find(|s| s.id == id).cloned().unwrap_or_else(|| all[0].clone())
+    }
+
+    /// Import ▸ "Import from": another browser.
+    pub(crate) fn settings_import_source(&self, sender: &NSPopUpButton) {
+        let Some(id) = sender.selectedItem().and_then(|i| crate::ui::mark_of(&i)) else { return };
+        *self.ivars().settings_ui.source.borrow_mut() = id;
+        if let Some(v) = self.ivars().settings_ui.views.borrow().as_ref() {
+            v.import_result.setStringValue(&NSString::from_str(""));
+        }
+        self.scan_arc();
+    }
+
+    /// Looks at the chosen browser's files on a worker thread; the pane says what it found when
+    /// it is back, unless another browser was chosen meanwhile.
     fn scan_arc(&self) {
         *self.ivars().settings_ui.scan.borrow_mut() = Some(ArcScan::Looking);
         self.refresh_import_status();
         let home = home_directory();
+        let source = self.import_source();
         crate::work::background(move || {
-            let scan = scan_arc_files(&import::arc_support_dir(std::path::Path::new(&home)));
+            let scan = scan_source(&source, std::path::Path::new(&home));
             crate::work::on_main(move |app| {
+                if *app.ivars().settings_ui.source.borrow() != source.id {
+                    return;
+                }
                 *app.ivars().settings_ui.scan.borrow_mut() = Some(scan);
                 app.refresh_import_status();
             });
@@ -639,50 +808,105 @@ impl AppDelegate {
     fn refresh_import_status(&self) {
         let views = self.ivars().settings_ui.views.borrow();
         let Some(v) = views.as_ref() else { return };
+        let source = self.import_source();
+        let brings = source.brings();
         let c = self.ivars().settings_ui.choices.get();
         let importing = self.ivars().settings_ui.importing.get();
         let scan = self.ivars().settings_ui.scan.borrow().clone().unwrap_or(ArcScan::Looking);
         let (text, found) = match scan {
-            ArcScan::Looking => ("Looking for Arc…".to_string(), false),
-            ArcScan::Missing => ("Arc was not found on this Mac.".to_string(), false),
+            ArcScan::Looking => (format!("Looking for {}…", source.name), false),
+            ArcScan::Missing => (format!("{} was not found on this Mac.", source.name), false),
             ArcScan::Found(t) => (t, true),
             ArcScan::Unreadable(e) => (e, true),
         };
-        v.today_box.setEnabled(c[0] && !importing);
+        let offered = [brings.spaces, brings.today, brings.archive, brings.passwords, brings.cookies, brings.history, brings.engines];
+        let spaces_title = match source.kind {
+            SourceKind::Arc => "Spaces, pinned tabs, folders, favorites and link routes",
+            SourceKind::Chromium { .. } => "Bookmarks, as a space for each profile",
+            _ => "Bookmarks, as a space",
+        };
+        v.import_boxes[0].setTitle(&NSString::from_str(spaces_title));
+        v.import_boxes[1].setTitle(&NSString::from_str(if source.kind == SourceKind::Arc { "Today's tabs" } else { "Open tabs, in Today" }));
+        for (i, b) in v.import_boxes.iter().enumerate() {
+            b.setHidden(!offered[i]);
+            b.setEnabled(!importing && (i != 1 || c[0]));
+        }
+        let note = match source.kind {
+            SourceKind::Arc => "macOS asks for your password to let ebrowser read Arc's saved passwords and cookies. Arc's spaces come in as new spaces next to yours; nothing in Arc changes.".to_string(),
+            SourceKind::Chromium { .. } => format!("macOS asks for your password to let ebrowser read {}'s saved passwords and cookies. Quit {} first for its newest tabs. Nothing in it changes.", source.name, source.name),
+            SourceKind::Firefox => "Firefox's passwords come in from its own export: about:logins ▸ ⋯ ▸ Export Passwords…, then Passwords from a .csv File… here.".into(),
+            SourceKind::Safari => "Nothing in Safari changes. Passwords come in only if Safari's export holds them.".into(),
+            SourceKind::BookmarksFile => "Chrome, Edge, Firefox and Safari all export one: look for Export Bookmarks.".into(),
+        };
+        v.import_note.setStringValue(&NSString::from_str(&note));
+        let title = if source.takes_file() { "Choose File…".to_string() } else { format!("Import from {}", source.name) };
+        v.import_button.setTitle(&NSString::from_str(&title));
         // Today's tabs come only with the spaces: alone, they are nothing to import.
-        v.import_button.setEnabled(found && !importing && (c[0] || c[2] || c[3] || c[4] || c[5] || c[6]));
+        let any = (0..7).any(|i| offered[i] && c[i] && i != 1);
+        v.import_button.setEnabled(found && !importing && any);
+        v.csv_button.setEnabled(!importing);
+        v.import_source.setEnabled(!importing);
         v.import_status.setStringValue(&NSString::from_str(&text));
     }
 
-    /// Import: Arc's files and Keychain secrets are read on a thread of their own, so the
+    /// A file for a browser read from its export; None when the panel was cancelled.
+    fn pick_import_file(&self, source: &BrowserSource) -> Option<std::path::PathBuf> {
+        if let Some(f) = crate::passwords::test_import_file() {
+            return Some(f);
+        }
+        let panel = objc2_app_kit::NSOpenPanel::openPanel(self.mtm());
+        panel.setAllowsMultipleSelection(false);
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(source.kind == SourceKind::Safari);
+        let (types, message): (&[&str], String) = match source.kind {
+            SourceKind::Safari => (&["zip"], "Choose the .zip (or its folder) Safari exported".into()),
+            SourceKind::BookmarksFile => (&["html", "htm"], "Choose a bookmarks file".into()),
+            _ => (&["csv"], "Choose a passwords .csv file".into()),
+        };
+        #[allow(deprecated)]
+        {
+            let types: Vec<Retained<NSString>> = types.iter().map(|t| NSString::from_str(t)).collect();
+            panel.setAllowedFileTypes(Some(&objc2_foundation::NSArray::from_retained_slice(&types)));
+        }
+        panel.setMessage(Some(&NSString::from_str(&message)));
+        panel.setPrompt(Some(&NSString::from_str("Import")));
+        if panel.runModal() != objc2_app_kit::NSModalResponseOK {
+            return None;
+        }
+        panel.URL().and_then(|u| u.path()).map(|p| std::path::PathBuf::from(p.to_string()))
+    }
+
+    /// Import: the browser's files and Keychain secrets are read on a thread of their own, so the
     /// window goes on while macOS asks and the passwords are decrypted; what was read goes into
     /// the sidebar, the Archive and logins.json back on the main thread.
     pub(crate) fn import_from_arc(&self) {
-        if self.ivars().settings_ui.importing.replace(true) {
+        if self.ivars().settings_ui.importing.get() {
             return;
         }
-        let [spaces, today, archive, logins, cookies, history, engines] = self.ivars().settings_ui.choices.get();
+        let source = self.import_source();
+        let file = if source.takes_file() {
+            match self.pick_import_file(&source) {
+                Some(f) => Some(f),
+                None => return,
+            }
+        } else {
+            None
+        };
+        self.ivars().settings_ui.importing.set(true);
+        let want = self.ivars().settings_ui.choices.get();
+        let b = source.brings();
+        let offered = [b.spaces, b.today, b.archive, b.passwords, b.cookies, b.history, b.engines];
+        let want: [bool; 7] = std::array::from_fn(|i| want[i] && offered[i]);
+        let [spaces, today, archive, ..] = want;
         if let Some(v) = self.ivars().settings_ui.views.borrow().as_ref() {
-            v.import_result.setStringValue(&NSString::from_str("Importing from Arc…"));
+            v.import_result.setStringValue(&NSString::from_str(&format!("Importing from {}…", source.name)));
         }
         self.refresh_import_status();
         let home = home_directory();
         let key = self.cached_own_key();
-        let started = crate::work::alone("arc-import", move || {
+        let started = crate::work::alone("import", move || {
             // Whatever happens here, the main thread hears back, so the Import button comes back.
-            let read = std::panic::catch_unwind(move || {
-                let dir = import::arc_support_dir(std::path::Path::new(&home));
-                // One Keychain read for both: macOS asks once.
-                let arc = if logins || cookies { arc_key() } else { Err(String::new()) };
-                ArcRead {
-                    plan: (spaces || archive).then(|| import::arc_plan_from(&dir).map_err(|e| e.to_string())),
-                    logins: logins.then(|| arc.clone().and_then(|k| read_arc_logins(&dir, key, &k))),
-                    cookies: cookies.then(|| arc.clone().and_then(|k| read_arc_cookies(&dir, &k))),
-                    history: history.then(|| read_arc_history(&dir)),
-                    engines: engines.then(|| read_arc_engines(&dir)),
-                    profile_names: import::chromium_profile_names(&dir.join("User Data")),
-                }
-            });
+            let read = std::panic::catch_unwind(move || read_source(&source, std::path::Path::new(&home), file.as_deref(), key, want));
             crate::work::on_main(move |app| match read {
                 Ok(read) => app.arc_read(read, spaces, today, archive),
                 Err(_) => app.import_failed("The import stopped on an error. Nothing was imported."),
@@ -691,6 +915,62 @@ impl AppDelegate {
         if !started {
             self.import_failed("The import could not start.");
         }
+    }
+
+    /// Passwords from a .csv file (any browser's or password manager's export), onto Default.
+    pub(crate) fn import_password_csv(&self) {
+        if self.ivars().settings_ui.importing.get() {
+            return;
+        }
+        let file = match crate::passwords::test_import_file() {
+            Some(f) => f,
+            None => {
+                let panel = objc2_app_kit::NSOpenPanel::openPanel(self.mtm());
+                panel.setAllowsMultipleSelection(false);
+                panel.setCanChooseFiles(true);
+                panel.setCanChooseDirectories(false);
+                #[allow(deprecated)]
+                panel.setAllowedFileTypes(Some(&objc2_foundation::NSArray::from_retained_slice(&[NSString::from_str("csv")])));
+                panel.setMessage(Some(&NSString::from_str("Choose a passwords .csv file exported from a browser or password manager")));
+                panel.setPrompt(Some(&NSString::from_str("Import")));
+                if panel.runModal() != objc2_app_kit::NSModalResponseOK {
+                    return;
+                }
+                match panel.URL().and_then(|u| u.path()) {
+                    Some(p) => std::path::PathBuf::from(p.to_string()),
+                    None => return,
+                }
+            }
+        };
+        let shown = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "the file".into());
+        let text = match std::fs::read(&file) {
+            Ok(b) => zeroize::Zeroizing::new(String::from_utf8_lossy(&b).into_owned()),
+            Err(e) => {
+                self.import_failed(&format!("Could not read {shown} ({e})."));
+                return;
+            }
+        };
+        let logins = browser_import::password_csv(&text, cookies::chromium_now());
+        drop(text);
+        if logins.is_empty() {
+            self.import_failed(&format!("{shown} holds no web passwords ebrowser can use: it needs url, username and password columns."));
+            return;
+        }
+        self.with_own_key(move |app, key| {
+            let r = app.ivars().logins.store.borrow_mut().import(&logins, key, "CSV", None);
+            app.save_logins();
+            let mut text = format!("Imported from {shown}: {} {}", r.added, plural(r.added, "password", "passwords"));
+            if r.kept > 0 {
+                text += &format!(" ({} already saved)", r.kept);
+            }
+            if r.failed > 0 {
+                text += &format!("; {} could not be encrypted", r.failed);
+            }
+            if let Some(v) = app.ivars().settings_ui.views.borrow().as_ref() {
+                v.import_result.setStringValue(&NSString::from_str(&(text + ".")));
+            }
+            app.refresh_logins();
+        });
     }
 
     fn import_failed(&self, why: &str) {
@@ -703,6 +983,7 @@ impl AppDelegate {
 
     /// The import thread is back with what it read.
     fn arc_read(&self, read: ArcRead, spaces: bool, today: bool, archive: bool) {
+        let name = read.name.clone();
         let mut lines: Vec<String> = Vec::new();
         // Where each of Arc's profile folders goes: the profile its spaces went on, else one
         // already called what Arc called it, else Default.
@@ -718,7 +999,7 @@ impl AppDelegate {
                 };
                 folders = r.profiles_by_folder.clone();
                 if r.profiles_made > 0 {
-                    lines.push(format!("{} {} for Arc's.", r.profiles_made, plural(r.profiles_made, "profile", "profiles")));
+                    lines.push(format!("{} {} for {}'s.", r.profiles_made, plural(r.profiles_made, "profile", "profiles"), read.name));
                 }
                 // Air Traffic Control comes with the spaces it routes to: Arc's routes replace
                 // these, as in Cra, and a space Arc named goes to the one made for it.
@@ -768,7 +1049,7 @@ impl AppDelegate {
                 let own = self.adopt_own_key(key);
                 let mut r = passwords::LoginImport::default();
                 for (profile, logins) in by_profile(found, profile_for) {
-                    let one = self.ivars().logins.store.borrow_mut().import(&logins, &own, "Arc", profile);
+                    let one = self.ivars().logins.store.borrow_mut().import(&logins, &own, &read.name, profile);
                     r.added += one.added;
                     r.kept += one.kept;
                     r.failed += one.failed;
@@ -817,9 +1098,9 @@ impl AppDelegate {
             Some(Err(e)) => lines.push(e),
             None => {}
         }
-        let finish = |app: &AppDelegate, lines: Vec<String>| {
+        let finish = move |app: &AppDelegate, lines: Vec<String>| {
             app.ivars().settings_ui.importing.set(false);
-            let text = format!("Imported from Arc:\n{}", lines.join("\n"));
+            let text = format!("Imported from {name}:\n{}", lines.join("\n"));
             if let Some(v) = app.ivars().settings_ui.views.borrow().as_ref() {
                 v.import_result.setStringValue(&NSString::from_str(&text));
             }

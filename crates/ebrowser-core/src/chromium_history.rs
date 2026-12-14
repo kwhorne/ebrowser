@@ -42,7 +42,7 @@ fn chromium_timestamp(micros: i64) -> Option<Timestamp> {
 }
 
 /// Web pages only, and never an address with a user name or password in it.
-fn importable(url: &str) -> bool {
+pub(crate) fn importable(url: &str) -> bool {
     ::url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none())
 }
 

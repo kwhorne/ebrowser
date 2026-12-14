@@ -1094,6 +1094,16 @@ define_class!(
             self.settings_import_choice(sender.tag(), sender.state() == objc2_app_kit::NSControlStateValueOn);
         }
 
+        #[unsafe(method(settingsImportSource:))]
+        fn settings_import_source_action(&self, sender: &objc2_app_kit::NSPopUpButton) {
+            self.settings_import_source(sender);
+        }
+
+        #[unsafe(method(settingsImportCSV:))]
+        fn settings_import_csv_action(&self, _sender: Option<&AnyObject>) {
+            self.import_password_csv();
+        }
+
         #[unsafe(method(settingsImport:))]
         fn settings_import_action(&self, _sender: Option<&AnyObject>) {
             self.import_from_arc();

@@ -99,7 +99,7 @@ pub fn space_tile(size: f64, radius: f64, fill: Rgba, icon: ebrowser_core::sideb
 }
 
 /// A `size`-pt square image drawn by `draw` into a bitmap at twice the size, for Retina screens.
-fn drawn(size: f64, draw: impl FnOnce()) -> Option<Retained<objc2_app_kit::NSImage>> {
+pub(crate) fn drawn(size: f64, draw: impl FnOnce()) -> Option<Retained<objc2_app_kit::NSImage>> {
     drawn_in(size, size, draw)
 }
 

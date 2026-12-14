@@ -1,0 +1,217 @@
+//! Tidy's broom and the divider's squiggle (Cra's TidyButton, BroomGlyph and SquiggleLayer, after
+//! Arc's SidebarTidyButton and SquiggleDivider): while Tidy works the broom sweeps, tipping from
+//! the top of its handle, and the line before it becomes a sine wave travelling left.
+
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{NSBezierPath, NSColor, NSCompositingOperation, NSGraphicsContext, NSLineCapStyle, NSView};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_graphics::CGMutablePath;
+use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSString};
+use objc2_quartz_core::{
+    CABasicAnimation, CAKeyframeAnimation, CALayer, CAMediaTiming, CAMediaTimingFunction, CAShapeLayer, CATransaction,
+    kCAMediaTimingFunctionEaseInEaseOut, kCAMediaTimingFunctionEaseOut, kCAMediaTimingFunctionLinear,
+};
+
+/// The squiggle: a sine of 12.75 pt period, 3 pt amplitude, travelling left at 5 periods a second;
+/// it grows in over 0.4 s.
+const PERIOD: f64 = 12.75;
+const AMPLITUDE: f64 = 3.0;
+const CYCLES_PER_SECOND: f64 = 5.0;
+const RAMP: f64 = 0.4;
+/// One sweep: tips 31° from the top of the handle in 0.2 s, holds, swings 7° past upright and
+/// settles, 0.9 s in all.
+const SWEEP: f64 = 0.9;
+/// The broom's box.
+pub(crate) const BROOM: f64 = 14.0;
+/// Where the broom's box starts in the Tidy button: where AppKit puts a leading image.
+pub(crate) const LEAD: f64 = 0.0;
+/// The top of the handle in the box's unit square (y up), where a hand holds it.
+const PIVOT: (f64, f64) = (9.8 / 14.0, 1.0 - 1.2 / 14.0);
+
+define_class!(
+    /// A drawing over the divider; clicks go through to what is under it.
+    #[unsafe(super(NSView, objc2_app_kit::NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EBTidyLayerView"]
+    pub(crate) struct LayerView;
+
+    impl LayerView {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+impl LayerView {
+    fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+        let view: Retained<Self> = unsafe { msg_send![Self::alloc(mtm), initWithFrame: frame] };
+        view.setWantsLayer(true);
+        view
+    }
+}
+
+fn number(v: f64) -> Retained<AnyObject> {
+    Retained::into_super(Retained::into_super(NSNumber::new_f64(v))).into()
+}
+
+fn timing(name: &objc2_quartz_core::CAMediaTimingFunctionName) -> Retained<CAMediaTimingFunction> {
+    CAMediaTimingFunction::functionWithName(name)
+}
+
+/// Cra's broom, drawn after Arc's 14 pt template: an almost upright handle leaning right, a band,
+/// and bristles fanning out to the bottom left. Black on clear, for a mask.
+fn broom_image() -> Option<Retained<objc2_app_kit::NSImage>> {
+    // Cra draws it top down; the bitmap here is bottom up.
+    let p = |x: f64, y: f64| NSPoint::new(x, BROOM - y);
+    crate::ui::drawn(BROOM, || {
+        NSColor::blackColor().set();
+        let handle = NSBezierPath::bezierPath();
+        handle.setLineWidth(1.15);
+        handle.setLineCapStyle(NSLineCapStyle::Round);
+        handle.moveToPoint(p(9.8, 1.3));
+        handle.lineToPoint(p(8.1, 6.7));
+        handle.stroke();
+        let band = NSBezierPath::bezierPath();
+        band.moveToPoint(p(5.3, 6.9));
+        band.lineToPoint(p(8.8, 6.6));
+        band.lineToPoint(p(9.0, 7.5));
+        band.lineToPoint(p(5.0, 7.8));
+        band.closePath();
+        band.fill();
+        let head = NSBezierPath::bezierPath();
+        head.moveToPoint(p(4.6, 8.2));
+        head.lineToPoint(p(9.9, 8.0));
+        head.curveToPoint_controlPoint1_controlPoint2(p(10.6, 12.3), p(10.4, 9.6), p(10.6, 11.0));
+        head.lineToPoint(p(7.6, 12.1));
+        head.curveToPoint_controlPoint1_controlPoint2(p(3.0, 10.3), p(5.8, 11.6), p(4.2, 11.0));
+        head.curveToPoint_controlPoint1_controlPoint2(p(4.6, 8.2), p(3.6, 9.4), p(4.1, 8.7));
+        head.closePath();
+        head.fill();
+        // Gaps between the bristles.
+        if let Some(context) = NSGraphicsContext::currentContext() {
+            context.setCompositingOperation(NSCompositingOperation::Clear);
+        }
+        let cuts = NSBezierPath::bezierPath();
+        cuts.setLineWidth(0.4);
+        cuts.moveToPoint(p(6.3, 10.0));
+        cuts.lineToPoint(p(7.3, 12.4));
+        cuts.moveToPoint(p(8.2, 9.8));
+        cuts.lineToPoint(p(8.9, 12.5));
+        cuts.stroke();
+    })
+}
+
+/// A clear `BROOM` pt image: the Tidy button's room for the broom drawn over it.
+pub(crate) fn room() -> Option<Retained<objc2_app_kit::NSImage>> {
+    crate::ui::drawn(BROOM, || {})
+}
+
+/// The broom in `ink`, a `BROOM` pt box at `origin` (in a flipped list); sweeping since `since`
+/// (Core Animation's clock), keeping its beat when the sidebar is rebuilt.
+pub(crate) fn broom(mtm: MainThreadMarker, origin: (f64, f64), ink: &NSColor, since: Option<f64>) -> Retained<LayerView> {
+    let view = LayerView::new(mtm, NSRect::new(NSPoint::new(origin.0, origin.1), objc2_foundation::NSSize::new(BROOM, BROOM)));
+    let Some(host) = view.layer() else { return view };
+    let layer = CALayer::new();
+    let mask = CALayer::new();
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    layer.setAnchorPoint(CGPoint::new(PIVOT.0, PIVOT.1));
+    layer.setBounds(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(BROOM, BROOM)));
+    // The view's own layer is bottom up: the pivot's place in it.
+    let flipped = view.isFlipped();
+    layer.setPosition(CGPoint::new(BROOM * PIVOT.0, BROOM * if flipped { 1.0 - PIVOT.1 } else { PIVOT.1 }));
+    mask.setFrame(layer.bounds());
+    let scale = view.window().map_or(2.0, |w| w.backingScaleFactor());
+    mask.setContentsScale(scale);
+    if let Some(image) = broom_image() {
+        unsafe { mask.setContents(Some(&image)) };
+    }
+    unsafe { layer.setMask(Some(&mask)) };
+    layer.setBackgroundColor(Some(&ink.CGColor()));
+    host.addSublayer(&layer);
+    CATransaction::commit();
+    if let Some(since) = since {
+        let a = CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str("transform.rotation.z")));
+        let tip = -31.0_f64.to_radians();
+        let past = 7.0_f64.to_radians();
+        let values = NSArray::from_retained_slice(&[number(0.0), number(tip), number(tip), number(past), number(0.0)]);
+        unsafe { a.setValues(Some(&values)) };
+        let times: Vec<Retained<NSNumber>> = [0.0, 0.22, 0.39, 0.72, 1.0].iter().map(|t| NSNumber::new_f64(*t)).collect();
+        a.setKeyTimes(Some(&NSArray::from_retained_slice(&times)));
+        let functions = unsafe {
+            [
+                timing(kCAMediaTimingFunctionEaseOut),
+                timing(kCAMediaTimingFunctionLinear),
+                timing(kCAMediaTimingFunctionEaseInEaseOut),
+                timing(kCAMediaTimingFunctionEaseInEaseOut),
+            ]
+        };
+        a.setTimingFunctions(Some(&NSArray::from_retained_slice(&functions)));
+        a.setDuration(SWEEP);
+        a.setRepeatCount(f32::INFINITY);
+        a.setBeginTime(since);
+        layer.addAnimation_forKey(&a, Some(&NSString::from_str("sweep")));
+    }
+    view
+}
+
+/// The divider's line as a wave in `ink`, from `x0` to `x1` about `mid_y` (in a flipped list),
+/// grown in over 0.4 s from `since` (Core Animation's clock) and travelling left in step with it.
+pub(crate) fn squiggle(mtm: MainThreadMarker, x0: f64, x1: f64, mid_y: f64, ink: &NSColor, since: f64) -> Retained<LayerView> {
+    let h = 2.0 * AMPLITUDE + 4.0;
+    let width = (x1 - x0).max(0.0);
+    let view = LayerView::new(mtm, NSRect::new(NSPoint::new(x0, mid_y - h / 2.0), objc2_foundation::NSSize::new(width, h)));
+    let Some(host) = view.layer() else { return view };
+    let wave = CAShapeLayer::new();
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    host.setMasksToBounds(true);
+    let total = width + 2.0 * PERIOD;
+    wave.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(total, h)));
+    wave.setFillColor(None);
+    wave.setLineWidth(1.0);
+    wave.setStrokeColor(Some(&ink.CGColor()));
+    // One point per 0.5 pt, the same count flat or waving, so the path animates point by point.
+    let path = |amplitude: f64| {
+        let p = CGMutablePath::new();
+        let mid = h / 2.0;
+        let none = std::ptr::null();
+        unsafe {
+            CGMutablePath::move_to_point(Some(&p), none, 0.0, mid);
+            let mut x = 0.0;
+            while x <= total {
+                CGMutablePath::add_line_to_point(Some(&p), none, x, mid + amplitude * (2.0 * std::f64::consts::PI * x / PERIOD).sin());
+                x += 0.5;
+            }
+        }
+        p
+    };
+    let full = path(AMPLITUDE);
+    let flat = path(0.0);
+    wave.setPath(Some(&full));
+    host.addSublayer(&wave);
+    CATransaction::commit();
+    let grow = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("path")));
+    unsafe {
+        // A CGPath is a Core Foundation object, which an animation takes as an id.
+        grow.setFromValue(Some(&*(objc2_core_foundation::CFRetained::as_ptr(&flat).as_ptr() as *const AnyObject)));
+        grow.setToValue(Some(&*(objc2_core_foundation::CFRetained::as_ptr(&full).as_ptr() as *const AnyObject)));
+    }
+    grow.setDuration(RAMP);
+    grow.setBeginTime(since);
+    wave.addAnimation_forKey(&grow, Some(&NSString::from_str("grow")));
+    // Leftward travel: the wave slides one period left, over and over.
+    let travel = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("transform.translation.x")));
+    unsafe {
+        travel.setFromValue(Some(&number(0.0)));
+        travel.setToValue(Some(&number(-PERIOD)));
+    }
+    travel.setDuration(1.0 / CYCLES_PER_SECOND);
+    travel.setRepeatCount(f32::INFINITY);
+    travel.setBeginTime(since);
+    wave.addAnimation_forKey(&travel, Some(&NSString::from_str("travel")));
+    view
+}

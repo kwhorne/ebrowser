@@ -28,6 +28,7 @@ mod split;
 mod system;
 mod tab_sleep;
 mod tidy;
+mod broom;
 mod ui;
 mod work;
 

@@ -16,7 +16,7 @@ use objc2_foundation::NSString;
 
 use crate::AppDelegate;
 use crate::drag::drag_button;
-use crate::ui::{self, FlippedView, fill_box, rect, row_button};
+use crate::ui::{self, FlippedView, fill_box, ns_color, rect, row_button};
 
 pub const ROW_HEIGHT: f64 = 32.0;
 const TILE_HEIGHT: f64 = 44.0;
@@ -209,16 +209,29 @@ impl AppDelegate {
         let tidying = self.is_tidying(space_id);
         let tidy = tidying || self.offers_tidy(space_id);
         let line_end = if tidy { width - 16.0 - 70.0 } else { width - 16.0 };
-        list.addSubview(&fill_box(mtm, rect(8.0, y + 6.0, line_end, 1.0), Some(p.separator), 0.0));
+        // While Tidy works, Arc's line becomes a wave travelling left and the broom sweeps.
+        let since = self.tidying_since(space_id);
+        match since {
+            Some(start) => list.addSubview(&crate::broom::squiggle(mtm, 8.0, 8.0 + line_end, y + 6.5, &ns_color(p.separator), start)),
+            None => list.addSubview(&fill_box(mtm, rect(8.0, y + 6.0, line_end, 1.0), Some(p.separator), 0.0)),
+        }
         if tidy {
             let small = NSFont::systemFontOfSize_weight(11.0, unsafe { NSFontWeightSemibold });
-            let icon = if ui::symbol("broom").is_some() { "broom" } else { "wand.and.stars" };
-            let button = row_button(mtm, if tidying { "Tidying…" } else { "Tidy" }, Some(icon), p.text_secondary, &small, self.as_any(), sel!(tidyToday:));
-            button.setFrame(rect(width - 8.0 - 76.0, y - 4.0, 76.0, 20.0));
-            button.setEnabled(!tidying);
+            let ink = if tidying { p.text_primary } else { p.text_secondary };
+            let button = row_button(mtm, if tidying { "Tidying…" } else { "Tidy" }, None, ink, &small, self.as_any(), sel!(tidyToday:));
+            // Room for Cra's broom, drawn over the button's leading edge.
+            if let Some(room) = crate::broom::room() {
+                button.setImage(Some(&room));
+                button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
+            }
+            let frame = rect(width - 8.0 - 76.0, y - 4.0, 76.0, 20.0);
+            button.setFrame(frame);
+            // Kept enabled so "Tidying…" reads in full, as Cra's label; a press then does nothing.
             button.setToolTip(Some(&NSString::from_str("Organize Today Tabs")));
             ui::mark_control(&button, &space_id.to_string());
             list.addSubview(&button);
+            let at = (frame.origin.x + crate::broom::LEAD, frame.origin.y + (frame.size.height - crate::broom::BROOM) / 2.0);
+            list.addSubview(&crate::broom::broom(mtm, at, &ns_color(ink), since));
         }
         y += 13.0;
         let font = NSFont::systemFontOfSize(13.0);

@@ -83,8 +83,9 @@ fn test_answer(tabs: usize) -> Option<Vec<(usize, String)>> {
 pub struct TidyState {
     /// Per space: Today's tabs when Tidy last ran. Tidy comes back when a loose tab isn't one of them.
     tidied: RefCell<HashMap<Id, HashSet<Id>>>,
-    /// Spaces whose Tidy waits for the model.
-    running: RefCell<HashSet<Id>>,
+    /// Spaces whose Tidy waits for the model, with when it started (Core Animation's clock): the
+    /// broom and the squiggle keep their beat when the sidebar is rebuilt.
+    running: RefCell<HashMap<Id, f64>>,
     /// What ⌘Z takes back: the last tidy, until a tab closes or comes back. In memory only.
     last: RefCell<Option<TidyUndo>>,
 }
@@ -291,7 +292,12 @@ impl AppDelegate {
     }
 
     pub(crate) fn is_tidying(&self, space: Id) -> bool {
-        self.ivars().tidy.running.borrow().contains(&space)
+        self.ivars().tidy.running.borrow().contains_key(&space)
+    }
+
+    /// When the Tidy running in `space` started, on Core Animation's clock.
+    pub(crate) fn tidying_since(&self, space: Id) -> Option<f64> {
+        self.ivars().tidy.running.borrow().get(&space).copied()
     }
 
     /// Tidy: Today's loose tabs, unseen ones first, as many as the prompt holds, to the model.
@@ -324,7 +330,7 @@ impl AppDelegate {
             let Some(fitted) = request.fitting_estimated_context(context) else { return };
             request = fitted;
         }
-        self.ivars().tidy.running.borrow_mut().insert(space);
+        self.ivars().tidy.running.borrow_mut().insert(space, objc2_quartz_core::CACurrentMediaTime());
         self.reload_sidebar();
         self.ask_model(Asked { space, request, retried: false });
     }
@@ -332,7 +338,14 @@ impl AppDelegate {
     fn ask_model(&self, asked: Asked) {
         if let Some(answer) = test_answer(asked.request.tabs.len()) {
             let outcome = Outcome::Answer(answer);
-            crate::work::on_main(move |app| app.tidy_answered(asked, outcome));
+            // And take its time (EBROWSER_TEST_TIDY_DELAY, seconds), to see the broom sweep.
+            let delay = std::env::var("EBROWSER_TEST_TIDY_DELAY").ok().and_then(|v| v.parse::<f64>().ok()).filter(|d| d.is_finite() && *d > 0.0);
+            crate::work::alone("tidy-test", move || {
+                if let Some(d) = delay {
+                    std::thread::sleep(std::time::Duration::from_secs_f64(d.min(60.0)));
+                }
+                crate::work::on_main(move |app| app.tidy_answered(asked, outcome));
+            });
             return;
         }
         let (Ok(instructions), Ok(prompt)) = (CString::new(INSTRUCTIONS), CString::new(asked.request.prompt())) else {

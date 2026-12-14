@@ -129,7 +129,7 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
 - [x] Sidebar width: kept per window in windows.json, and its edge dragged as Arc's within
       164–500 pt, pulling to 228 pt (four tiles' width) when moved slowly near it; under 82 pt the
       sidebar hides, and a double click on the edge gives 228 pt
-- [ ] Arc's own toolbar preference for the toolbar migration
+- [x] Arc's own toolbar preference for the toolbar migration: settings from before the mark take View ▸ Show Toolbar from Arc's `topBarURLEnabled`, read once from its preferences file (Cra's migrateToolbarDefault, ArcImporter.showsToolbar)
 - [x] Spaces in the sidebar: dock at the bottom, ⌃1–⌃9 and ⌘⌥←/→, New/Rename/Delete Space, each
       space remembers its tab; Cra's ten theme presets and Auto, drawn with Cra's palette and Oklab
       gradient over the whole window. A space's icon heads its name and marks it in the dock: its

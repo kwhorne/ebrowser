@@ -96,6 +96,26 @@ fn home_directory() -> String {
     std::env::var("HOME").unwrap_or_default()
 }
 
+/// Arc's View ▸ Show Toolbar (`topBarURLEnabled` in its preferences, Cra's
+/// ArcImporter.showsToolbar); None without Arc or without the key. Read from the file under
+/// $HOME, so a test copy's home answers instead of this Mac's Arc.
+fn arc_shows_toolbar() -> Option<bool> {
+    let path = PathBuf::from(home_directory()).join("Library/Preferences/company.thebrowser.Browser.plist");
+    let bytes = std::fs::read(path).ok()?;
+    let data = objc2_foundation::NSData::with_bytes(&bytes);
+    let list = unsafe {
+        objc2_foundation::NSPropertyListSerialization::propertyListWithData_options_format_error(
+            &data,
+            objc2_foundation::NSPropertyListMutabilityOptions::Immutable,
+            std::ptr::null_mut(),
+        )
+    }
+    .ok()?;
+    let dict = list.downcast::<objc2_foundation::NSDictionary>().ok()?;
+    let value = dict.objectForKey(&NSString::from_str("topBarURLEnabled"))?;
+    value.downcast::<objc2_foundation::NSNumber>().ok().map(|n| n.boolValue())
+}
+
 #[derive(Default)]
 struct Ivars {
     sidebar_path: RefCell<PathBuf>,
@@ -1935,9 +1955,10 @@ impl AppDelegate {
         let (mut doc, _) = load_file(&path, SidebarDocument::fresh);
         let settings_path = data_folder().join("settings.json");
         let (mut settings, fresh) = load_file(&settings_path, AppSettings::default);
-        // Cra takes the toolbar from Arc's own preference here; until Arc import is ported, it starts off.
+        // Settings from before the mark take the toolbar from Arc's View ▸ Show Toolbar, once
+        // (Cra's migrateToolbarDefault); read only then.
         let unmarked = !settings.toolbar_default_migrated;
-        settings.migrate_toolbar_default(|| None);
+        settings.migrate_toolbar_default(arc_shows_toolbar);
         if fresh || unmarked {
             save_file(&settings_path, &settings);
         }

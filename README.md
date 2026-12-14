@@ -77,7 +77,8 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
 - [x] Downloads: a response marked as an attachment, a link with `download`, or a type WebKit can't
       show is saved into ~/Downloads under its own name, made safe and numbered as Chromium does
       ("report (1).pdf"); Arc's toast counts it up and, when it's done, shows the file in Finder
-      on a click; the file is quarantined as a web download
+      on a click; the file is quarantined as a web download and marked with where it came from
+      (Finder's "Where from": the file's address, then the page's)
 - [x] `windows.json` (windows, frames, selected tab per space, sidebar width, Little Window site
       profiles, legacy single-window files) and `archive.json`, `history.json`, `commandbar.json`
       (all their fixtures)
@@ -225,8 +226,16 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       Open in New Tab, Copy Link, Remove, Clear Archive…; History grouped by day (ebrowser's own
       history.json; Cra shows Chromium's history page), Delete from History, Clear History…
 - [x] Cra's "Auto archived N tabs" toast, once you are back at the app (opens the archive)
-- [ ] Library: Media, Downloads, Easels, Spaces and Boosts pages; swipe between pages; filter as
-      Cra's chip panel (here a menu); idle time in the auto-archive presence check
+- [x] Library ▸ Downloads (⌥⌘L, Cra's DownloadList, DownloadRow and DownloadMenu): finished files
+      kept in Cra's downloads.json (the newest 200; one row per file, gone once the file is) and
+      this session's running, failed and cancelled downloads, newest first under day headings,
+      searchable; a row shows the file's icon, its name and Arc's line ("PDF", "Movie from
+      pixabay.com", or how far a running one has got), opens the file on a click, and has Arc's
+      menu: Open, Copy (the file), Show in Finder, Cancel Download, Hide from ebrowser and Move to
+      Trash; the page's menu opens the Downloads folder. Not yet: Cra's ring and time left on a
+      running row, pausing (WebKit can't), the tray over the Library button, Tidy Downloads
+- [ ] Library: Media, Easels, Spaces and Boosts pages; swipe between pages; filter as Cra's chip
+      panel (here a menu); idle time in the auto-archive presence check
 - [x] Split View after Cra: panes side by side or stacked, 10 pt apart, 220 pt minimum
       (`SplitPaneLayout`, Cra's tests measured on Arc), the focused pane ringed, dividers dragged
       with an even snap, 4 panes (8 with "More panes"); a tab resting 0.2 s on a tab's middle

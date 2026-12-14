@@ -32,6 +32,8 @@ pub enum LibraryRow {
     Header(String),
     Archived(Id),
     History(String),
+    /// A download: its entry's id, or "live-<n>" for one of this session's.
+    Download(String),
 }
 
 impl LibraryRow {
@@ -42,12 +44,16 @@ impl LibraryRow {
             LibraryRow::Header(_) => None,
             LibraryRow::Archived(id) => Some(format!("archived:{id}")),
             LibraryRow::History(url) => Some(format!("history:{url}")),
+            LibraryRow::Download(key) => Some(format!("download:{key}")),
         }
     }
 
     pub fn from_mark(mark: &str) -> Option<LibraryRow> {
         if let Some(id) = mark.strip_prefix("archived:") {
             return id.parse().ok().map(LibraryRow::Archived);
+        }
+        if let Some(key) = mark.strip_prefix("download:") {
+            return Some(LibraryRow::Download(key.to_string()));
         }
         mark.strip_prefix("history:").map(|url| LibraryRow::History(url.to_string()))
     }
@@ -287,6 +293,16 @@ impl AppDelegate {
         let (rows, nothing_at_all) = {
             let state = self.ivars().library.borrow();
             match page {
+                LibraryPage::Downloads => {
+                    let shown = self.listed_downloads(&state.query);
+                    let nothing = if state.query.trim().is_empty() { shown.is_empty() } else { self.listed_downloads("").is_empty() };
+                    let groups = library::grouped(shown, |r| r.date(), now, offset);
+                    let key = |r: &ebrowser_core::downloads::Listed| match r {
+                        ebrowser_core::downloads::Listed::Finished(e) => LibraryRow::Download(e.id.to_string()),
+                        ebrowser_core::downloads::Listed::Live(l) => LibraryRow::Download(format!("live-{}", l.id)),
+                    };
+                    (flatten(groups, key), nothing)
+                }
                 LibraryPage::Archive => {
                     let archive = self.ivars().archive.borrow();
                     let shown: Vec<_> = library::archive_shown(archive.iter(), &state.query, &state.filter);
@@ -353,6 +369,9 @@ impl AppDelegate {
         let width = self.ivars().library_views.borrow().as_ref()?.table.frame().size.width;
         let p = self.palette();
         let view = FlippedView::new(mtm, rect(0.0, 0.0, width, self.library_row_height(row)));
+        if let Some(LibraryRow::Download(key)) = self.library_row(row) {
+            return self.download_row_view(row, &key, width);
+        }
         let (title, url, icon_key) = match self.library_row(row)? {
             LibraryRow::Header(label) => {
                 let l = ui::label(mtm, &label, &NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold }), &ui::ns_color(p.text_secondary));
@@ -360,6 +379,7 @@ impl AppDelegate {
                 view.addSubview(&l);
                 return Some(view.into_super());
             }
+            LibraryRow::Download(_) => return None,
             LibraryRow::Archived(id) => {
                 let archive = self.ivars().archive.borrow();
                 let e = archive.iter().find(|e| e.id() == id)?;
@@ -414,10 +434,80 @@ impl AppDelegate {
         Some(view.into_super())
     }
 
+    /// A download row's menu (Arc's "Download Context Menu"); each item marked with the row.
+    fn fill_download_menu(&self, menu: &NSMenu, key: &str) {
+        use ebrowser_core::downloads::Action;
+        let mtm = self.mtm();
+        let Some(listed) = self.download_listed(key) else { return };
+        let Some(mark) = LibraryRow::Download(key.to_string()).mark() else { return };
+        let name = listed.name().to_string();
+        let order = [Action::Open, Action::Copy, Action::ShowInFinder, Action::Cancel, Action::Hide, Action::MoveToTrash];
+        for (i, group) in ebrowser_core::downloads::menu(&listed, |p| std::path::Path::new(p).exists()).iter().enumerate() {
+            if i > 0 {
+                menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
+            }
+            for action in group {
+                let tag = order.iter().position(|a| a == action).unwrap_or(0) as isize;
+                let it = ui::context_item(mtm, menu, &ebrowser_core::downloads::menu_title(*action, &name), sel!(libraryDownloadAction:), self.as_any(), tag);
+                ui::mark_item(&it, &mark);
+            }
+        }
+    }
+
+    /// A download's row: the file's own icon (a download symbol while it has none), its name,
+    /// and its kind and site, or how far it has got.
+    fn download_row_view(&self, row: isize, key: &str, width: f64) -> Option<Retained<NSView>> {
+        let mtm = self.mtm();
+        let p = self.palette();
+        let listed = self.download_listed(key)?;
+        let view = FlippedView::new(mtm, rect(0.0, 0.0, width, ITEM_ROW));
+        view.addSubview(&fill_box(mtm, rect(8.0, 3.0, width - 16.0, ITEM_ROW - 6.0), Some(p.pill_fill), 10.0));
+        let icon = match &listed {
+            ebrowser_core::downloads::Listed::Finished(e) => Some(objc2_app_kit::NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&e.path))),
+            ebrowser_core::downloads::Listed::Live(_) => None,
+        };
+        let v = match icon {
+            Some(image) => NSImageView::imageViewWithImage(&image, mtm),
+            None => {
+                let v = NSImageView::imageViewWithImage(&*ui::symbol("arrow.down.circle")?, mtm);
+                v.setContentTintColor(Some(&ui::ns_color(p.text_secondary)));
+                v
+            }
+        };
+        v.setFrame(rect(16.0, 10.0, 32.0, 32.0));
+        view.addSubview(&v);
+        let name = listed.name().to_string();
+        let t = ui::label(mtm, &name, &NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold }), &ui::ns_color(p.text_primary));
+        t.setFrame(rect(56.0, 9.0, width - 72.0, 17.0));
+        view.addSubview(&t);
+        let d = ui::label(mtm, &self.download_detail(&listed), &NSFont::systemFontOfSize(11.5), &ui::ns_color(p.text_secondary));
+        d.setFrame(rect(56.0, 27.0, width - 72.0, 15.0));
+        view.addSubview(&d);
+        let press = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(""), Some(self.as_any()), Some(sel!(libraryRowClicked:)), mtm) };
+        press.setBordered(false);
+        press.setTransparent(true);
+        if let Some(mark) = self.library_row(row).as_ref().and_then(LibraryRow::mark) {
+            ui::mark_control(&press, &mark);
+        }
+        press.setFrame(rect(8.0, 3.0, width - 16.0, ITEM_ROW - 6.0));
+        press.setAccessibilityLabel(Some(&NSString::from_str(&name)));
+        if let ebrowser_core::downloads::Listed::Finished(e) = &listed {
+            press.setToolTip(Some(&NSString::from_str(&e.path)));
+        }
+        // Its own menu too, so VoiceOver's "show menu" reaches it as a right-click does; the row is
+        // made again whenever the download changes, and the menu with it.
+        let own = NSMenu::new(mtm);
+        self.fill_download_menu(&own, key);
+        unsafe { press.setMenu(Some(&own)) };
+        view.addSubview(&press);
+        Some(view.into_super())
+    }
+
     /// A click on a row: an archived tab comes back (the Library stays, a toast offers it), a
-    /// page from history opens in a new tab.
+    /// page from history opens in a new tab, a downloaded file opens.
     pub(crate) fn library_row_clicked(&self, row: Option<LibraryRow>) {
         match row {
+            Some(LibraryRow::Download(key)) => self.open_download(&key),
             Some(LibraryRow::Archived(id)) => self.library_restore(id),
             Some(LibraryRow::History(url)) => {
                 self.close_library();
@@ -451,6 +541,7 @@ impl AppDelegate {
                 self.ivars().history.borrow_mut().by_url.remove(url);
                 self.save_history();
             }
+            LibraryRow::Download(key) => return self.download_action(key, ebrowser_core::downloads::Action::Hide),
             LibraryRow::Header(_) => return,
         }
         self.reload_library();
@@ -460,7 +551,7 @@ impl AppDelegate {
         match row {
             LibraryRow::Archived(id) => self.ivars().archive.borrow().iter().find(|e| e.id() == *id)?.item.tab().map(|t| t.url.clone()),
             LibraryRow::History(url) => Some(url.clone()),
-            LibraryRow::Header(_) => None,
+            LibraryRow::Header(_) | LibraryRow::Download(_) => None,
         }
     }
 
@@ -488,6 +579,7 @@ impl AppDelegate {
                 menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
                 item("Delete from History", sel!(libraryRemoveRow:));
             }
+            Some(LibraryRow::Download(key)) => self.fill_download_menu(menu, &key),
             _ => {}
         }
     }
@@ -522,11 +614,20 @@ impl AppDelegate {
             }
             menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
         }
+        if page == LibraryPage::Downloads {
+            // Cra's page menu: the folder downloads go to.
+            ui::context_item(mtm, &menu, "Open Downloads Folder", sel!(openDownloadsFolder:), self.as_any(), 0);
+            let Some(more) = self.ivars().library_views.borrow().as_ref().map(|v| v.more.clone()) else { return };
+            let at = NSPoint::new(0.0, more.frame().size.height + 4.0);
+            menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&more));
+            return;
+        }
         let clear = if page == LibraryPage::Archive { "Clear Archive…" } else { "Clear History…" };
         let i = ui::context_item(mtm, &menu, clear, sel!(libraryClear:), self.as_any(), 0);
         let empty = match page {
             LibraryPage::Archive => self.ivars().archive.borrow().is_empty(),
             LibraryPage::History => self.ivars().history.borrow().by_url.is_empty(),
+            LibraryPage::Downloads => true,
         };
         i.setEnabled(!empty);
         let Some(more) = self.ivars().library_views.borrow().as_ref().map(|v| v.more.clone()) else { return };
@@ -558,6 +659,7 @@ impl AppDelegate {
         let (title, detail) = match page {
             LibraryPage::Archive => ("Clear Archive?", "Every archived tab is removed. This can’t be undone."),
             LibraryPage::History => ("Clear History?", "Every page in ebrowser’s history is removed. This can’t be undone."),
+            LibraryPage::Downloads => return,
         };
         if ui::ask(self.mtm(), title, detail, "Clear", &[]).is_none() {
             return;
@@ -571,6 +673,7 @@ impl AppDelegate {
                 self.ivars().history.borrow_mut().by_url.clear();
                 self.save_history();
             }
+            LibraryPage::Downloads => {}
         }
         self.reload_library();
     }

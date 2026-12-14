@@ -52,7 +52,7 @@ fn test_answer() -> Option<bool> {
 
 /// The clipboard. A debug build can be given a pasteboard of its own, so a test never touches
 /// the one the person at the Mac is using.
-fn clipboard() -> Retained<NSPasteboard> {
+pub(crate) fn clipboard() -> Retained<NSPasteboard> {
     if cfg!(debug_assertions)
         && let Some(name) = std::env::var("EBROWSER_TEST_PASTEBOARD").ok().filter(|n| !n.is_empty())
     {

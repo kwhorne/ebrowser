@@ -78,7 +78,7 @@ const ADDRESS_ROW: f64 = 44.0;
 pub(crate) const PAGE_INSET: f64 = 8.0;
 const NEW_TAB_URL: &str = "about:blank";
 
-fn data_folder() -> PathBuf {
+pub(crate) fn data_folder() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     PathBuf::from(home).join("Library/Application Support/ebrowser")
 }
@@ -136,6 +136,8 @@ struct Ivars {
     data_stores: RefCell<std::collections::HashMap<Id, Retained<objc2_web_kit::WKWebsiteDataStore>>>,
     /// This run's downloads, newest last.
     downloads: RefCell<Vec<downloads::Download>>,
+    /// Finished downloads, as downloads.json keeps them.
+    download_entries: RefCell<Vec<ebrowser_core::downloads::Entry>>,
     next_download: Cell<u64>,
     /// The favorite Remove Favorite took off last, for ⌘Z (Cra #806). In memory only.
     removed_favorite: RefCell<Option<ebrowser_core::remove_favorite::RemovedFavorite>>,
@@ -808,6 +810,33 @@ define_class!(
         #[unsafe(method(viewHistory:))]
         fn view_history(&self, _sender: Option<&AnyObject>) {
             self.toggle_library_page(ebrowser_core::library::LibraryPage::History);
+        }
+
+        /// ⌥⌘L, as in Safari and Chrome: Library ▸ Downloads.
+        #[unsafe(method(viewDownloads:))]
+        fn view_downloads(&self, _sender: Option<&AnyObject>) {
+            self.toggle_library_page(ebrowser_core::library::LibraryPage::Downloads);
+        }
+
+        /// An item of a download row's menu: its tag is the action, its mark the row.
+        #[unsafe(method(libraryDownloadAction:))]
+        fn library_download_action(&self, sender: &NSMenuItem) {
+            let actions = [
+                ebrowser_core::downloads::Action::Open,
+                ebrowser_core::downloads::Action::Copy,
+                ebrowser_core::downloads::Action::ShowInFinder,
+                ebrowser_core::downloads::Action::Cancel,
+                ebrowser_core::downloads::Action::Hide,
+                ebrowser_core::downloads::Action::MoveToTrash,
+            ];
+            if let (Some(library::LibraryRow::Download(key)), Some(action)) = (library::LibraryRow::of(sender), usize::try_from(sender.tag()).ok().and_then(|t| actions.get(t))) {
+                self.download_action(&key, *action);
+            }
+        }
+
+        #[unsafe(method(openDownloadsFolder:))]
+        fn open_downloads_folder_action(&self, _sender: Option<&AnyObject>) {
+            self.open_downloads_folder();
         }
 
         #[unsafe(method(viewArchive:))]
@@ -1582,6 +1611,8 @@ impl AppDelegate {
         let (archive, _) = load_file(&data_folder().join("archive.json"), ebrowser_core::archive::Archive::new);
         let (history, _) = load_file::<Vec<HistoryEntry>>(&data_folder().join("history.json"), Vec::new);
         let (ranking, _) = load_file(&data_folder().join("commandbar.json"), RankingData::default);
+        let (finished, _) = load_file::<Vec<ebrowser_core::downloads::Entry>>(&data_folder().join("downloads.json"), Vec::new);
+        *self.ivars().download_entries.borrow_mut() = finished;
         *self.ivars().history.borrow_mut() = History::from_entries(history);
         *self.ivars().ranking.borrow_mut() = ranking;
 
@@ -2618,6 +2649,7 @@ impl AppDelegate {
         }
         view.addItem(&NSMenuItem::separatorItem(mtm));
         add_item(mtm, &view, "Open Library", Some(sel!(openLibrary:)), "l", shift_cmd);
+        add_item(mtm, &view, "Downloads", Some(sel!(viewDownloads:)), "l", cmd | NSEventModifierFlags::Option);
         add_item(mtm, &view, "Archived Tabs", Some(sel!(viewArchive:)), "", NSEventModifierFlags::empty());
         add_item(mtm, &view, "View History", Some(sel!(viewHistory:)), "y", cmd);
         add_item(mtm, &view, "Close Library", Some(sel!(closeLibrary:)), "\u{1b}", NSEventModifierFlags::empty());
@@ -2690,7 +2722,7 @@ fn load_file<T: serde::de::DeserializeOwned>(path: &std::path::Path, fresh: impl
 /// The value is copied here, as it is now, and the disk thread makes the file's text and writes
 /// it, in the order the saves came. Copying is a fraction of making the JSON (some 1.5 ms against
 /// 25 ms for a full Archive), so the window doesn't wait on either that or the disk.
-fn save_file<T: serde::Serialize + Clone + Send + 'static>(path: &std::path::Path, value: &T) {
+pub(crate) fn save_file<T: serde::Serialize + Clone + Send + 'static>(path: &std::path::Path, value: &T) {
     let value = value.clone();
     let path = path.to_path_buf();
     work::on_disk(move || {

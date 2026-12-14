@@ -3,8 +3,8 @@
 //! search and day sections.
 //!
 //! Cra's History is Chromium's own page (chrome://history, ⌘Y); WebKit has none, so ebrowser
-//! shows its history.json as a Library page. Cra's Media, Downloads, Easels, Spaces and Boosts
-//! pages wait for those parts.
+//! shows its history.json as a Library page. Downloads lists downloads.json and this session's
+//! downloads. Cra's Media, Easels, Spaces and Boosts pages wait for those parts.
 
 use std::collections::HashSet;
 
@@ -15,15 +15,18 @@ use crate::codec::{Id, Timestamp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LibraryPage {
+    Downloads,
     Archive,
     History,
 }
 
 impl LibraryPage {
-    pub const ALL: [LibraryPage; 2] = [LibraryPage::Archive, LibraryPage::History];
+    /// In the order of Cra's rail (Downloads before Archived Tabs), History last.
+    pub const ALL: [LibraryPage; 3] = [LibraryPage::Downloads, LibraryPage::Archive, LibraryPage::History];
 
     pub fn title(self) -> &'static str {
         match self {
+            LibraryPage::Downloads => "Downloads",
             LibraryPage::Archive => "Archived Tabs",
             LibraryPage::History => "History",
         }
@@ -31,6 +34,7 @@ impl LibraryPage {
 
     pub fn symbol(self) -> &'static str {
         match self {
+            LibraryPage::Downloads => "arrow.down.circle",
             LibraryPage::Archive => "archivebox",
             LibraryPage::History => "clock",
         }
@@ -38,6 +42,7 @@ impl LibraryPage {
 
     pub fn search_prompt(self) -> &'static str {
         match self {
+            LibraryPage::Downloads => "Search Downloads…",
             LibraryPage::Archive => "Search Archive…",
             LibraryPage::History => "Search History…",
         }
@@ -47,6 +52,7 @@ impl LibraryPage {
     pub fn empty_text(self, nothing_at_all: bool) -> (&'static str, Option<&'static str>) {
         match (self, nothing_at_all) {
             (_, false) => ("No matches", None),
+            (LibraryPage::Downloads, true) => ("Nothing here yet!", Some("Come back after you’ve found some cool stuff to save.")),
             (LibraryPage::Archive, true) => ("Nothing here yet!", Some("Tabs you close end up here.")),
             (LibraryPage::History, true) => ("Nothing here yet!", Some("Pages you visit end up here.")),
         }

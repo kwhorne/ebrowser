@@ -517,34 +517,44 @@ impl AppDelegate {
         if self.ivars().logins.asking.borrow().is_some() {
             return;
         }
-        let candidate = {
+        let (choices, chosen) = {
             let store = self.ivars().logins.store.borrow();
-            let matches = store.matching(realm);
-            passwords::pick(&matches, typed).map(|l| l.id)
+            passwords::fill_choices(&store.matching(realm), typed)
         };
-        let Some(id) = candidate else { return };
+        if choices.is_empty() {
+            return;
+        }
         let (page, frame, realm) = (page.retain(), frame.retain(), realm.to_string());
-        self.with_own_key(move |app, key| app.ask_to_fill(&page, &frame, &realm, id, key));
+        self.with_own_key(move |app, key| app.ask_to_fill(&page, &frame, &realm, choices, chosen, key));
     }
 
-    fn ask_to_fill(&self, page: &WKWebView, frame: &objc2_web_kit::WKFrameInfo, realm: &str, id: ebrowser_core::codec::Id, key: &LoginKey) {
+    /// "Fill in ada for example.com?": with several accounts saved for the site, a menu of them
+    /// in the question, the typed (or newest) one chosen. The password is read only once Fill is
+    /// pressed, for the account chosen then.
+    fn ask_to_fill(&self, page: &WKWebView, frame: &objc2_web_kit::WKFrameInfo, realm: &str, choices: Vec<(ebrowser_core::codec::Id, String)>, chosen: usize, key: &LoginKey) {
         if self.ivars().logins.asking.borrow().is_some() || page.window().is_none() || page_realm(page).as_deref() != Some(realm) {
             return;
         }
         let key = key.clone();
-        let login = {
-            let store = self.ivars().logins.store.borrow();
-            store.logins.iter().find(|l| l.id == id).and_then(|l| l.password(&key).map(|p| (l.username.clone(), p)))
-        };
-        let Some((username, password)) = login else { return };
-        // Wiped when the question is answered and its handler goes.
-        let password = Zeroizing::new(password);
         let Some(window) = page.window() else { return };
         let mtm = self.mtm();
         let site = ebrowser_core::url::host(realm).unwrap_or(realm).to_string();
-        let who = if username.is_empty() { "the saved password".to_string() } else { username.clone() };
         let alert = NSAlert::new(mtm);
-        alert.setMessageText(&NSString::from_str(&format!("Fill in {who} for {site}?")));
+        let accounts = if choices.len() > 1 {
+            alert.setMessageText(&NSString::from_str(&format!("Fill in a saved login for {site}?")));
+            let popup = objc2_app_kit::NSPopUpButton::initWithFrame_pullsDown(objc2_app_kit::NSPopUpButton::alloc(mtm), objc2_foundation::NSRect::new(objc2_foundation::NSPoint::new(0.0, 0.0), objc2_foundation::NSSize::new(260.0, 26.0)), false);
+            for (_, user) in &choices {
+                popup.addItemWithTitle(&NSString::from_str(passwords::account_label(user)));
+            }
+            popup.selectItemAtIndex(chosen as isize);
+            objc2_app_kit::NSAccessibility::setAccessibilityLabel(&*popup, Some(&NSString::from_str("Account")));
+            alert.setAccessoryView(Some(&popup));
+            Some(popup)
+        } else {
+            let who = choices.first().map(|(_, u)| u.as_str()).filter(|u| !u.is_empty()).unwrap_or("the saved password");
+            alert.setMessageText(&NSString::from_str(&format!("Fill in {who} for {site}?")));
+            None
+        };
         alert.setInformativeText(&NSString::from_str("ebrowser fills a saved password only when you ask it to."));
         alert.addButtonWithTitle(&NSString::from_str("Fill"));
         alert.addButtonWithTitle(&NSString::from_str("Not Now"));
@@ -564,7 +574,16 @@ impl AppDelegate {
             // Still in a window and on the site it was asked for: the page may have moved on
             // while the question was open.
             if answer == NSAlertFirstButtonReturn && page.window().is_some() && page_realm(&page).as_deref() == Some(realm.as_str()) {
-                app.put_login(&page, &frame, &username, &password);
+                let at = accounts.as_ref().map_or(0, |p| p.indexOfSelectedItem().max(0) as usize);
+                let Some((id, _)) = choices.get(at) else { return };
+                let login = {
+                    let store = app.ivars().logins.store.borrow();
+                    // Still saved for this site: it may have been deleted while the question was open.
+                    store.logins.iter().find(|l| l.id == *id && l.signon_realm == realm).and_then(|l| l.password(&key).map(|p| (l.username.clone(), Zeroizing::new(p))))
+                };
+                if let Some((username, password)) = login {
+                    app.put_login(&page, &frame, &username, &password);
+                }
             }
         });
         alert.beginSheetModalForWindow_completionHandler(&window, Some(&handler));

@@ -384,8 +384,12 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       them, up to that limit. Hidden pages, pages not on the web and addresses with a user name or
       password stay out; counts and the last visit only grow, a title fills only an empty one, so
       importing again changes nothing. `fixtures/make-arc-history.py` writes the made-up database
-- [ ] Passwords: a picker for several logins per site, passkeys; import from Chrome, Safari, Firefox, Dia;
-      Arc's Air Traffic Control routes and profiles
+- [x] Several logins for one site: the fill question ("Fill in a saved login for example.com?")
+      lists every account saved for it, newest first, the one whose user is typed (else the newest)
+      chosen; only the account chosen when Fill is pressed has its password read. (Cra uses
+      Chromium's own list under the field; WebKit has none.)
+- [ ] Passwords: passkeys; import from Chrome, Safari, Firefox, Dia; Arc's Air Traffic Control
+      routes and profiles
 - [x] Profiles (Arc's, after Cra's pane and WebKitStores): each profile's pages keep their cookies,
       site storage and cache in a WebKit store of their own (Default keeps WebKit's default one,
       where Arc's cookies went); Settings ▸ Profiles lists them with how many spaces use each,

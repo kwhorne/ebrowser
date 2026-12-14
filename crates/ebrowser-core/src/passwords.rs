@@ -595,9 +595,49 @@ pub fn pick<'a>(logins: &[&'a SavedLogin], typed_user: &str) -> Option<&'a Saved
     logins.first().copied()
 }
 
+/// The accounts a fill question offers for a site, newest first, and which starts chosen: the one
+/// whose user is typed, else the newest (`pick`). Chromium lists every saved login for the site
+/// under the field; ebrowser puts them in its question.
+pub fn fill_choices(logins: &[&SavedLogin], typed_user: &str) -> (Vec<(Id, String)>, usize) {
+    let chosen = pick(logins, typed_user).map(|l| l.id);
+    let list: Vec<(Id, String)> = logins.iter().map(|l| (l.id, l.username.clone())).collect();
+    let at = list.iter().position(|(id, _)| Some(*id) == chosen).unwrap_or(0);
+    (list, at)
+}
+
+/// How an account reads in the question: its user, or Chromium's "No username".
+pub fn account_label(username: &str) -> &str {
+    if username.trim().is_empty() { "No username" } else { username }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_question_offers_every_account_and_chooses_the_typed_one() {
+        let at = |s: &str| -> Timestamp { s.parse().unwrap() };
+        let login = |user: &str, when: &str| SavedLogin {
+            id: Id::new(),
+            origin_url: "https://example.com/login".into(),
+            signon_realm: "https://example.com/".into(),
+            username: user.into(),
+            username_element: String::new(),
+            password_element: String::new(),
+            encrypted_password: String::new(),
+            date_created: at(when),
+            source: None,
+        };
+        let (old, new, blank) = (login("ada@example.com", "2026-01-01T00:00:00Z"), login("bob@example.com", "2026-06-01T00:00:00Z"), login("", "2025-01-01T00:00:00Z"));
+        let saved = vec![&new, &old, &blank];
+        let (list, chosen) = fill_choices(&saved, "");
+        assert_eq!(list.iter().map(|(_, u)| u.as_str()).collect::<Vec<_>>(), ["bob@example.com", "ada@example.com", ""]);
+        assert_eq!(chosen, 0);
+        assert_eq!(fill_choices(&saved, " ADA@example.com").1, 1);
+        assert_eq!(fill_choices(&saved, "carol").1, 0);
+        assert_eq!(account_label(""), "No username");
+        assert_eq!(account_label("bob"), "bob");
+    }
 
     fn user_data() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/cra/arc/User Data")

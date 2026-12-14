@@ -25,6 +25,7 @@ pub mod remove_favorite;
 pub mod reopen_group;
 pub mod repair;
 pub mod reveal;
+pub mod search_engines;
 pub mod filter_lists;
 pub mod live_folder;
 pub mod palette;

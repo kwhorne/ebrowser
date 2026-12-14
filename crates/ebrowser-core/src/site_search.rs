@@ -1,8 +1,8 @@
 //! The command bar's scopes and the search engine's suggestions (Cra's `SiteSearch`,
 //! `TabSearchScope`, `SearchSuggestions` and `SearchSuggestionsNotice`).
 //!
-//! Arc's Site Search: typing the start of a site it knows ("yt", "github") offers "Search YouTube
-//! Tab" at the end of the field; Tab puts the site's pill before the field, and Return searches
+//! Arc's Site Search: typing the start of a site it knows ("you", "github"), or a keyword of the
+//! person's own engines ("yt"), offers "Search YouTube  Tab" at the end of the field; Tab puts the site's pill before the field, and Return searches
 //! there. "%" offers the open tabs of the space the same way (Cra #49). Backspace on the empty
 //! field leaves the scope with the text it had, Esc returns the bar to how it opened.
 
@@ -10,46 +10,131 @@ use std::collections::HashMap;
 
 use crate::typed::SearchEngine;
 
-/// A site Arc searches from the command bar. `url` holds `%s` where the query goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What Tab scopes the bar to on a site: one of Arc's sites, or one of the person's keywords.
+/// `url` holds `%s` (Arc's list) or `{searchTerms}` (a keyword's template) where the query goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SiteSearch {
-    pub name: &'static str,
-    pub host: &'static str,
-    pub url: &'static str,
-    /// Its brand colour, "#RRGGBB", for the pill and the wash.
-    pub color: Option<&'static str>,
-}
-
-const fn site(name: &'static str, host: &'static str, url: &'static str, color: &'static str) -> SiteSearch {
-    SiteSearch { name, host, url, color: Some(color) }
+    pub name: String,
+    /// What the typed text has to start: the site's host, or the keyword.
+    pub host: String,
+    pub url: String,
+    /// Its brand colour, "#RRGGBB", for the pill and the wash; none takes the space's.
+    pub color: Option<String>,
 }
 
 /// Arc's list, in Arc's order: the first whose host starts with what is typed is offered.
-pub const SITES: [SiteSearch; 19] = [
-    site("Google Drive", "drive.google.com", "https://drive.google.com/drive/search?q=%s", "#0F9D58"),
-    site("Gmail", "mail.google.com", "https://mail.google.com/mail/u/0/#search/%s", "#D44638"),
-    site("Google Maps", "maps.google.com", "https://www.google.com/maps/search/%s", "#FBBC05"),
-    site("Google Calendar", "calendar.google.com", "https://calendar.google.com/calendar/u/0/r/search?q=%s", "#9C27B0"),
-    site("Google Docs", "docs.google.com", "https://docs.google.com/document/u/0/?q=%s", "#4285F4"),
-    site("Dropbox", "dropbox.com", "https://www.dropbox.com/search/personal?&query=%s", "#007EE5"),
-    site("Amazon", "amazon.com", "https://www.amazon.com/s?k=%s", "#FF9900"),
-    site("GitHub", "github.com", "https://github.com/search?q=%s", "#743FC7"),
-    site("Figma", "figma.com", "https://www.figma.com/files/search?q=%s", "#F24E1E"),
-    site("X", "x.com", "https://x.com/search?q=%s", "#000000"),
-    site("X", "twitter.com", "https://x.com/search?q=%s", "#000000"),
-    site("YouTube", "youtube.com", "https://www.youtube.com/results?search_query=%s", "#FF0000"),
-    site("Wikipedia", "wikipedia.org", "https://wikipedia.org/w/index.php?search=%s", "#FFA500"),
-    site("Reddit", "reddit.com", "https://www.reddit.com/search/?q=%s", "#FF4500"),
-    site("SoundCloud", "soundcloud.com", "https://soundcloud.com/search?q=%s", "#F85216"),
-    site("Asana", "asana.com", "https://app.asana.com/0/search?q=%s", "#F06A6A"),
-    site("LinkedIn", "linkedin.com", "https://linkedin.com/search/results/all/?keywords=%s", "#0B66C2"),
-    site("Apple Music", "music.apple.com", "https://music.apple.com/us/search?term=%s", "#FA2A44"),
-    site("Spotify", "spotify.com", "https://open.spotify.com/search/%s", "#1DB954"),
+const SITE_LIST: [(&str, &str, &str, &str); 19] = [
+    ("Google Drive", "drive.google.com", "https://drive.google.com/drive/search?q=%s", "#0F9D58"),
+    ("Gmail", "mail.google.com", "https://mail.google.com/mail/u/0/#search/%s", "#D44638"),
+    ("Google Maps", "maps.google.com", "https://www.google.com/maps/search/%s", "#FBBC05"),
+    ("Google Calendar", "calendar.google.com", "https://calendar.google.com/calendar/u/0/r/search?q=%s", "#9C27B0"),
+    ("Google Docs", "docs.google.com", "https://docs.google.com/document/u/0/?q=%s", "#4285F4"),
+    ("Dropbox", "dropbox.com", "https://www.dropbox.com/search/personal?&query=%s", "#007EE5"),
+    ("Amazon", "amazon.com", "https://www.amazon.com/s?k=%s", "#FF9900"),
+    ("GitHub", "github.com", "https://github.com/search?q=%s", "#743FC7"),
+    ("Figma", "figma.com", "https://www.figma.com/files/search?q=%s", "#F24E1E"),
+    ("X", "x.com", "https://x.com/search?q=%s", "#000000"),
+    ("X", "twitter.com", "https://x.com/search?q=%s", "#000000"),
+    ("YouTube", "youtube.com", "https://www.youtube.com/results?search_query=%s", "#FF0000"),
+    ("Wikipedia", "wikipedia.org", "https://wikipedia.org/w/index.php?search=%s", "#FFA500"),
+    ("Reddit", "reddit.com", "https://www.reddit.com/search/?q=%s", "#FF4500"),
+    ("SoundCloud", "soundcloud.com", "https://soundcloud.com/search?q=%s", "#F85216"),
+    ("Asana", "asana.com", "https://app.asana.com/0/search?q=%s", "#F06A6A"),
+    ("LinkedIn", "linkedin.com", "https://linkedin.com/search/results/all/?keywords=%s", "#0B66C2"),
+    ("Apple Music", "music.apple.com", "https://music.apple.com/us/search?term=%s", "#FA2A44"),
+    ("Spotify", "spotify.com", "https://open.spotify.com/search/%s", "#1DB954"),
 ];
 
+/// Arc's sites.
+pub fn sites() -> &'static [SiteSearch] {
+    static SITES: std::sync::LazyLock<Vec<SiteSearch>> = std::sync::LazyLock::new(|| {
+        SITE_LIST
+            .iter()
+            .map(|(name, host, url, color)| SiteSearch { name: (*name).into(), host: (*host).into(), url: (*url).into(), color: Some((*color).into()) })
+            .collect()
+    });
+    &SITES
+}
+
+/// One of the person's search engines with a keyword (Chromium's `keywords` table, Cra's
+/// `ChromiumSearchEngine`): "yt" for YouTube, "duckduckgo.com" for DuckDuckGo. Kept in
+/// search_engines.json; Settings ▸ Import from Arc brings Arc's.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Keyword {
+    pub name: String,
+    pub keyword: String,
+    /// Chromium's template, `{searchTerms}` where the query goes.
+    pub url: String,
+    #[serde(default)]
+    pub suggest_url: String,
+    /// Chromium's: picked up from a site while browsing, not added by the person.
+    #[serde(default)]
+    pub safe_for_autoreplace: bool,
+    /// Chromium's: 1 active, 2 turned off, 0 not yet decided.
+    #[serde(default = "one")]
+    pub is_active: i64,
+    /// Above 0 for one of Chromium's built-in engines.
+    #[serde(default)]
+    pub prepopulate_id: i64,
+    /// Above 0 for Chromium's starter pack (@tabs, @history…), which ebrowser has its own of.
+    #[serde(default)]
+    pub starter_pack_id: i64,
+}
+
+fn one() -> i64 {
+    1
+}
+
+impl Keyword {
+    /// Whether Tab takes it (Cra's `takesTab`): an engine the person added or turned on, or a
+    /// built-in one; not one picked up from a site nor turned off, nor the starter pack.
+    pub fn takes_tab(&self) -> bool {
+        self.starter_pack_id == 0 && self.is_active != 2 && (self.is_active == 1 || !self.safe_for_autoreplace || self.prepopulate_id > 0)
+    }
+
+    /// Its scope: named after the engine, coloured as Arc's site whose results it searches, so
+    /// YouTube keeps its red when its keyword is "yt" (Arc keys the colour on the URL).
+    pub fn site(&self) -> SiteSearch {
+        let target = crate::url::host(&expand(&self.url, "")).map(|h| h.to_lowercase());
+        let color = target.and_then(|h| sites().iter().find(|s| h == s.host || h.ends_with(&format!(".{}", s.host)))).and_then(|s| s.color.clone());
+        SiteSearch { name: self.name.clone(), host: self.keyword.clone(), url: self.url.clone(), color }
+    }
+
+    /// Chromium's built-in engines, before any are read from Arc: their keyword is their domain.
+    pub fn defaults() -> Vec<Keyword> {
+        let builtin = |id: i64, name: &str, keyword: &str, url: &str| Keyword {
+            name: name.into(),
+            keyword: keyword.into(),
+            url: url.into(),
+            suggest_url: String::new(),
+            safe_for_autoreplace: false,
+            is_active: 1,
+            prepopulate_id: id,
+            starter_pack_id: 0,
+        };
+        vec![
+            builtin(1, "Google", "google.com", "https://www.google.com/search?q={searchTerms}"),
+            builtin(3, "Bing", "bing.com", "https://www.bing.com/search?q={searchTerms}"),
+            builtin(92, "DuckDuckGo", "duckduckgo.com", "https://duckduckgo.com/?q={searchTerms}"),
+            builtin(2, "Yahoo!", "yahoo.com", "https://search.yahoo.com/search?p={searchTerms}"),
+            builtin(101, "Ecosia", "ecosia.org", "https://www.ecosia.org/search?q={searchTerms}"),
+        ]
+    }
+}
+
+fn bare(typed: &str) -> String {
+    let t = typed.trim().to_lowercase();
+    t.strip_prefix("www.").map(str::to_string).unwrap_or(t)
+}
+
 impl SiteSearch {
-    /// The site's search for `query`: `.urlQueryAllowed`, with `&` escaped so it stays in the query.
+    /// The site's search for `query`: a keyword's template as Chromium fills it; else `%s` with
+    /// `.urlQueryAllowed`, `&` escaped so it stays in the query.
     pub fn search_url(&self, query: &str) -> String {
+        if self.url.contains('{') {
+            return expand(&self.url, query);
+        }
         let mut q = String::new();
         for b in query.bytes() {
             if b.is_ascii_alphanumeric() || b"-._~!$'()*+,;=:@/?".contains(&b) {
@@ -61,41 +146,66 @@ impl SiteSearch {
         self.url.replace("%s", &q)
     }
 
-    /// The site offered for what is typed (Cra's `SiteSearch.match`): one word, no path, the
-    /// site the field completes to first, else the first whose host starts with it.
-    pub fn matching(typed: &str, completion: Option<&str>) -> Option<&'static SiteSearch> {
-        let t = typed.trim().to_lowercase();
-        let t = t.strip_prefix("www.").unwrap_or(&t);
+    /// The site offered for what is typed (Cra's `SiteSearch.match`): one word, no path. A keyword
+    /// typed out in full wins; then the site the field completes to, then the first of Arc's sites
+    /// it starts; a keyword only started comes last, from two letters on.
+    pub fn matching(typed: &str, completion: Option<&str>, keywords: &[Keyword]) -> Option<SiteSearch> {
+        let t = bare(typed);
         if t.is_empty() || t.contains(' ') || t.contains('/') {
             return None;
         }
-        let completion = completion.map(|c| {
-            let c = c.trim_end_matches('/').to_lowercase();
-            c.strip_prefix("www.").map(str::to_string).unwrap_or(c)
-        });
-        if let Some(c) = completion
-            && let Some(s) = SITES.iter().find(|s| s.host == c && s.host.starts_with(t))
-        {
-            return Some(s);
+        let offered: Vec<&Keyword> = keywords.iter().filter(|k| k.takes_tab()).collect();
+        if let Some(k) = offered.iter().find(|k| k.keyword.to_lowercase() == t) {
+            return Some(k.site());
         }
-        SITES.iter().find(|s| s.host.starts_with(t))
+        let completion = completion.map(|c| bare(c.trim_end_matches('/')));
+        if let Some(c) = completion
+            && let Some(s) = sites().iter().find(|s| s.host == c && s.host.starts_with(&t))
+        {
+            return Some(s.clone());
+        }
+        if let Some(s) = sites().iter().find(|s| s.host.starts_with(&t)) {
+            return Some(s.clone());
+        }
+        if t.chars().count() < 2 {
+            return None;
+        }
+        offered.iter().find(|k| k.keyword.to_lowercase().starts_with(&t)).map(|k| k.site())
+    }
+
+    /// Space typed at the end of a keyword typed out in full scopes the bar to its engine, as
+    /// Chromium's omnibox does when "Space or Tab" starts a keyword (Cra's `spaceMatch`, #944):
+    /// only a keyword that takes Tab, typed (not pasted), and the text before it unchanged.
+    pub fn space_match(before: &str, after: &str, typed: bool, keywords: &[Keyword], space_triggers: bool) -> Option<SiteSearch> {
+        if !space_triggers || !typed || after != format!("{before} ") {
+            return None;
+        }
+        let t = bare(before);
+        if t.is_empty() || t.contains(' ') {
+            return None;
+        }
+        keywords.iter().find(|k| k.takes_tab() && k.keyword.to_lowercase() == t).map(Keyword::site)
     }
 }
 
 /// What Tab scopes the bar to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
-    Site(&'static SiteSearch),
+    Site(SiteSearch),
     /// The open tabs of the space (Cra #49).
     Tabs,
+    /// The browser's actions, Arc's `typeTravel` scope (Cra's `ActionSearchScope`, #195): Tab on
+    /// the empty field.
+    Actions,
 }
 
 impl Scope {
     /// The pill's text.
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
-            Scope::Site(s) => s.name,
+            Scope::Site(s) => &s.name,
             Scope::Tabs => TAB_SCOPE_NAME,
+            Scope::Actions => ACTION_SCOPE_NAME,
         }
     }
 
@@ -105,26 +215,41 @@ impl Scope {
     }
 
     /// The pill's colour: the site's, else none (the space's).
-    pub fn color(&self) -> Option<&'static str> {
+    pub fn color(&self) -> Option<&str> {
         match self {
-            Scope::Site(s) => s.color,
-            Scope::Tabs => None,
+            Scope::Site(s) => s.color.as_deref(),
+            Scope::Tabs | Scope::Actions => None,
         }
     }
 
-    /// The scope the typed text offers: "%" the tabs, else a site.
-    pub fn offered(typed: &str, completion: Option<&str>) -> Option<Scope> {
+    /// The scope the typed text offers: "%" the tabs, else a site or keyword. (The actions scope
+    /// shows no hint, as in Arc 1.171: Tab on the empty field takes it.)
+    pub fn offered(typed: &str, completion: Option<&str>, keywords: &[Keyword]) -> Option<Scope> {
         if typed.trim() == TAB_SCOPE_TRIGGER {
             return Some(Scope::Tabs);
         }
-        SiteSearch::matching(typed, completion).map(Scope::Site)
+        SiteSearch::matching(typed, completion, keywords).map(Scope::Site)
     }
 }
 
 pub const TAB_SCOPE_NAME: &str = "Tabs";
 pub const TAB_SCOPE_TRIGGER: &str = "%";
+pub const ACTION_SCOPE_NAME: &str = "Actions";
 /// A text score below this matched only scattered letters, which confuse a list this short.
 pub const TAB_SCOPE_MIN_SCORE: f64 = 50.0;
+
+/// Actions that only open the command bar the scope is already in: Arc lists neither.
+pub const ACTIONS_REOPENING_THE_BAR: [&str; 2] = ["newTab", "editURL"];
+
+/// The actions scope's rows, best first (Cra's `ActionSearchScope.rank`): with nothing typed every
+/// action, the most used first and the rest in the order given; typed, only those the text names,
+/// the best match first, use nudging it (capped, so a habit can't bury a name typed in full).
+pub fn rank_actions<T: Clone>(actions: &[(T, f64, i64)], typed: bool) -> Vec<T> {
+    let mut kept: Vec<(usize, &(T, f64, i64))> = actions.iter().enumerate().filter(|(_, a)| !typed || a.1 > 0.0).collect();
+    let value = |a: &(T, f64, i64)| if typed { a.1 + a.2.clamp(0, 10) as f64 * 2.0 } else { a.2 as f64 };
+    kept.sort_by(|(i, a), (j, b)| value(b).partial_cmp(&value(a)).unwrap_or(std::cmp::Ordering::Equal).then(i.cmp(j)));
+    kept.into_iter().map(|(_, a)| a.0.clone()).collect()
+}
 
 /// An open tab the tabs scope may list.
 #[derive(Clone, Debug, PartialEq)]
@@ -213,7 +338,9 @@ impl SearchEngine {
     }
 }
 
-/// A `{searchTerms}` template with `query` in it, encoded as Chromium does (letters, digits, -._~).
+/// A Chromium template with `query` in it (Cra's `ChromiumSearchEngine.expand`): `{searchTerms}`
+/// encoded as Chromium does (letters, digits, -._~), Google's own fields filled in, any other
+/// field left empty, and the query's empty parameters dropped.
 pub fn expand(template: &str, query: &str) -> String {
     let mut q = String::new();
     for b in query.bytes() {
@@ -223,7 +350,41 @@ pub fn expand(template: &str, query: &str) -> String {
             q.push_str(&format!("%{b:02X}"));
         }
     }
-    template.replace("{searchTerms}", &q)
+    let fixed = |name: &str| match name {
+        "inputEncoding" | "outputEncoding" => "UTF-8",
+        "google:baseURL" => "https://www.google.com/",
+        "google:baseSuggestURL" => "https://www.google.com/complete/",
+        "google:suggestPath" => "search",
+        "google:suggestClient" => "chrome",
+        "language" => "en",
+        _ => "",
+    };
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let Some(close) = rest[open..].find('}') else {
+            out.push_str(&rest[open..]);
+            rest = "";
+            break;
+        };
+        let name = &rest[open + 1..open + close];
+        // Chromium's optional fields end in "?": "{startIndex?}".
+        let name = name.strip_suffix('?').unwrap_or(name);
+        out.push_str(if name == "searchTerms" { &q } else { fixed(name) });
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    tidy_query(&out)
+}
+
+/// The query without its empty parameters ("a=&b=1" is "b=1"), the fragment kept.
+fn tidy_query(url: &str) -> String {
+    let Some(q) = url.find('?') else { return url.to_string() };
+    let hash = url[q..].find('#').map_or(url.len(), |h| q + h);
+    let parts: Vec<&str> = url[q + 1..hash].split('&').filter(|p| !p.is_empty() && !p.ends_with('=')).collect();
+    let query = if parts.is_empty() { String::new() } else { format!("?{}", parts.join("&")) };
+    format!("{}{query}{}", &url[..q], &url[hash..])
 }
 
 /// The engine's answers while the bar is open (Cra's `SearchSuggestions`): kept by query, and the
@@ -292,34 +453,83 @@ mod tests {
 
     #[test]
     fn a_site_is_offered_from_the_start_of_its_host() {
-        assert_eq!(SiteSearch::matching("yo", None).map(|s| s.name), Some("YouTube"));
-        assert_eq!(SiteSearch::matching("www.git", None).map(|s| s.name), Some("GitHub"));
-        assert_eq!(SiteSearch::matching("Wiki", None).map(|s| s.name), Some("Wikipedia"));
-        assert_eq!(SiteSearch::matching("drive", None).map(|s| s.name), Some("Google Drive"));
+        assert_eq!(SiteSearch::matching("yo", None, &[]).map(|s| s.name).as_deref(), Some("YouTube"));
+        assert_eq!(SiteSearch::matching("www.git", None, &[]).map(|s| s.name).as_deref(), Some("GitHub"));
+        assert_eq!(SiteSearch::matching("Wiki", None, &[]).map(|s| s.name).as_deref(), Some("Wikipedia"));
+        assert_eq!(SiteSearch::matching("drive", None, &[]).map(|s| s.name).as_deref(), Some("Google Drive"));
         // The site the field completes to wins over the list's order.
-        assert_eq!(SiteSearch::matching("m", Some("music.apple.com/")).map(|s| s.name), Some("Apple Music"));
-        assert_eq!(SiteSearch::matching("m", None).map(|s| s.name), Some("Gmail"));
+        assert_eq!(SiteSearch::matching("m", Some("music.apple.com/"), &[]).map(|s| s.name).as_deref(), Some("Apple Music"));
+        assert_eq!(SiteSearch::matching("m", None, &[]).map(|s| s.name).as_deref(), Some("Gmail"));
         for none in ["", "you tube", "youtube.com/watch", "zzz"] {
-            assert_eq!(SiteSearch::matching(none, None), None, "{none}");
+            assert_eq!(SiteSearch::matching(none, None, &[]), None, "{none}");
         }
     }
 
     #[test]
     fn a_site_search_keeps_the_query_whole() {
-        let yt = SiteSearch::matching("youtube", None).unwrap();
+        let yt = SiteSearch::matching("youtube", None, &[]).unwrap();
         assert_eq!(yt.search_url("cats & dogs"), "https://www.youtube.com/results?search_query=cats%20%26%20dogs");
-        let gmail = SiteSearch::matching("mail.google", None).unwrap();
+        let gmail = SiteSearch::matching("mail.google", None, &[]).unwrap();
         assert_eq!(gmail.search_url("from:a"), "https://mail.google.com/mail/u/0/#search/from:a");
     }
 
     #[test]
     fn percent_offers_the_tabs() {
-        assert_eq!(Scope::offered(" % ", None), Some(Scope::Tabs));
+        assert_eq!(Scope::offered(" % ", None, &[]), Some(Scope::Tabs));
         assert_eq!(Scope::Tabs.hint(), "Search Tabs");
-        assert_eq!(Scope::offered("you", None).map(|s| s.hint()), Some("Search YouTube".into()));
+        assert_eq!(Scope::offered("you", None, &[]).map(|s| s.hint()), Some("Search YouTube".into()));
         // "yt" is a keyword the person adds among Chromium's engines in Arc and Cra, not one of the sites.
-        assert_eq!(Scope::offered("yt", None), None);
-        assert_eq!(Scope::offered("%a", None), None);
+        assert_eq!(Scope::offered("yt", None, &[]), None);
+        assert_eq!(Scope::Actions.name(), "Actions");
+        assert_eq!(Scope::offered("%a", None, &[]), None);
+    }
+
+    // Cra's SiteSearchTests for keywords (#944).
+    fn keyword(name: &str, keyword: &str, url: &str) -> Keyword {
+        Keyword { name: name.into(), keyword: keyword.into(), url: url.into(), suggest_url: String::new(), safe_for_autoreplace: false, is_active: 1, prepopulate_id: 0, starter_pack_id: 0 }
+    }
+
+    #[test]
+    fn keywords_come_in_around_arcs_sites() {
+        let yt = keyword("YouTube", "yt", "https://www.youtube.com/results?search_query={searchTerms}");
+        let goo = keyword("My Google", "goo", "https://www.google.com/search?q={searchTerms}");
+        let wiki = keyword("Wikipedia (da)", "wda", "https://da.wikipedia.org/w/index.php?search={searchTerms}");
+        let keys = [yt.clone(), goo.clone(), wiki.clone()];
+        // Typed out in full, a keyword wins, and keeps the colour of the site it searches.
+        let s = SiteSearch::matching("YT", None, &keys).unwrap();
+        assert_eq!((s.name.as_str(), s.color.as_deref()), ("YouTube", Some("#FF0000")));
+        assert_eq!(s.search_url("cats & dogs"), "https://www.youtube.com/results?search_query=cats%20%26%20dogs");
+        assert_eq!(SiteSearch::matching("goo", None, &keys).map(|s| s.name).as_deref(), Some("My Google"));
+        assert_eq!(SiteSearch::matching("wd", None, &keys).map(|s| (s.name, s.color)), Some(("Wikipedia (da)".into(), Some("#FFA500".into()))));
+        // Only started: Arc's sites first, and a keyword only from two letters on.
+        assert_eq!(SiteSearch::matching("g", None, &keys).map(|s| s.name).as_deref(), Some("GitHub"));
+        assert_eq!(SiteSearch::matching("w", None, &keys).map(|s| s.name).as_deref(), Some("Wikipedia"));
+        // One picked up from a site, or turned off, doesn't take Tab.
+        let picked = Keyword { safe_for_autoreplace: true, is_active: 0, ..keyword("Shop", "shop.example", "https://shop.example/?q={searchTerms}") };
+        let off = Keyword { is_active: 2, ..keyword("Off", "off", "https://off.example/?q={searchTerms}") };
+        assert_eq!(SiteSearch::matching("shop.example", None, &[picked]), None);
+        assert_eq!(SiteSearch::matching("off", None, &[off]), None);
+        assert!(Keyword::defaults().iter().all(Keyword::takes_tab));
+        assert_eq!(SiteSearch::matching("duckduckgo.com", None, &Keyword::defaults()).map(|s| s.name).as_deref(), Some("DuckDuckGo"));
+    }
+
+    #[test]
+    fn space_after_a_keyword_scopes_when_asked() {
+        let keys = [keyword("YouTube", "yt", "https://www.youtube.com/results?search_query={searchTerms}")];
+        assert_eq!(SiteSearch::space_match("yt", "yt ", true, &keys, true).map(|s| s.name).as_deref(), Some("YouTube"));
+        assert_eq!(SiteSearch::space_match("yt", "yt ", true, &keys, false), None, "Tab alone, Arc's default");
+        assert_eq!(SiteSearch::space_match("yt", "yt ", false, &keys, true), None, "pasted");
+        assert_eq!(SiteSearch::space_match("y", "y ", true, &keys, true), None, "only started");
+        assert_eq!(SiteSearch::space_match("yt", "ytx", true, &keys, true), None);
+    }
+
+    // Cra's ActionSearchScopeTests.
+    #[test]
+    fn actions_rank_by_use_then_by_name() {
+        let all = [("split", 0.0, 0), ("pin", 0.0, 5), ("copy", 0.0, 2), ("new", 0.0, 0)];
+        assert_eq!(rank_actions(&all, false), vec!["pin", "copy", "split", "new"]);
+        let typed = [("split", 80.0, 0), ("pin", 0.0, 9), ("top split", 68.0, 30), ("copy", 50.0, 0)];
+        assert_eq!(rank_actions(&typed, true), vec!["top split", "split", "copy"]);
     }
 
     // Cra's TabSearchScopeTests.
@@ -354,6 +564,13 @@ mod tests {
             "https://www.google.com/complete/search?client=chrome&ie=utf-8&oe=utf-8&q=c%2B%2B%20rust"
         );
         assert_eq!(SearchEngine::Duckduckgo.suggest_url("æ"), "https://duckduckgo.com/ac/?q=%C3%A6&type=list");
+        // Chromium's own templates (Cra's SiteSearchTests).
+        assert_eq!(
+            expand("{google:baseURL}search?q={searchTerms}&{google:RLZ}{google:originalQueryForSuggestion}ie={inputEncoding}", "a b"),
+            "https://www.google.com/search?q=a%20b&ie=UTF-8"
+        );
+        assert_eq!(expand("https://example.com/?q={searchTerms}&start={startIndex?}#top", "x"), "https://example.com/?q=x#top");
+        assert_eq!(expand("https://example.com/{searchTerms", "x"), "https://example.com/{searchTerms");
     }
 
     #[test]

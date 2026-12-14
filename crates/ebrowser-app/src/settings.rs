@@ -9,6 +9,7 @@ use ebrowser_core::chromium_history::{self, ChromiumPage};
 use ebrowser_core::cookies::{self, PlainCookie};
 use ebrowser_core::default_browser;
 use ebrowser_core::passwords;
+use ebrowser_core::search_engines;
 use ebrowser_core::settings::{AutoArchiveThreshold, TabSleepThreshold};
 use ebrowser_core::typed::SearchEngine;
 use ebrowser_core::{Id, Timestamp};
@@ -24,9 +25,9 @@ use objc2_foundation::NSString;
 use crate::ui::{FlippedView, label, rect};
 use crate::{AppDelegate, data_folder, home_directory};
 
-const WIDTH: f64 = 620.0;
-const HEIGHT: f64 = 720.0;
-const LEFT: f64 = 32.0;
+pub(crate) const WIDTH: f64 = 620.0;
+pub(crate) const HEIGHT: f64 = 720.0;
+pub(crate) const LEFT: f64 = 32.0;
 
 pub const ENGINES: [SearchEngine; 5] = [SearchEngine::Google, SearchEngine::Duckduckgo, SearchEngine::Bing, SearchEngine::Kagi, SearchEngine::Startpage];
 const ARCHIVE_LABELS: [&str; 6] = ["12 hours", "24 hours", "7 days", "30 days", "90 days", "180 days"];
@@ -84,6 +85,7 @@ const IMPORT_ARCHIVE: isize = 12;
 const IMPORT_PASSWORDS: isize = 13;
 const IMPORT_COOKIES: isize = 14;
 const IMPORT_HISTORY: isize = 15;
+const IMPORT_ENGINES: isize = 16;
 /// How Remove on a "Never saved" row is marked: this, then the site.
 const NEVER_MARK: &str = "never:";
 
@@ -101,6 +103,9 @@ pub struct SettingsViews {
     default_note: Retained<NSTextField>,
     default_button: Retained<NSButton>,
     pub keep_active_detail: Retained<NSTextField>,
+    /// Settings ▸ Search's list of keywords.
+    pub keywords: Retained<FlippedView>,
+    pub keywords_scroll: Retained<NSScrollView>,
 }
 
 #[derive(Default)]
@@ -108,8 +113,8 @@ pub struct SettingsIvars {
     pub views: RefCell<Option<SettingsViews>>,
     /// "Always keep these sites active", while its sheet is open.
     pub sites: RefCell<Option<crate::keep_active::SitesSheet>>,
-    /// Import's checkboxes: spaces, Today, archive, passwords, cookies, history.
-    choices: Cell<[bool; 6]>,
+    /// Import's checkboxes: spaces, Today, archive, passwords, cookies, history, search engines.
+    choices: Cell<[bool; 7]>,
     /// What the last look at Arc's files found; None before the first.
     scan: RefCell<Option<ArcScan>>,
     /// An import is running on its own thread.
@@ -135,6 +140,7 @@ struct ArcRead {
     logins: Option<Result<(Vec<passwords::PlainLogin>, passwords::LoginKey), String>>,
     cookies: Option<Result<Vec<PlainCookie>, String>>,
     history: Option<Result<Vec<ChromiumPage>, String>>,
+    engines: Option<Result<search_engines::ChromiumEngines, String>>,
 }
 
 /// Looks at Arc's files: whether it is here, and what its sidebar holds. Any thread.
@@ -148,6 +154,7 @@ fn scan_arc_files(dir: &std::path::Path) -> ArcScan {
             let logins = passwords::chromium_profiles(&dir.join("User Data")).len();
             let cookies = cookies::count_chromium_cookies(&dir.join("User Data"), cookies::chromium_now());
             let pages = chromium_history::count_chromium_history(&dir.join("User Data"));
+            let engines = search_engines::count_chromium_engines(&dir.join("User Data"));
             let mut more: Vec<String> = Vec::new();
             if logins > 0 {
                 more.push("saved passwords".into());
@@ -157,6 +164,9 @@ fn scan_arc_files(dir: &std::path::Path) -> ArcScan {
             }
             if pages > 0 {
                 more.push(format!("{pages} history {}", plural(pages, "page", "pages")));
+            }
+            if engines > 0 {
+                more.push(format!("{engines} search {}", plural(engines, "engine", "engines")));
             }
             let extras = match more.split_last() {
                 None => String::new(),
@@ -197,6 +207,15 @@ fn read_arc_cookies(dir: &std::path::Path, arc: &passwords::Key) -> Result<Vec<P
     }
 }
 
+/// Arc's search engines with a keyword, and its choice of Space or Tab. Any thread.
+fn read_arc_engines(dir: &std::path::Path) -> Result<search_engines::ChromiumEngines, String> {
+    match search_engines::read_chromium_engines(&dir.join("User Data")) {
+        Ok(found) => Ok(found),
+        Err(passwords::ReadError::NotFound) => Err("No search engines in Arc.".into()),
+        Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read Arc's search engines ({e}).")),
+    }
+}
+
 /// Arc's most typed and most recent pages. Any thread; no key is needed.
 fn read_arc_history(dir: &std::path::Path) -> Result<Vec<ChromiumPage>, String> {
     match chromium_history::read_chromium_history(&dir.join("User Data")) {
@@ -221,7 +240,7 @@ fn flipped(mtm: objc2::MainThreadMarker) -> Retained<FlippedView> {
     FlippedView::new(mtm, rect(0.0, 0.0, WIDTH - 20.0, HEIGHT - 60.0))
 }
 
-fn checkbox(mtm: objc2::MainThreadMarker, title: &str, on: bool, tag: isize, target: &AnyObject, action: objc2::runtime::Sel, y: f64) -> Retained<NSButton> {
+pub(crate) fn checkbox(mtm: objc2::MainThreadMarker, title: &str, on: bool, tag: isize, target: &AnyObject, action: objc2::runtime::Sel, y: f64) -> Retained<NSButton> {
     let b = unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str(title), Some(target), Some(action), mtm) };
     b.setFrame(rect(LEFT, y, WIDTH - 2.0 * LEFT, 22.0));
     b.setTag(tag);
@@ -231,13 +250,13 @@ fn checkbox(mtm: objc2::MainThreadMarker, title: &str, on: bool, tag: isize, tar
 
 use objc2::runtime::AnyObject;
 
-fn heading(mtm: objc2::MainThreadMarker, text: &str, y: f64) -> Retained<NSTextField> {
+pub(crate) fn heading(mtm: objc2::MainThreadMarker, text: &str, y: f64) -> Retained<NSTextField> {
     let l = label(mtm, text, &NSFont::boldSystemFontOfSize(13.0), &NSColor::labelColor());
     l.setFrame(rect(LEFT, y, WIDTH - 2.0 * LEFT, 18.0));
     l
 }
 
-fn note(mtm: objc2::MainThreadMarker, text: &str, y: f64, height: f64) -> Retained<NSTextField> {
+pub(crate) fn note(mtm: objc2::MainThreadMarker, text: &str, y: f64, height: f64) -> Retained<NSTextField> {
     let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&NSFont::systemFontOfSize(11.5)));
     l.setTextColor(Some(&NSColor::secondaryLabelColor()));
@@ -320,6 +339,10 @@ impl AppDelegate {
         general.addSubview(&checkbox(mtm, "Tidy Tabs", settings.tidy_tabs, Switch::TidyTabs as isize, target, sel!(settingsToggle:), 280.0));
         general.addSubview(&note(mtm, crate::tidy::ModelStatus::now().note(), 304.0, 34.0));
         add_tab(mtm, &tabs, "General", &general);
+
+        // Search: the keywords Tab scopes the command bar to.
+        let (search, keywords, keywords_scroll) = self.search_pane(target);
+        add_tab(mtm, &tabs, "Search", &search);
 
         // Tabs (Cra's own pane)
         let tab_pane = flipped(mtm);
@@ -421,7 +444,7 @@ impl AppDelegate {
         let import_status = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
         import_status.setFrame(rect(LEFT, 44.0, WIDTH - 2.0 * LEFT - 20.0, 34.0));
         imp.addSubview(&import_status);
-        let choices = [true, true, true, true, true, true];
+        let choices = [true, true, true, true, true, true, true];
         self.ivars().settings_ui.choices.set(choices);
         imp.addSubview(&checkbox(mtm, "Spaces, pinned tabs, folders and favorites", choices[0], IMPORT_SPACES, target, sel!(settingsImportChoice:), 88.0));
         let today_box = checkbox(mtm, "Today's tabs", choices[1], IMPORT_TODAY, target, sel!(settingsImportChoice:), 114.0);
@@ -431,13 +454,14 @@ impl AppDelegate {
         imp.addSubview(&checkbox(mtm, "Passwords", choices[3], IMPORT_PASSWORDS, target, sel!(settingsImportChoice:), 166.0));
         imp.addSubview(&checkbox(mtm, "Cookies, to stay signed in to sites", choices[4], IMPORT_COOKIES, target, sel!(settingsImportChoice:), 192.0));
         imp.addSubview(&checkbox(mtm, "History", choices[5], IMPORT_HISTORY, target, sel!(settingsImportChoice:), 218.0));
-        imp.addSubview(&note(mtm, "macOS asks for your password to let ebrowser read Arc's saved passwords and cookies. Arc's spaces come in as new spaces next to yours; nothing in Arc changes.", 246.0, 34.0));
+        imp.addSubview(&checkbox(mtm, "Search engines and their keywords", choices[6], IMPORT_ENGINES, target, sel!(settingsImportChoice:), 244.0));
+        imp.addSubview(&note(mtm, "macOS asks for your password to let ebrowser read Arc's saved passwords and cookies. Arc's spaces come in as new spaces next to yours; nothing in Arc changes.", 272.0, 34.0));
         let import_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Import from Arc"), Some(target), Some(sel!(settingsImport:)), mtm) };
-        import_button.setFrame(rect(LEFT - 6.0, 288.0, 160.0, 32.0));
+        import_button.setFrame(rect(LEFT - 6.0, 314.0, 160.0, 32.0));
         import_button.setKeyEquivalent(&NSString::from_str("\r"));
         imp.addSubview(&import_button);
         let import_result = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
-        import_result.setFrame(rect(LEFT, 328.0, WIDTH - 2.0 * LEFT - 20.0, 70.0));
+        import_result.setFrame(rect(LEFT, 354.0, WIDTH - 2.0 * LEFT - 20.0, 90.0));
         imp.addSubview(&import_result);
         add_tab(mtm, &tabs, "Import", &imp);
 
@@ -454,8 +478,11 @@ impl AppDelegate {
             default_note,
             default_button,
             keep_active_detail,
+            keywords,
+            keywords_scroll,
         });
         self.refresh_logins();
+        self.refresh_search_pane();
         self.refresh_default_browser();
         self.scan_arc();
         window.makeKeyAndOrderFront(None);
@@ -547,7 +574,7 @@ impl AppDelegate {
 
     pub(crate) fn settings_import_choice(&self, tag: isize, on: bool) {
         let mut c = self.ivars().settings_ui.choices.get();
-        let Some(i) = [IMPORT_SPACES, IMPORT_TODAY, IMPORT_ARCHIVE, IMPORT_PASSWORDS, IMPORT_COOKIES, IMPORT_HISTORY].iter().position(|t| *t == tag) else { return };
+        let Some(i) = [IMPORT_SPACES, IMPORT_TODAY, IMPORT_ARCHIVE, IMPORT_PASSWORDS, IMPORT_COOKIES, IMPORT_HISTORY, IMPORT_ENGINES].iter().position(|t| *t == tag) else { return };
         c[i] = on;
         self.ivars().settings_ui.choices.set(c);
         self.refresh_import_status();
@@ -582,7 +609,7 @@ impl AppDelegate {
         };
         v.today_box.setEnabled(c[0] && !importing);
         // Today's tabs come only with the spaces: alone, they are nothing to import.
-        v.import_button.setEnabled(found && !importing && (c[0] || c[2] || c[3] || c[4] || c[5]));
+        v.import_button.setEnabled(found && !importing && (c[0] || c[2] || c[3] || c[4] || c[5] || c[6]));
         v.import_status.setStringValue(&NSString::from_str(&text));
     }
 
@@ -593,7 +620,7 @@ impl AppDelegate {
         if self.ivars().settings_ui.importing.replace(true) {
             return;
         }
-        let [spaces, today, archive, logins, cookies, history] = self.ivars().settings_ui.choices.get();
+        let [spaces, today, archive, logins, cookies, history, engines] = self.ivars().settings_ui.choices.get();
         if let Some(v) = self.ivars().settings_ui.views.borrow().as_ref() {
             v.import_result.setStringValue(&NSString::from_str("Importing from Arc…"));
         }
@@ -611,6 +638,7 @@ impl AppDelegate {
                     logins: logins.then(|| arc.clone().and_then(|k| read_arc_logins(&dir, key, &k))),
                     cookies: cookies.then(|| arc.clone().and_then(|k| read_arc_cookies(&dir, &k))),
                     history: history.then(|| read_arc_history(&dir)),
+                    engines: engines.then(|| read_arc_engines(&dir)),
                 }
             });
             crate::work::on_main(move |app| match read {
@@ -693,6 +721,16 @@ impl AppDelegate {
                 if self.library_page().is_some() {
                     self.reload_library();
                 }
+            }
+            Some(Err(e)) => lines.push(e),
+            None => {}
+        }
+        match read.engines {
+            Some(Ok(found)) => {
+                let added = self.ivars().search_engines.borrow_mut().import(&found);
+                self.save_search_engines();
+                self.refresh_search_pane();
+                lines.push(format!("{added} search {} added.", plural(added, "engine", "engines")));
             }
             Some(Err(e)) => lines.push(e),
             None => {}

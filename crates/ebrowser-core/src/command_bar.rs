@@ -675,6 +675,25 @@ pub struct Context<'a> {
     pub now: Timestamp,
     /// The search engine's suggestions for the text, as far as they came in.
     pub remote: &'a [crate::site_search::RemoteItem],
+    /// The person's engines with a keyword ("yt"), which Tab scopes the bar to.
+    pub keywords: &'a [crate::site_search::Keyword],
+}
+
+/// How well `q` (lower-cased) names a command: its start, a word's start, one of its other words,
+/// anywhere in it; 0 when not at all.
+fn command_score(q: &str, name: &str, triggers: &[String]) -> f64 {
+    let n = name.to_lowercase();
+    if n.starts_with(q) {
+        80.0
+    } else if n.split(' ').any(|w| w.starts_with(q)) {
+        68.0
+    } else if triggers.iter().any(|t| t.starts_with(q)) {
+        70.0
+    } else if n.contains(q) {
+        50.0
+    } else {
+        0.0
+    }
 }
 
 const LOOSE_BELOW: f64 = 50.0;
@@ -798,20 +817,7 @@ impl Context<'_> {
         if q.chars().count() < 2 {
             return Vec::new();
         }
-        let name_score = |name: &str, triggers: &[String]| -> f64 {
-            let n = name.to_lowercase();
-            if n.starts_with(q) {
-                80.0
-            } else if n.split(' ').any(|w| w.starts_with(q)) {
-                68.0
-            } else if triggers.iter().any(|t| t.starts_with(q)) {
-                70.0
-            } else if n.contains(q) {
-                50.0
-            } else {
-                0.0
-            }
-        };
+        let name_score = |name: &str, triggers: &[String]| command_score(q, name, triggers);
         let mut out = Vec::new();
         for c in self.commands {
             let s = name_score(&c.name, &c.triggers);
@@ -1048,7 +1054,7 @@ impl Context<'_> {
         items.truncate(rows);
         result.items = items;
         result.completion_row_id = completion.as_ref().map(|(_, id)| id.clone());
-        result.scope = crate::site_search::Scope::offered(query, completion.as_ref().map(|(text, _)| text.as_str()));
+        result.scope = crate::site_search::Scope::offered(query, completion.as_ref().map(|(text, _)| text.as_str()), self.keywords);
         result.inline_completion = completion.map(|(text, _)| text);
         result
     }
@@ -1092,6 +1098,37 @@ impl Context<'_> {
         s.symbol = Some("magnifyingglass".into());
         s.favicon_key = None;
         result.items = vec![s];
+        result
+    }
+
+    /// The bar scoped to the browser's actions (Tab on the empty field, Arc's `typeTravel`): every
+    /// command with its key, the most used first; typed, the ones the text names.
+    pub fn suggestions_in_actions(&self, raw: &str) -> SuggestionResult {
+        let query = raw.trim();
+        let q = query.to_lowercase();
+        let mut result = SuggestionResult { query: query.to_string(), ..Default::default() };
+        let listed: Vec<&CommandSpec> = self.commands.iter().filter(|c| !crate::site_search::ACTIONS_REOPENING_THE_BAR.contains(&c.id.as_str())).collect();
+        let candidates: Vec<(usize, f64, i64)> = listed
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let score = if q.is_empty() { 0.0 } else { command_score(&q, &c.name, &c.triggers) };
+                (i, score, self.ranking.command_usage.get(&c.id).copied().unwrap_or(0))
+            })
+            .collect();
+        let rows = (self.settings.command_bar_rows.clamp(5, 30)) as usize;
+        result.items = crate::site_search::rank_actions(&candidates, !q.is_empty())
+            .into_iter()
+            .take(rows)
+            .map(|i| {
+                let c = listed[i];
+                let mut row = Suggestion::new(format!("cmd:{}", c.id), SuggestionKind::Command(c.id.clone()), c.name.clone(), None, 0.0);
+                row.subtitle = "Command".into();
+                row.symbol = Some(c.symbol.clone().unwrap_or_else(|| "command".into()));
+                row.trailing = c.shortcut.clone();
+                row
+            })
+            .collect();
         result
     }
 
@@ -1341,6 +1378,7 @@ mod tests {
             home: "/Users/me",
             now,
             remote: &[],
+            keywords: &[],
         }
     }
 
@@ -1469,16 +1507,43 @@ mod tests {
         assert!(!ctx.suggestions("cats").items.iter().any(|s| s.id.starts_with("sugg:")));
 
         // The scope the text offers.
-        assert_eq!(ctx.suggestions("youtu").scope.map(|s| s.name()), Some("YouTube"));
+        assert_eq!(ctx.suggestions("youtu").scope.map(|s| s.name().to_string()).as_deref(), Some("YouTube"));
         assert_eq!(ctx.suggestions("%").scope, Some(Scope::Tabs));
         assert_eq!(ctx.suggestions("cats food").scope, None);
 
         // In a site: one row, searched there.
-        let yt = SiteSearch::matching("youtube", None).unwrap();
+        let yt = &SiteSearch::matching("youtube", None, &[]).unwrap();
         let r = ctx.suggestions_in_site(" lofi ", yt);
         assert_eq!(r.items.len(), 1);
         assert_eq!(r.items[0].url.as_deref(), Some("https://www.youtube.com/results?search_query=lofi"));
         assert!(ctx.suggestions_in_site("  ", yt).items.is_empty());
+
+        // A keyword of the person's own, typed out in full.
+        let yt_keyword = crate::site_search::Keyword {
+            name: "YouTube".into(),
+            keyword: "yt".into(),
+            url: "https://www.youtube.com/results?search_query={searchTerms}".into(),
+            suggest_url: String::new(),
+            safe_for_autoreplace: false,
+            is_active: 1,
+            prepopulate_id: 0,
+            starter_pack_id: 0,
+        };
+        let keywords = [yt_keyword];
+        let mut ctx = context(&doc, &history, &ranking, &settings, &[], now);
+        ctx.keywords = &keywords;
+        assert_eq!(ctx.suggestions("yt").scope.map(|s| s.name().to_string()).as_deref(), Some("YouTube"));
+
+        // In the actions: every command but the ones that only open the bar, the most used first.
+        let spec = |id: &str, name: &str| CommandSpec { id: id.into(), name: name.into(), triggers: Vec::new(), shortcut: Some("⌘X".into()), symbol: None };
+        let commands = [spec("newTab", "New Tab"), spec("split", "Add Split View"), spec("pin", "Pin Tab"), spec("copy", "Copy URL")];
+        let mut used = RankingData::default();
+        used.record_command("copy");
+        let ctx = context(&doc, &history, &used, &settings, &commands, now);
+        let ids = |r: SuggestionResult| r.items.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(ctx.suggestions_in_actions("")), ["cmd:copy", "cmd:split", "cmd:pin"]);
+        assert_eq!(ids(ctx.suggestions_in_actions("spl")), ["cmd:split"]);
+        assert_eq!(ctx.suggestions_in_actions("pin").items[0].trailing.as_deref(), Some("⌘X"));
 
         // In the tabs: the space's tabs only, the one shown left out.
         let mut ctx = context(&doc, &history, &ranking, &settings, &[], now);

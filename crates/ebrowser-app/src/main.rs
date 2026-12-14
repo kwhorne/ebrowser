@@ -36,6 +36,7 @@ mod page_dialogs;
 mod downloads;
 mod profiles;
 mod icon_sandbox;
+mod search_keywords;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -139,6 +140,8 @@ struct Ivars {
     /// Finished downloads, as downloads.json keeps them.
     download_entries: RefCell<Vec<ebrowser_core::downloads::Entry>>,
     next_download: Cell<u64>,
+    /// The search engines with a keyword ("yt"), as search_engines.json keeps them.
+    search_engines: RefCell<ebrowser_core::search_engines::SearchEngines>,
     /// The favorite Remove Favorite took off last, for ⌘Z (Cra #806). In memory only.
     removed_favorite: RefCell<Option<ebrowser_core::remove_favorite::RemovedFavorite>>,
     /// Pages whose title is observed (attach_page), until retire_page lets them go.
@@ -1015,6 +1018,21 @@ define_class!(
             self.space_profile_chosen(sender.tag(), sender.indexOfSelectedItem());
         }
 
+        #[unsafe(method(settingsKeywordSpace:))]
+        fn settings_keyword_space_action(&self, sender: &NSButton) {
+            self.keyword_space_toggled(sender.state() == objc2_app_kit::NSControlStateValueOn);
+        }
+
+        #[unsafe(method(settingsAddKeyword:))]
+        fn settings_add_keyword_action(&self, _sender: Option<&AnyObject>) {
+            self.keyword_add();
+        }
+
+        #[unsafe(method(settingsRemoveKeyword:))]
+        fn settings_remove_keyword_action(&self, sender: &AnyObject) {
+            self.keyword_remove(sender);
+        }
+
         #[unsafe(method(settingsToggle:))]
         fn settings_toggle_action(&self, sender: &NSButton) {
             self.settings_toggle(sender.tag(), sender.state() == objc2_app_kit::NSControlStateValueOn);
@@ -1613,6 +1631,8 @@ impl AppDelegate {
         let (ranking, _) = load_file(&data_folder().join("commandbar.json"), RankingData::default);
         let (finished, _) = load_file::<Vec<ebrowser_core::downloads::Entry>>(&data_folder().join("downloads.json"), Vec::new);
         *self.ivars().download_entries.borrow_mut() = finished;
+        let (engines, _) = load_file(&data_folder().join("search_engines.json"), ebrowser_core::search_engines::SearchEngines::default);
+        *self.ivars().search_engines.borrow_mut() = engines;
         *self.ivars().history.borrow_mut() = History::from_entries(history);
         *self.ivars().ranking.borrow_mut() = ranking;
 

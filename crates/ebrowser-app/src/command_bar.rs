@@ -222,10 +222,43 @@ impl AppDelegate {
         }
     }
 
+    /// Space typed after a keyword typed out in full, where Space starts one as Tab does: the bar
+    /// searches there (Chromium's omnibox, Cra #944). Backspace gives back the keyword and its space.
+    fn space_after_keyword(&self, field: &NSTextField, text: &str) -> bool {
+        let before = {
+            let state = self.ivars().bar_state.borrow();
+            if state.scope.is_some() || state.showing_address {
+                return false;
+            }
+            state.typed.clone()
+        };
+        // Typed, not pasted: the key in hand is the space bar.
+        let typed = objc2_app_kit::NSApplication::sharedApplication(self.mtm())
+            .currentEvent()
+            .is_some_and(|e| e.r#type() == objc2_app_kit::NSEventType::KeyDown && e.characters().is_some_and(|c| c.to_string() == " "));
+        let site = {
+            let engines = self.ivars().search_engines.borrow();
+            site_search::SiteSearch::space_match(&before, text, typed, &engines.keywords, engines.space_triggers)
+        };
+        let Some(site) = site else { return false };
+        {
+            let mut state = self.ivars().bar_state.borrow_mut();
+            state.scope = Some(Scope::Site(site));
+            state.scope_typed = text.to_string();
+            state.banner = false;
+        }
+        field.setStringValue(&NSString::from_str(""));
+        self.refresh_command_bar("");
+        true
+    }
+
     /// The field's text changed: list again, and complete the text inline unless it was shortened.
     pub(crate) fn command_bar_typed(&self) {
         let Some(field) = self.ivars().bar_field.borrow().clone() else { return };
         let text = field.stringValue().to_string();
+        if self.space_after_keyword(&field, &text) {
+            return;
+        }
         let shortened = {
             let state = self.ivars().bar_state.borrow();
             // Equal: the completed rest was deleted (Backspace), which must not complete again.
@@ -325,15 +358,21 @@ impl AppDelegate {
         }
     }
 
-    /// Tab on text that offers a scope: the bar searches there, its pill before the field.
+    /// Tab on text that offers a scope: the bar searches there, its pill before the field. Tab on
+    /// the empty field: the browser's actions (Arc's `typeTravel`, Cra #195).
     pub(crate) fn enter_bar_scope(&self) -> bool {
         let Some(field) = self.ivars().bar_field.borrow().clone() else { return false };
+        let empty = field.stringValue().to_string().trim().is_empty();
         {
             let mut state = self.ivars().bar_state.borrow_mut();
             if state.scope.is_some() || state.showing_address {
                 return false;
             }
-            let Some(scope) = state.result.scope else { return false };
+            let scope = match state.result.scope.clone() {
+                Some(scope) => scope,
+                None if empty => Scope::Actions,
+                None => return false,
+            };
             state.scope = Some(scope);
             state.scope_typed = state.typed.clone();
             state.banner = false;
@@ -416,7 +455,7 @@ impl AppDelegate {
             for v in state.chrome.drain(..) {
                 v.removeFromSuperview();
             }
-            let offered = if state.scope.is_none() && !state.showing_address { state.result.scope } else { None };
+            let offered = if state.scope.is_none() && !state.showing_address { state.result.scope.clone() } else { None };
             let badge = site_search::shows_notice_badge(
                 settings.search_suggestions,
                 dismissed,
@@ -424,14 +463,14 @@ impl AppDelegate {
                 state.scope.is_some(),
                 offered.is_some(),
             );
-            (state.scope, offered, badge)
+            (state.scope.clone(), offered, badge)
         };
         let width = panel.frame().size.width;
         let mut left = FIELD_X;
         let mut right = width - FIELD_X;
         let mut chrome: Vec<Retained<NSView>> = Vec::new();
         let semibold = NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold });
-        if let Some(scope) = scope {
+        if let Some(scope) = &scope {
             let text = ui::label(mtm, scope.name(), &semibold, &NSColor::whiteColor());
             let w = text.fittingSize().width.ceil() + 20.0;
             let pill = FlippedView::new(mtm, rect(16.0, 15.0, w, 26.0));
@@ -495,8 +534,9 @@ impl AppDelegate {
         let home = crate::home_directory();
         let (scope, remote) = {
             let state = self.ivars().bar_state.borrow();
-            (state.scope, if state.scope.is_none() { state.remote.items(query) } else { Vec::new() })
+            (state.scope.clone(), if state.scope.is_none() { state.remote.items(query) } else { Vec::new() })
         };
+        let engines = self.ivars().search_engines.borrow();
         let ctx = Context {
             doc,
             archive: &archive,
@@ -511,10 +551,12 @@ impl AppDelegate {
             home: &home,
             now: Timestamp::now(),
             remote: &remote,
+            keywords: &engines.keywords,
         };
         match scope {
-            Some(Scope::Site(site)) => return ctx.suggestions_in_site(query, site),
+            Some(Scope::Site(site)) => return ctx.suggestions_in_site(query, &site),
             Some(Scope::Tabs) => return ctx.suggestions_in_tabs(query),
+            Some(Scope::Actions) => return ctx.suggestions_in_actions(query),
             None => {}
         }
         if query.trim().is_empty() {

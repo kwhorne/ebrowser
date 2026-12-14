@@ -218,9 +218,20 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       "Search YouTube  Tab", Tab puts the site's pill before the field and Return searches there;
       `%` Tab searches the space's open tabs (Cra #49); Backspace on the empty field leaves the
       scope with its text, Esc returns the bar to how it opened
-- [ ] Command bar: keywords among Chromium's engines (`yt cats`, Space after a keyword), the actions
-      scope (Tab on the empty field), the bar in the site's colour, Ask ChatGPT, folder rows, NFC
-      normalisation
+- [x] Command bar keywords (Cra's `SiteSearch` over Chromium's `keywords`): a search engine's keyword
+      typed out in full (`yt`) offers "Search YouTube  Tab" ahead of Arc's sites, one only started
+      from two letters on and after them; the pill keeps the colour of Arc's site it searches;
+      Chromium's templates filled as Cra does (`{google:baseURL}`, empty fields dropped); Space after
+      a keyword typed (not pasted) works as Tab where "Space or Tab" is chosen (Cra #944, Arc's
+      default is Tab alone); Settings ▸ Search lists the engines Tab takes, with Add… (name,
+      keyword, address with `%s`) and Remove, kept in search_engines.json; Import from Arc brings
+      Arc's engines and its Space or Tab choice from each profile's Web Data and Preferences, not
+      the starter pack nor anything but web addresses
+- [x] Command bar actions scope (Arc's `typeTravel`, Cra's `ActionSearchScope` #195): Tab on the
+      empty field puts an "Actions" pill before it; every command with its key, the most used
+      first, New Tab and Edit URL left out; typed, the ones the text names, use nudging them;
+      Backspace and Esc leave it as they leave a site
+- [ ] Command bar: the bar in the site's colour, Ask ChatGPT, folder rows, NFC normalisation
 - [x] Library in the sidebar (⇧⌘L, ⌘Y for History, Esc): Archived Tabs grouped by day with search,
       Cra's filter (how the tab closed, where it was), restore with Cra's "Tab restored…" toast,
       Open in New Tab, Copy Link, Remove, Clear Archive…; History grouped by day (ebrowser's own

@@ -108,6 +108,8 @@ pub struct Live {
     pub received: i64,
     pub total: i64,
     pub state: DownloadState,
+    /// The profile it came in ("Default", or a profile's id).
+    pub profile: Option<String>,
 }
 
 /// A row of Library ▸ Downloads.
@@ -151,6 +153,16 @@ pub fn newest_per_path(entries: &[Entry]) -> Vec<Entry> {
 /// Library ▸ Downloads, newest first, narrowed to names containing `query`: finished files still
 /// on disk, and this session's running, failed and cancelled downloads (Cra #245). A live download
 /// that has finished is listed once, as its entry.
+impl Listed {
+    /// The profile it came in; None is Default.
+    pub fn profile(&self) -> Option<&str> {
+        match self {
+            Listed::Finished(e) => e.profile.as_deref(),
+            Listed::Live(l) => l.profile.as_deref(),
+        }
+    }
+}
+
 pub fn library(entries: &[Entry], live: &[Live], query: &str, file_exists: impl Fn(&str) -> bool) -> Vec<Listed> {
     let needle = query.trim().to_lowercase();
     let mut all: Vec<Listed> = newest_per_path(entries).into_iter().filter(|e| file_exists(&e.path)).map(Listed::Finished).collect();
@@ -344,7 +356,7 @@ mod tests {
         let old = entry("/d/a.pdf", 0);
         let again = entry("/d/a.pdf", 5);
         let gone = entry("/d/gone.zip", 3);
-        let running = Live { id: 1, name: "big.dmg".into(), path: "/d/big.dmg".into(), started: entry("", 10).date, received: 5, total: 10, state: DownloadState::InProgress };
+        let running = Live { id: 1, name: "big.dmg".into(), path: "/d/big.dmg".into(), started: entry("", 10).date, received: 5, total: 10, state: DownloadState::InProgress, profile: None };
         let done = Live { state: DownloadState::Complete, id: 2, ..running.clone() };
         let exists = |p: &str| p != "/d/gone.zip";
         let rows = library(&[old, again.clone(), gone], &[running.clone(), done], "", exists);
@@ -370,7 +382,7 @@ mod tests {
         assert_eq!(bytes(1_540_000_000), "1.5 GB");
         assert_eq!(progress(4_700_000, 24_000_000), "4.7/24.0 MB");
         assert_eq!(progress(10, 500), "10/500 bytes");
-        let l = Live { id: 1, name: "a".into(), path: String::new(), started: Timestamp::now(), received: 2_000, total: 0, state: DownloadState::InProgress };
+        let l = Live { id: 1, name: "a".into(), path: String::new(), started: Timestamp::now(), received: 2_000, total: 0, state: DownloadState::InProgress, profile: None };
         assert_eq!(live_subtitle(&l), "2 KB");
         assert_eq!(live_subtitle(&Live { state: DownloadState::Failed, ..l.clone() }), "Failed to Download");
         assert_eq!(live_subtitle(&Live { state: DownloadState::Cancelled, ..l }), "Cancelled");
@@ -392,7 +404,7 @@ mod tests {
         let f = Listed::Finished(entry("/d/a.pdf", 0));
         assert_eq!(menu(&f, |_| true), vec![vec![Action::Open, Action::Copy, Action::ShowInFinder], vec![Action::Hide, Action::MoveToTrash]]);
         assert_eq!(menu(&f, |_| false), vec![vec![Action::Hide]]);
-        let l = Live { id: 1, name: "a".into(), path: "/d/a".into(), started: Timestamp::now(), received: 0, total: 0, state: DownloadState::InProgress };
+        let l = Live { id: 1, name: "a".into(), path: "/d/a".into(), started: Timestamp::now(), received: 0, total: 0, state: DownloadState::InProgress, profile: None };
         assert_eq!(menu(&Listed::Live(l.clone()), |_| true), vec![vec![Action::ShowInFinder], vec![Action::Cancel]]);
         assert_eq!(menu(&Listed::Live(l.clone()), |_| false), vec![vec![Action::Cancel]]);
         assert_eq!(menu(&Listed::Live(Live { state: DownloadState::Failed, ..l }), |_| true), vec![vec![Action::Hide]]);

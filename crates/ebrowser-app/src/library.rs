@@ -3,6 +3,7 @@
 //! lists and how is ebrowser-core's `library`.
 
 use chrono::Local;
+use ebrowser_core::archive::AutoArchiveNotice;
 use ebrowser_core::Id;
 use ebrowser_core::Timestamp;
 use ebrowser_core::command_bar::human_url;
@@ -82,6 +83,9 @@ pub struct LibraryState {
     pub last_page: Option<LibraryPage>,
     pub query: String,
     pub filter: library::ArchiveFilter,
+    pub download_filter: library::DownloadFilter,
+    /// Arc's Filter panel is up in the search row's place.
+    pub filtering: bool,
     pub rows: Vec<LibraryRow>,
 }
 
@@ -93,6 +97,12 @@ pub struct LibraryViews {
     pub empty: Retained<NSTextField>,
     pub tabs: Vec<(LibraryPage, Retained<NSButton>)>,
     pub more: Retained<NSButton>,
+    /// The search row (its box, glass, field, and the Filter button with its box): Arc's Filter
+    /// panel takes its place.
+    pub search_row: Vec<Retained<NSView>>,
+    pub panel: Option<Retained<FlippedView>>,
+    /// Where the list starts under the search row.
+    pub list_top: f64,
 }
 
 impl AppDelegate {
@@ -128,8 +138,16 @@ impl AppDelegate {
             if state.page != Some(page) {
                 state.query.clear();
             }
+            let changed = state.page != Some(page);
             state.page = Some(page);
             state.last_page = Some(page);
+            // Another page: the search row again.
+            if changed {
+                state.filtering = false;
+            }
+        }
+        if !opening && !self.library_filtering() && self.ivars().library_views.borrow().as_ref().is_some_and(|v| v.panel.is_some()) {
+            self.set_library_filtering(false);
         }
         if opening {
             self.build_library();
@@ -226,13 +244,16 @@ impl AppDelegate {
         // The search, and the page's menu (Arc's Filter on the archive).
         let top = crate::TITLEBAR_INSET + 34.0;
         let more_w = 73.0;
+        let mut search_row: Vec<Retained<NSView>> = Vec::new();
         let search_box = fill_box(mtm, rect(8.0, top, inner - more_w - 6.0, 34.0), Some(p.pill_fill), 10.0);
         root.addSubview(&search_box);
+        search_row.push(search_box.into_super());
         if let Some(glass) = ui::symbol("magnifyingglass") {
             let v = NSImageView::imageViewWithImage(&glass, mtm);
             v.setFrame(rect(18.0, top + 9.0, 16.0, 16.0));
             v.setContentTintColor(Some(&ui::ns_color(p.text_secondary)));
             root.addSubview(&v);
+            search_row.push(v.into_super().into_super());
         }
         let search = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
         search.setFrame(rect(40.0, top + 8.0, inner - more_w - 44.0, 18.0));
@@ -244,8 +265,25 @@ impl AppDelegate {
         root.addSubview(&search);
         let more = ui::row_button(mtm, " Filter", Some("line.3.horizontal.decrease"), p.text_primary, &NSFont::systemFontOfSize(13.0), self.as_any(), sel!(libraryMoreClicked:));
         more.setFrame(rect(width - 8.0 - more_w, top, more_w, 34.0));
-        root.addSubview(&fill_box(mtm, more.frame(), Some(p.pill_fill), 10.0));
+        let more_box = fill_box(mtm, more.frame(), Some(p.pill_fill), 10.0);
+        root.addSubview(&more_box);
         root.addSubview(&more);
+        search_row.push(search.clone().into_super().into_super());
+        search_row.push(more_box.into_super());
+        search_row.push(more.clone().into_super().into_super());
+        // A page's right-click: what Cra's ⋯ held before Arc's Filter took its place.
+        for (page, b) in &tabs {
+            let item = match page {
+                LibraryPage::Archive => Some(("Clear Archive…", sel!(libraryClearArchive:))),
+                LibraryPage::Downloads => Some(("Open Downloads Folder", sel!(openDownloadsFolder:))),
+                LibraryPage::History => None,
+            };
+            if let Some((title, action)) = item {
+                let menu = NSMenu::new(mtm);
+                ui::context_item(mtm, &menu, title, action, self.as_any(), 0);
+                unsafe { b.setMenu(Some(&menu)) };
+            }
+        }
 
         // The list.
         let list_top = top + 42.0;
@@ -282,7 +320,8 @@ impl AppDelegate {
         root.addSubview(&empty);
 
         sidebar.addSubview(&root);
-        *self.ivars().library_views.borrow_mut() = Some(LibraryViews { root, search, table, scroll, empty, tabs, more });
+        *self.ivars().library_views.borrow_mut() = Some(LibraryViews { root, search, table, scroll, empty, tabs, more, search_row, panel: None, list_top });
+        self.ivars().library.borrow_mut().filtering = false;
     }
 
     /// The list again: after a search, a filter, or a change to the archive or history.
@@ -294,7 +333,7 @@ impl AppDelegate {
             let state = self.ivars().library.borrow();
             match page {
                 LibraryPage::Downloads => {
-                    let shown = self.listed_downloads(&state.query);
+                    let shown: Vec<_> = self.listed_downloads(&state.query).into_iter().filter(|r| state.download_filter.shows(r.profile())).collect();
                     let nothing = if state.query.trim().is_empty() { shown.is_empty() } else { self.listed_downloads("").is_empty() };
                     let groups = library::grouped(shown, |r| r.date(), now, offset);
                     let key = |r: &ebrowser_core::downloads::Listed| match r {
@@ -327,8 +366,12 @@ impl AppDelegate {
             button.setAttributedTitle(&ui::attributed(&format!(" {}", tab_page.title()), color, &NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold })));
             button.setContentTintColor(Some(&ui::ns_color(color)));
         }
-        let filtering = page == LibraryPage::Archive && !self.ivars().library.borrow().filter.is_empty();
-        let more_title = if page == LibraryPage::Archive { if filtering { " Filter •" } else { " Filter" } } else { " More" };
+        let filtering = match page {
+            LibraryPage::Archive => !self.ivars().library.borrow().filter.is_empty(),
+            LibraryPage::Downloads => !self.ivars().library.borrow().download_filter.is_empty(),
+            LibraryPage::History => false,
+        };
+        let more_title = if page == LibraryPage::History { " More" } else if filtering { " Filter •" } else { " Filter" };
         v.more.setAttributedTitle(&ui::attributed(more_title, p.text_primary, &NSFont::systemFontOfSize(13.0)));
         let (title, detail) = page.empty_text(nothing_at_all);
         v.empty.setStringValue(&NSString::from_str(&match detail {
@@ -584,9 +627,13 @@ impl AppDelegate {
         }
     }
 
-    /// The Filter button: Arc's filter on the archive, and the page's Clear.
+    /// The Filter button: Arc's Filter panel on Archived Tabs and Downloads; History's Clear.
     pub(crate) fn show_library_menu(&self) {
         let Some(page) = self.library_page() else { return };
+        if page != LibraryPage::History {
+            self.set_library_filtering(true);
+            return;
+        }
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
@@ -656,6 +703,10 @@ impl AppDelegate {
 
     pub(crate) fn library_clear(&self) {
         let Some(page) = self.library_page() else { return };
+        self.library_clear_page(page);
+    }
+
+    pub(crate) fn library_clear_page(&self, page: LibraryPage) {
         let (title, detail) = match page {
             LibraryPage::Archive => ("Clear Archive?", "Every archived tab is removed. This can’t be undone."),
             LibraryPage::History => ("Clear History?", "Every page in ebrowser’s history is removed. This can’t be undone."),
@@ -761,17 +812,58 @@ impl AppDelegate {
 
     /// Archives made while the person was away show as one toast once they're back.
     pub(crate) fn note_auto_archived(&self, count: usize) {
-        let toast_on = self.ivars().settings.borrow().auto_archive_toast;
-        let text = {
-            let mut notice = self.ivars().auto_archive_notice.borrow_mut();
-            notice.archived(count, toast_on);
-            let active = objc2_app_kit::NSApplication::sharedApplication(self.mtm()).isActive();
-            notice.take(active, toast_on)
-        };
-        if let Some(text) = text {
-            self.show_toast(&text, Some(ToastAction::OpenArchive));
+        if count == 0 {
+            return;
         }
+        let toast_on = self.ivars().settings.borrow().auto_archive_toast;
+        self.ivars().auto_archive_notice.borrow_mut().archived(count, toast_on);
+        self.show_auto_archive_notice(false);
     }
+
+    /// The waiting count as Arc's toast once someone is there (Cra's AutoArchiveNotice): ebrowser
+    /// active with input in the last minute, or just come to the front. Otherwise the first key,
+    /// click, scroll or move in ebrowser shows it.
+    pub(crate) fn show_auto_archive_notice(&self, became_active: bool) {
+        if self.ivars().auto_archive_notice.borrow().pending() == 0 || self.ivars().window.borrow().is_none() {
+            return;
+        }
+        let toast_on = self.ivars().settings.borrow().auto_archive_toast;
+        let active = objc2_app_kit::NSApplication::sharedApplication(self.mtm()).isActive();
+        let present = became_active || AutoArchiveNotice::user_present(active, seconds_since_input());
+        let text = self.ivars().auto_archive_notice.borrow_mut().take(present, toast_on);
+        let Some(text) = text else {
+            self.watch_for_return();
+            return;
+        };
+        if let Some(m) = self.ivars().auto_archive_return.borrow_mut().take() {
+            unsafe { objc2_app_kit::NSEvent::removeMonitor(&m) };
+        }
+        self.show_toast(&text, Some(ToastAction::OpenArchive));
+    }
+
+    fn watch_for_return(&self) {
+        if self.ivars().auto_archive_return.borrow().is_some() || self.ivars().auto_archive_notice.borrow().pending() == 0 {
+            return;
+        }
+        use objc2_app_kit::{NSEvent, NSEventMask};
+        let block = block2::RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+            // After the event, so a click keeps its target and the toast comes up beside it.
+            crate::work::on_main(|app| app.show_auto_archive_notice(false));
+            event.as_ptr()
+        });
+        let mask = NSEventMask::KeyDown | NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::ScrollWheel | NSEventMask::MouseMoved;
+        let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) };
+        *self.ivars().auto_archive_return.borrow_mut() = monitor;
+    }
+}
+
+/// Seconds since the last key, click or move anywhere in the session (CGEventSource).
+fn seconds_since_input() -> f64 {
+    unsafe extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
+    }
+    // kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType.
+    unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) }
 }
 
 fn flatten<T>(groups: Vec<(String, Vec<T>)>, row: impl Fn(&T) -> LibraryRow) -> Vec<LibraryRow> {

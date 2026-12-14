@@ -8,6 +8,7 @@ mod air_traffic;
 mod picks;
 mod shortcuts;
 mod keys;
+mod library_filter;
 mod link_rect;
 mod command_bar;
 mod cookies;
@@ -167,6 +168,9 @@ struct Ivars {
     toast: RefCell<Option<(Retained<NSButton>, Option<library::ToastAction>)>>,
     toast_generation: Cell<u64>,
     auto_archive_notice: RefCell<AutoArchiveNotice>,
+    /// While a count waits with ebrowser in front: the first key, click, scroll or move there
+    /// means someone is back (Cra's autoArchiveReturnMonitor).
+    auto_archive_return: RefCell<Option<Retained<AnyObject>>>,
     /// Rows dragged in the sidebar and its edge dragged to resize it.
     drag: drag::DragIvars,
     split: split::SplitIvars,
@@ -267,6 +271,8 @@ define_class!(
                 }
                 self.note_auto_archived(archived);
             }
+            // Coming to ebrowser counts as being back.
+            self.show_auto_archive_notice(true);
         }
     }
 
@@ -978,6 +984,9 @@ define_class!(
                 self.close_command_bar();
             } else if self.peek_is_open() {
                 self.try_close_peek(ebrowser_core::peek::close_hold::Attempt::Escape { prefers_confirmation: false });
+            } else if self.library_filtering() {
+                // Esc is the panel's Done (Arc's .cancelAction).
+                self.set_library_filtering(false);
             } else {
                 self.close_library();
             }
@@ -1032,6 +1041,24 @@ define_class!(
         #[unsafe(method(libraryClear:))]
         fn library_clear_action(&self, _sender: Option<&AnyObject>) {
             self.library_clear();
+        }
+
+        /// Archived Tabs' right-click on its page button.
+        #[unsafe(method(libraryClearArchive:))]
+        fn library_clear_archive(&self, _sender: Option<&AnyObject>) {
+            self.library_clear_page(ebrowser_core::library::LibraryPage::Archive);
+        }
+
+        /// A chip in Arc's Filter panel.
+        #[unsafe(method(libraryChipToggled:))]
+        fn library_chip_toggled_action(&self, sender: &NSButton) {
+            self.library_chip_toggled(sender);
+        }
+
+        /// The Filter panel's Done: the search row back.
+        #[unsafe(method(libraryFilterDone:))]
+        fn library_filter_done(&self, _sender: Option<&AnyObject>) {
+            self.set_library_filtering(false);
         }
 
         /// The Filter menu's headings, never enabled. (Not `noop:`: the text system sends that for

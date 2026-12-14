@@ -85,6 +85,32 @@ pub mod width {
     }
 }
 
+/// Arc's Filter on Downloads: the profiles picked ("Default", or a profile's id). Empty shows all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DownloadFilter {
+    pub profiles: HashSet<String>,
+}
+
+/// The default profile's key in a download's record and the filter.
+pub const DEFAULT_PROFILE_KEY: &str = "Default";
+
+impl DownloadFilter {
+    pub fn is_empty(&self) -> bool {
+        self.profiles.is_empty()
+    }
+
+    /// A download from `profile` (None: one from before profiles were recorded, Default's).
+    pub fn shows(&self, profile: Option<&str>) -> bool {
+        self.profiles.is_empty() || self.profiles.contains(profile.unwrap_or(DEFAULT_PROFILE_KEY))
+    }
+
+    pub fn toggle(&mut self, profile: &str) {
+        if !self.profiles.remove(profile) {
+            self.profiles.insert(profile.to_string());
+        }
+    }
+}
+
 /// Arc's Filter on Archived Tabs: how a tab was closed and where it was. Empty shows all.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ArchiveFilter {
@@ -220,6 +246,19 @@ pub fn tab_restored_text(space_title: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn downloads_filter_by_profile_and_old_ones_count_as_default() {
+        let mut f = DownloadFilter::default();
+        assert!(f.shows(Some("x")) && f.shows(None));
+        f.toggle(DEFAULT_PROFILE_KEY);
+        assert!(f.shows(None) && f.shows(Some("Default")) && !f.shows(Some("x")));
+        f.toggle("x");
+        assert!(f.shows(Some("x")));
+        f.toggle(DEFAULT_PROFILE_KEY);
+        assert!(!f.shows(None));
+    }
+
     use super::*;
     use crate::sidebar::SidebarDocument;
 

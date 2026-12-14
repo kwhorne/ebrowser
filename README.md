@@ -301,8 +301,15 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       menu: Open, Copy (the file), Show in Finder, Cancel Download, Hide from ebrowser and Move to
       Trash; the page's menu opens the Downloads folder. Not yet: Cra's ring and time left on a
       running row, pausing (WebKit can't), the tray over the Library button, Tidy Downloads
-- [ ] Library: Media, Easels, Spaces and Boosts pages; swipe between pages; filter as Cra's chip
-      panel (here a menu); idle time in the auto-archive presence check
+- [x] Library: Arc's Filter panel in the search row's place on Archived Tabs (how and where a tab
+      was closed) and Downloads (the profile each download came in, now recorded), chips that
+      widen within a question and narrow across, Done or Esc for the search again; Clear Archive…
+      and Open Downloads Folder on the page buttons' right-click (Cra's LibraryFilterPanel,
+      pageMenu); the "Auto archived N tabs" toast waiting until someone is at ebrowser: active
+      with input in the last minute, just come to the front, or the first key, click, scroll or
+      move in it (Cra's AutoArchiveNotice)
+- [ ] Library: Media, Easels, Spaces and Boosts pages; two-finger swipes between spaces and into
+      the Library (Cra's NewSpaceSwipe, LibrarySwipe); the toast's waiting count kept over a quit
 - [x] Split View after Cra: panes side by side or stacked, 10 pt apart, 220 pt minimum
       (`SplitPaneLayout`, Cra's tests measured on Arc), the focused pane ringed, dividers dragged
       with an even snap, 4 panes (8 with "More panes"); a tab resting 0.2 s on a tab's middle

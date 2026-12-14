@@ -29,6 +29,8 @@ pub struct Download {
     pub source: String,
     /// The page it was downloaded from.
     pub page: String,
+    /// The profile it came in ("Default", or a profile's id).
+    pub profile: String,
     pub started: Timestamp,
     pub state: DownloadState,
 }
@@ -67,6 +69,9 @@ impl AppDelegate {
             .map(|s| s.to_string())
             .filter(|p| *p != source)
             .unwrap_or_default();
+        let profile = unsafe { download.webView() }
+            .and_then(|w| self.profile_of_page(&w))
+            .map_or_else(|| ebrowser_core::library::DEFAULT_PROFILE_KEY.to_string(), |id| id.to_string());
         let id = self.ivars().next_download.get() + 1;
         self.ivars().next_download.set(id);
         self.ivars().downloads.borrow_mut().push(Download {
@@ -76,6 +81,7 @@ impl AppDelegate {
             path: path.clone(),
             source,
             page,
+            profile,
             started: Timestamp::now(),
             state: DownloadState::InProgress,
         });
@@ -142,7 +148,7 @@ impl AppDelegate {
             .iter()
             .map(|d| {
                 let (received, total) = if d.state == DownloadState::InProgress { Self::bytes_of(&d.download) } else { (0, 0) };
-                Live { id: d.id, name: d.name.clone(), path: d.path.to_string_lossy().into_owned(), started: d.started, received, total, state: d.state }
+                Live { id: d.id, name: d.name.clone(), path: d.path.to_string_lossy().into_owned(), started: d.started, received, total, state: d.state, profile: Some(d.profile.clone()) }
             })
             .collect()
     }
@@ -238,14 +244,14 @@ impl AppDelegate {
             let mut list = self.ivars().downloads.borrow_mut();
             list.iter_mut().find(|d| &*d.download == download).map(|d| {
                 d.state = state;
-                (d.id, d.path.clone(), d.source.clone(), d.page.clone())
+                (d.id, d.path.clone(), d.source.clone(), d.page.clone(), d.profile.clone())
             })
         };
-        let Some((id, path, source, page)) = found else { return };
+        let Some((id, path, source, page, profile)) = found else { return };
         if state == DownloadState::Complete {
             quarantine(&path, &source);
             set_where_froms(&path, &[source, page]);
-            let entry = Entry { id: Id::new(), path: path.to_string_lossy().into_owned(), date: Timestamp::now(), profile: None };
+            let entry = Entry { id: Id::new(), path: path.to_string_lossy().into_owned(), date: Timestamp::now(), profile: Some(profile) };
             let entries = std::mem::take(&mut *self.ivars().download_entries.borrow_mut());
             *self.ivars().download_entries.borrow_mut() = downloads::added(entries, entry);
             self.save_downloads();

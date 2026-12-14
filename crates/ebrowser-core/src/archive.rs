@@ -166,6 +166,11 @@ impl AutoArchiveNotice {
         if count == 1 { "Auto archived 1 tab".into() } else { format!("Auto archived {count} tabs") }
     }
 
+    /// Tabs archived since the toast last showed.
+    pub fn pending(&self) -> usize {
+        self.pending
+    }
+
     pub fn archived(&mut self, count: usize, toast_on: bool) {
         if toast_on {
             self.pending += count;

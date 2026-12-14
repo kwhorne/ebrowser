@@ -127,6 +127,9 @@ struct Ivars {
     shown_tabs: RefCell<ebrowser_core::close_successor::ShownTabs<Id>>,
     /// The sites allowed the camera or microphone until the app quits.
     granted: RefCell<ebrowser_core::permission::Granted>,
+    /// Favorites ⌘W deselected whose pages run on (#740): a close doesn't go back to them until
+    /// they're picked again. In memory only.
+    favorites_closed: RefCell<std::collections::HashSet<Id>>,
     /// This run's downloads, newest last.
     downloads: RefCell<Vec<downloads::Download>>,
     next_download: Cell<u64>,
@@ -1272,7 +1275,7 @@ define_class!(
                 return;
             }
             if let Some(id) = self.ivars().selected.get() {
-                self.close(id);
+                self.close_with_command_w(id);
             }
         }
 
@@ -2028,6 +2031,44 @@ impl AppDelegate {
 
     /// ⌘W. A Today tab goes to the Archive and the tab below it (else above) is shown. A pinned
     /// tab or favorite stays in the sidebar: its page is unloaded, as in Arc.
+    /// ⌘W: a silent favorite is only deselected and its page runs on, as in Arc (Cra #740, #803,
+    /// #804); one away from its pinned page goes back there in the background. Everything else
+    /// closes as from its menu.
+    fn close_with_command_w(&self, id: Id) {
+        use ebrowser_core::close_successor::{PinnedClose, after_pinned, pinned_close};
+        let (favorite, away) = self.with_doc(|d| {
+            let away = d.item(id).and_then(|i| i.tab()).is_some_and(|t| !t.saved_url.is_empty() && t.url != t.saved_url);
+            (d.is_favorite(id), away)
+        });
+        let page = self.ivars().pages.borrow().get(&id).cloned();
+        let audible = page.as_ref().is_some_and(|p| {
+            let knows: bool = unsafe { msg_send![&**p, respondsToSelector: sel!(_isPlayingAudio)] };
+            knows && unsafe { msg_send![&**p, _isPlayingAudio] }
+        });
+        let other_pane = self.with_doc(|d| d.pane_tabs(id).into_iter().any(|t| t != id));
+        match pinned_close(favorite && !other_pane, false, audible, away) {
+            PinnedClose::UnloadToPinnedPage => self.close(id),
+            how => {
+                self.forget_tidy_undo();
+                self.ivars().favorites_closed.borrow_mut().insert(id);
+                if how == PinnedClose::DeselectGoingHome {
+                    let home = self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.saved_url.clone()));
+                    if let (Some(page), Some(home)) = (page, home) {
+                        crate::load(&page, &home);
+                    }
+                }
+                let shown = self.ivars().shown_tabs.borrow().newest_first().to_vec();
+                let next = after_pinned(id, false, &shown, |t| self.can_go_back_to(t, id));
+                self.ivars().selected.set(None);
+                self.ivars().shown_tabs.borrow_mut().left(id);
+                match next {
+                    Some(next) => self.select(next),
+                    None => self.show_no_tab(),
+                }
+            }
+        }
+    }
+
     fn close(&self, id: Id) {
         self.forget_tidy_undo();
         let pinned = self.with_doc(|d| d.is_pinned(id));
@@ -2091,7 +2132,8 @@ impl AppDelegate {
 
     /// A tab a close of `closing` can go back to: still a tab, in the same space, with its page.
     fn can_go_back_to(&self, tab: Id, closing: Id) -> bool {
-        self.ivars().pages.borrow().contains_key(&tab)
+        let has_page = self.ivars().pages.borrow().contains_key(&tab);
+        ebrowser_core::close_successor::counts(has_page, self.ivars().favorites_closed.borrow().contains(&tab))
             && self.with_doc(|d| d.item(tab).is_some_and(|i| i.is_tab()) && d.space_of_item(tab) == d.space_of_item(closing))
     }
 
@@ -2118,6 +2160,8 @@ impl AppDelegate {
             self.ivars().shown_tabs.borrow_mut().left(old);
         }
         self.ivars().selected.set(Some(id));
+        // Picked again, a favorite ⌘W deselected counts as a tab to go back to.
+        self.ivars().favorites_closed.borrow_mut().remove(&id);
         if let (Some(space), Some(window)) = (self.ivars().space.get(), self.ivars().window_id.get())
             && let Some(w) = self.ivars().prefs.borrow_mut().window_mut(window) {
                 w.focused_space_id = Some(space);

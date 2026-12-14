@@ -100,8 +100,16 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       showed before, newest first, to the first with its page in the same space, then to its
       neighbour among the Today rows in sight, the one above first; a pinned tab or favorite only
       walks back, else shows nothing. A tab a link opens keeps its opener (Arc's referrerID), and a
-      ⌘-clicked link opens behind the page, unread (⇧⌘ in front). Still not as Cra: a link's tab
-      goes to the top of Today rather than right below its page
+      ⌘-clicked link opens behind the page, unread (⇧⌘ in front). ⌘W on a silent favorite only
+      deselects it, its page running on (Cra #740), one away from its pinned page going back there
+      in the background (#804); one playing sound, or closed from its own menu, unloads (#803);
+      repeated ⌘W walks back F3 → F2 → F1 (#870)
+- [x] Where a link's tab goes (Cra's LinkTabPlacement, #1106, #532): a page's own new tab in front
+      of it goes right below its source in Today, after the tabs that source opened before and
+      the ones those opened (Arc's A, 1, 1a, 2); a split's below the split; a pinned tab's or
+      favorite's after its latest list in Today; a live folder's where new tabs go. One behind the
+      page goes there only with Settings ▸ Links ▸ "Open background tabs below the current tab",
+      else into its Tidy Tabs group or where new tabs go
 - [x] Sidebar width: kept per window in windows.json, and its edge dragged as Arc's within
       164–500 pt, pulling to 228 pt (four tiles' width) when moved slowly near it; under 82 pt the
       sidebar hides, and a double click on the edge gives 228 pt

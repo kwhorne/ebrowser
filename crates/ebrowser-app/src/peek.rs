@@ -471,8 +471,34 @@ impl AppDelegate {
         let page = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, configuration) };
         unsafe { page.setAllowsBackForwardNavigationGestures(true) };
         let space = source.and_then(|s| self.with_doc(|d| d.space_of_item(s)));
+        // Cra's LinkTabPlacement: in front of the page right below its source, behind it only
+        // with "Open background tabs below the current tab" on, else in the source's Tidy Tabs group.
+        let (below_current, at_top) = {
+            let s = self.ivars().settings.borrow();
+            (s.background_tabs_below_current, s.new_tabs_at_top)
+        };
+        let slot = source.and_then(|src| {
+            self.with_doc(|d| {
+                let today = space.and_then(|sp| d.spaces.iter().find(|x| x.id == sp)).map(|x| x.today_container_id);
+                let slots = ebrowser_core::link_tab_placement::popup_slots(behind, below_current);
+                ebrowser_core::link_tab_placement::first_slot(d, src, &slots, today, at_top)
+            })
+        });
         let id = self.adopt_page(page.clone(), space)?;
         self.with_doc(|d| {
+            if let Some(slot) = slot {
+                let old = d.item(id).and_then(|i| i.parent_id);
+                if let Some(old) = old.and_then(|o| d.item_mut(o)) {
+                    old.children.retain(|c| *c != id);
+                }
+                if let Some(parent) = d.item_mut(slot.parent) {
+                    let at = slot.index.min(parent.children.len());
+                    parent.children.insert(at, id);
+                    if let Some(item) = d.item_mut(id) {
+                        item.parent_id = Some(slot.parent);
+                    }
+                }
+            }
             if let Some(item) = d.item_mut(id) {
                 item.is_unread = behind;
                 if let Some(tab) = item.tab_mut() {

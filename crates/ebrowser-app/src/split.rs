@@ -165,7 +165,7 @@ impl AppDelegate {
         let panes = self.with_doc(|d| d.pane_tabs(tab));
         let same = *self.ivars().split.shown.borrow() == panes;
         if !same {
-            for sub in area.subviews().iter() {
+            for sub in area.subviews().to_vec() {
                 sub.removeFromSuperview();
             }
             let mtm = self.mtm();
@@ -210,7 +210,7 @@ impl AppDelegate {
     /// Nothing on screen.
     pub(crate) fn clear_panes(&self) {
         if let Some(area) = self.ivars().page_area.borrow().as_ref() {
-            for sub in area.subviews().iter() {
+            for sub in area.subviews().to_vec() {
                 sub.removeFromSuperview();
             }
         }

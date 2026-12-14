@@ -50,10 +50,11 @@ pub enum Switch {
     FadeToday = 13,
     TidyTabs = 14,
     SearchSuggestions = 15,
+    BackgroundTabsBelow = 16,
 }
 
 impl Switch {
-    const ALL: [Switch; 15] = [
+    const ALL: [Switch; 16] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -69,6 +70,7 @@ impl Switch {
         Switch::FadeToday,
         Switch::SearchSuggestions,
         Switch::TidyTabs,
+        Switch::BackgroundTabsBelow,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -374,6 +376,10 @@ impl AppDelegate {
         from_apps.setFrame(rect(LEFT + 270.0, 218.0, 220.0, 26.0));
         links.addSubview(&from_apps);
         links.addSubview(&note(mtm, "As in Arc, links you click in other apps open in a Little Window, where ⌘O moves them into a space. Air Traffic Control routes in settings.json come first.", 252.0, 34.0));
+        // Cra's own (GitHub #532), off as in Cra.
+        links.addSubview(&heading(mtm, "New Tabs", 300.0));
+        links.addSubview(&checkbox(mtm, "Open background tabs below the current tab", settings.background_tabs_below_current, Switch::BackgroundTabsBelow as isize, target, sel!(settingsToggle:), 328.0));
+        links.addSubview(&note(mtm, "A link you ⌘-click goes right below the tab it came from, after the ones that tab opened before. Off, it goes where new tabs go. A page's own new tab in front always goes below it.", 352.0, 34.0));
         add_tab(mtm, &tabs, "Links", &links);
 
         // Toolbar
@@ -496,6 +502,7 @@ impl AppDelegate {
                 Switch::AutoArchive => s.auto_archive_enabled = on,
                 Switch::PeekPinned => s.peek_links_to_other_sites = on,
                 Switch::PeekShift => s.peek_on_shift_click = on,
+                Switch::BackgroundTabsBelow => s.background_tabs_below_current = on,
                 Switch::LittleOptionCommand => s.little_window_on_option_command_click = on,
                 Switch::AutoHideToolbar => s.auto_hide_toolbar = on,
                 Switch::AutoHidePeekBar => s.auto_hide_peek_toolbar = on,

@@ -69,6 +69,31 @@ pub fn after_pinned<T: PartialEq + Copy>(closing: T, is_split: bool, shown_befor
     next(closing, &[], None, shown_before, counts, &[])
 }
 
+/// What closing a pinned tab or favorite does (Cra's CloseSuccessor.PinnedClose, #740, #803, #804).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinnedClose {
+    /// Deselected, its page left running: a silent favorite on ⌘W (Arc 1.173.1).
+    DeselectKeepingPage,
+    /// Deselected, and taken back to its pinned page in the background, staying loaded.
+    DeselectGoingHome,
+    /// Unloaded back to its pinned page: a pinned tab, a favorite from its own menu's Close Tab,
+    /// or one making sound.
+    UnloadToPinnedPage,
+}
+
+pub fn pinned_close(is_favorite: bool, from_its_menu: bool, audible: bool, away_from_pinned_page: bool) -> PinnedClose {
+    if !is_favorite || from_its_menu || audible {
+        return PinnedClose::UnloadToPinnedPage;
+    }
+    if away_from_pinned_page { PinnedClose::DeselectGoingHome } else { PinnedClose::DeselectKeepingPage }
+}
+
+/// A tab a close can go back to: its page is loaded and it isn't a favorite ⌘W closed, whose page
+/// runs on (#740, #870: repeated ⌘W on favorites went back and forth between the two newest).
+pub fn counts(has_page: bool, closed_with_command_w: bool) -> bool {
+    has_page && !closed_with_command_w
+}
+
 impl SidebarDocument {
     /// The tabs links in `tab` opened, in the order they opened.
     pub fn tabs_opened_by(&self, tab: Id) -> Vec<Id> {
@@ -123,6 +148,23 @@ mod tests {
         assert_eq!(nx("C", &[], &[], None), Some("B"));
         assert_eq!(nx("D", &[], &[], None), Some("A"));
         assert_eq!(nx("C", &[], &[], Some(&["C"])), None, "the last tab: nothing");
+    }
+
+    #[test]
+    fn a_silent_favorite_is_only_deselected_on_command_w() {
+        assert_eq!(pinned_close(true, false, false, false), PinnedClose::DeselectKeepingPage);
+        assert_eq!(pinned_close(true, false, false, true), PinnedClose::DeselectGoingHome);
+        assert_eq!(pinned_close(true, true, false, false), PinnedClose::UnloadToPinnedPage, "its menu's Close Tab lets it go");
+        assert_eq!(pinned_close(true, false, true, false), PinnedClose::UnloadToPinnedPage, "a video in it stops");
+        assert_eq!(pinned_close(false, false, false, false), PinnedClose::UnloadToPinnedPage, "a pinned tab unloads");
+        assert!(counts(true, false));
+        assert!(!counts(true, true));
+        assert!(!counts(false, false));
+        // F3 → F2 → F1: each ⌘W goes one further back, as the closed ones don't count.
+        let closed = ["F3"];
+        assert_eq!(after_pinned("F3", false, &["F2", "F1"], |t| counts(true, closed.contains(&t))), Some("F2"));
+        let closed = ["F3", "F2"];
+        assert_eq!(after_pinned("F2", false, &["F3", "F1"], |t| counts(true, closed.contains(&t))), Some("F1"));
     }
 
     #[test]

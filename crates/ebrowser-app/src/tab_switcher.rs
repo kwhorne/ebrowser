@@ -43,6 +43,8 @@ pub(crate) struct SwitcherIvars {
     pointer_at_show: Cell<Option<(f64, f64)>>,
     /// The last look of each tab's page, taken as the window leaves it.
     snapshots: RefCell<HashMap<Id, Retained<NSImage>>>,
+    /// ⌃⌥⇥: every space's tabs (Cra's Next Recent Tab in All Spaces, #467).
+    all: Cell<bool>,
 }
 
 fn held(flags: NSEventModifierFlags) -> usize {
@@ -61,12 +63,13 @@ fn held_now() -> usize {
 
 impl AppDelegate {
     /// Next Recent Tab (⌃⇥) and Previous Recent Tab (⌃⇧⇥).
-    pub(crate) fn cycle_recent_tabs(&self, forward: bool) {
+    pub(crate) fn cycle_recent_tabs(&self, forward: bool, all: bool) {
         let s = &self.ivars().switcher;
         if s.open.get() {
             self.switcher_move(if forward { 1 } else { -1 });
             return;
         }
+        s.all.set(all);
         // A tab whose page closed keeps no look.
         {
             let pages = self.ivars().pages.borrow();
@@ -113,16 +116,30 @@ impl AppDelegate {
         });
     }
 
-    /// Cards for the space on screen: the tab shown first, then the tabs shown before it.
+    /// Cards for the space on screen (every space's with ⌃⌥⇥): the tab shown first, then the tabs
+    /// shown before it, newest first. Tabs shown before a relaunch follow by the time each was
+    /// last shown, which sidebar.json keeps (Cra's RecentTabOrder reads the same time).
     fn switcher_items(&self) -> Vec<Item> {
         let current = self.ivars().selected.get();
         let space = self.ivars().space.get();
+        let all = self.ivars().switcher.all.get();
         let mut recent: Vec<Id> = current.into_iter().collect();
         recent.extend(self.ivars().shown_tabs.borrow().newest_first().iter().copied());
+        let mut earlier: Vec<(ebrowser_core::Timestamp, Id)> =
+            self.with_doc(|d| d.items.iter().filter_map(|i| i.tab().and_then(|t| t.time_last_active_at).map(|at| (at, i.id))).collect());
+        earlier.sort_by_key(|e| std::cmp::Reverse(e.0));
+        for (_, id) in earlier {
+            if !recent.contains(&id) {
+                recent.push(id);
+            }
+        }
         let closed = self.ivars().favorites_closed.borrow().clone();
         let loaded: std::collections::HashSet<Id> = self.ivars().pages.borrow().keys().copied().collect();
         self.with_doc(|d| {
-            let recent: Vec<Id> = recent.into_iter().filter(|t| d.item(*t).is_some_and(|i| i.is_tab()) && d.space_of_item(*t) == space).collect();
+            let recent: Vec<Id> = recent
+                .into_iter()
+                .filter(|t| d.item(*t).is_some_and(|i| i.is_tab()) && d.space_of_item(*t).is_some() && (all || d.space_of_item(*t) == space))
+                .collect();
             let split_of = |t: Id| d.split_containing(t).map(|s| (s.id, d.pane_tabs(t)));
             let lists = |t: Id| ts::lists_pane(Some(t) == current, d.is_pinned(t), loaded.contains(&t), closed.contains(&t));
             let cards = ts::cards(&recent, current, split_of, lists);

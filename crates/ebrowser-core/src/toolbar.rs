@@ -43,6 +43,8 @@ pub enum Item {
     /// An ✕ while the page loads.
     Reload { loading: bool, enabled: bool },
     AddSplit,
+    /// Cra's Split View Options: the pane's menu (Layout, Swap, Flip, Copy Link, Close).
+    SplitOptions,
     ClosePane,
     /// Arc's copy-link glyph before a Peek card's address.
     CopyLink,
@@ -93,6 +95,9 @@ impl Composition {
             c.right.push(Item::AddSplit);
         }
         if p.in_split {
+            if !essential_only && p.kind != Kind::EmptyPane {
+                c.right.push(Item::SplitOptions);
+            }
             c.right.push(Item::ClosePane);
         }
         c
@@ -166,10 +171,13 @@ mod tests {
     fn split_panes_close_and_the_unfocused_keep_only_essentials() {
         let focused = Composition::new(Pane { in_split: true, ..normal() });
         assert_eq!(focused.left.len(), 3);
-        assert_eq!(focused.right, vec![Item::ClosePane]);
+        // Cra's Split View Options, then ✕: on the focused pane only, never on an empty one.
+        assert_eq!(focused.right, vec![Item::SplitOptions, Item::ClosePane]);
         let other = Composition::new(Pane { in_split: true, focused: false, ..normal() });
         assert_eq!(other.left, vec![Item::Back { enabled: true }, Item::Forward { enabled: false }]);
         assert_eq!(other.right, vec![Item::ClosePane]);
+        let empty = Composition::new(Pane { in_split: true, kind: Kind::EmptyPane, ..normal() });
+        assert_eq!(empty.right, vec![Item::ClosePane]);
     }
 
     #[test]

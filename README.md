@@ -111,7 +111,8 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       Reload (⇧⌘R), Copy URL as Markdown (⌥⇧⌘C)
 - [x] Find in page (Edit ▸ Find… ⌘F, Find Next ⌘G, Find Previous ⇧⌘G, Use Selection for Find ⌘E) after Cra's FindCommand and FindBarView: a 300 × 38 pt card in the top trailing corner of the tab, Peek or Little Window page with the keys, the count ("2/14"), ▲ ▼ ✕, Return and ⇧Return, Esc; ⌘F opens searching the page's selection; the search runs again once the page has loaded another document (FindAfterLoad), and the bar goes with its tab. WebKit's own find gives no count, so a script in ebrowser's content world searches the text the page shows, across elements and without case, and marks every match as Chrome does (yellow, the current one orange)
 - [x] Arc's tab switcher (⌃⇥, ⌃⇧⇥) after Cra's TabSwitcher: while ⌃ is held, a panel of the space's open tabs shown most recently (at most five, the one on screen first, a split as one card with its panes) comes up over the window after 0.15 s, each card the page's last look over its favicon and title, the picked one on the space's colour; Tab, ⇧Tab, ` and the arrows move, Return or letting go of ⌃ switches, Esc or a click outside cancels, a click or the pointer picks a card. A quick tap or the menu switches without the panel
-- [ ] Tab switcher: tabs shown before a relaunch (their order isn't kept), ⌃⌥⇥ over every space, the keyboard ring on a tab from another space; Find in frames, the find bar buttons' hover square
+- [x] Tab switcher: tabs shown before a relaunch follow by the time each was last shown (kept in sidebar.json, Cra's RecentTabOrder); Next and Previous Recent Tab in All Spaces (⌃⌥⇥ ⌃⌥⇧⇥, Cra's #467) over every space's tabs, a pick from another space switching to it; the find bar's ▲ ▼ ✕ with Arc's faint rounded square under the pointer (Cra's FindBarButton)
+- [ ] Find in frames (the search script runs in the top frame only)
 - [x] The tab shown after a close, as Cra's CloseSuccessor (#105, #1443; Arc 1.177, Dia 1.60): a
       Today tab hands over to the first tab a link in it opened, else to the tab whose link opened
       it (each only as a Today row in sight with its page), then back through the tabs the window
@@ -237,10 +238,10 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
 - [x] The picked tabs' menu in Arc's order (Cra's PickedTabsMenu): Copy Links, Share N Items… (macOS's
       share menu with their links; Cra's own folder link needs Cra's site), Change Icon… (greyed as
       in Arc), Mute/Unmute (WebKit's page mute, kept on the tab), Open in Split View, Duplicate,
-      Move to ▸, New Folder, Archive Tabs, Archive Tabs Below (greyed as in Arc)
+      Move to ▸, New Folder, Archive Tabs, Archive Tabs Below (greyed as in Arc); a muted tab's row
+      shows a speaker before its title, and a click on it unmutes the tab
 - [ ] Drag: a row let go outside every window opening in a new window (Cra's tear-off), a link
-      let go on the page's edge to split. Mute is offered whether or not a pick plays sound, and a
-      muted tab's row has no mark yet
+      let go on the page's edge to split. Mute is offered whether or not a pick plays sound
 - [x] Hide Sidebar (⌘S, or its edge dragged under 82 pt) as Cra: the page fills the window, the
       window's buttons go, saved per window in windows.json and taken by new windows; Arc's
       floating sidebar slides out over the page when the pointer rests 0.1 s at the left edge (or
@@ -255,9 +256,12 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
 - [x] Settings ▸ Toolbar ▸ Sidebar on the right (Cra's SidebarSide, GitHub #464): the window in a
       mirror, the window's buttons in the sidebar's top row, the hidden sidebar's edge, its
       floating slide and the resize drag on the right
+- [x] Cra's ⌃Space key ring (Cra's SidebarKeyRing): with the toolbar hidden, ⌃Space draws a ring
+      round the open tab's row and the sidebar takes the keys; ↑ ↓ move it over the favorites, New
+      Tab and the rows in sight, Return opens the row (or a new tab), Esc or ⌃Space again ends it
+      and gives the keys back, typing opens the command bar with the text, a click ends it
 - [ ] Floating sidebar over a page in full screen (⌘S over a video): WebKit shows an element in
-      full screen in a window of its own, which the sidebar cannot go over; Cra's ⌃Space key ring
-      (moving between rows with the arrow keys)
+      full screen in a window of its own, which the sidebar cannot go over
 - [ ] Theme editor, hover fills, grain texture, Peek of closed folders
 - [x] Command bar (⌘T new tab, ⌘L current tab, "New Tab" row): Cra's scoring, ranking, dedupe,
       inline and typed-site completion, learned picks; open tabs, archive, history, popular sites,
@@ -333,9 +337,10 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       "Middle-click a link in a split to add a pane"; Links ▸ Split View has Cra's four switches
       (`SplitStacks`, `SplitGridLayout`, `SplitLayoutPreset`, `SplitPaneSwap`,
       `SplitDropProposal`, `LinkSplitClick`)
-- [ ] Split View: the pane bar's own menu (Layout, Swap, Copy Link, Close this Split Pane), the
-      drop region opening with the panes moving aside (it is drawn over them), a link dragged
-      from a page to a pane's edge, full-screen video in a pane checked in the app
+- [x] Split View: the pane bar's own menu (a button beside Close in a split: Layout, Separate Tab
+      from Split, Swap With, Flip Split View Orientation, Copy Link, Close this Split Pane)
+- [ ] Split View: the drop region opening with the panes moving aside (it is drawn over them), a
+      link dragged from a page to a pane's edge, full-screen video in a pane checked in the app
 - [x] Peek after Cra: a pinned tab's link to another host, a Shift-click, or a pinned tab's pop-up
       opens on a card over the page (80 % wide, 12 pt from top and bottom, Cra's PeekLayout
       measured on Arc), growing from the click with Arc's timings while the page behind fades to
@@ -356,14 +361,18 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       microphone, Close, ⌘W, Esc, a click around it or a swipe turns Close into Arc's red
       "Confirm" pill for 10 s; then Close, ⌘W or Esc closes, and a click around it or a swipe
       keeps the pill
-- [ ] Peek: an Esc the page keeps (Gmail) holds the Peek with the 1 s pill (Cra's
-      PeekEscapePresses); Esc closes it at once
+- [x] Peek: Esc goes to the Peek's page first (Cra's PeekEscapePresses, #520): a page that leaves
+      it (WebKit hands it back) closes the Peek; one that keeps it (Gmail) turns Close into Arc's
+      red "Confirm" pill for 1 s, and Esc again then closes the Peek before the page sees it
 - [x] Little Windows: their own command bar, 500 pt wide in the window, from a click on the
       address, ⌘L or ⌘T, the address selected and the rows under it; a page picked loads in the
       Little Window, a tab or the Archive's page in the browser window, which comes forward (Cra's
       CommandBarOpening, LittleWindowController.handleCommit); the profile chip before the address
-- [ ] Little Windows: extensions, find bar, auto-archive after hours idle, ⌥⌘N while ebrowser is in
-      the background
+- [x] Little Windows: archived after hours without the keys (Settings ▸ Links ▸ "Archive Little
+      Windows after": 1, 6 (default), 12 or 24 hours, or never; Cra's LittleWindowArchive), the
+      page into the Archive as a closed one; ⌥⌘N from any app (Settings ▸ Links, on by default) as
+      a macOS hot key. Arc registers the same ⌥⌘N for Little Arc, so with Arc running both may
+      answer
 - [x] Settings (⌘,): General (search engine, default browser), Tabs (archiving, folders, fading,
       memory), Links (Peek, Little Windows), Passwords
       (the saved logins, to remove) and Import

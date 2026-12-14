@@ -182,7 +182,10 @@ impl AppDelegate {
             b.setImage(symbol(sym).as_deref());
             b.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
             b.setToolTip(Some(&NSString::from_str(help)));
-            b.setFrame(rect(buttons_left + find::BUTTON_SIDE * i as f64, (find::BAR_HEIGHT - find::BUTTON_SIDE) / 2.0, find::BUTTON_SIDE, find::BUTTON_SIDE));
+            let square = rect(buttons_left + find::BUTTON_SIDE * i as f64, (find::BAR_HEIGHT - find::BUTTON_SIDE) / 2.0, find::BUTTON_SIDE, find::BUTTON_SIDE);
+            // Arc's faint rounded square behind the glyph while the pointer is on it.
+            view.addSubview(&HoverSquare::new(mtm, square));
+            b.setFrame(square);
             view.addSubview(&b);
         }
         FindBar { window: window.retain(), page: page.retain(), view, field, count, generation: 0 }
@@ -338,5 +341,61 @@ impl AppDelegate {
             let bar = self.ivars().find.bars.borrow_mut().remove(i);
             bar.view.removeFromSuperview();
         }
+    }
+}
+
+objc2::define_class!(
+    /// Behind a find bar button: Arc's hover square (Cra's FindBarButton). Clicks go through.
+    #[unsafe(super(objc2_app_kit::NSView, objc2_app_kit::NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[name = "EBFindHoverSquare"]
+    pub(crate) struct HoverSquare;
+
+    impl HoverSquare {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: objc2_foundation::NSPoint) -> *mut objc2_app_kit::NSView {
+            std::ptr::null_mut()
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &objc2_app_kit::NSEvent) {
+            self.light(true);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &objc2_app_kit::NSEvent) {
+            self.light(false);
+        }
+    }
+);
+
+impl HoverSquare {
+    fn new(mtm: objc2::MainThreadMarker, frame: objc2_foundation::NSRect) -> objc2::rc::Retained<Self> {
+        use objc2::AnyThread;
+        use objc2_app_kit::{NSTrackingArea, NSTrackingAreaOptions};
+        let view: objc2::rc::Retained<Self> = unsafe { objc2::msg_send![Self::alloc(mtm), initWithFrame: frame] };
+        view.setWantsLayer(true);
+        if let Some(layer) = view.layer() {
+            layer.setCornerRadius(find::HOVER_RADIUS);
+        }
+        let options = NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect;
+        let owner: &objc2::runtime::AnyObject = &view;
+        let area = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(), objc2_foundation::NSRect::ZERO, options, Some(owner), None) };
+        view.addTrackingArea(&area);
+        view
+    }
+
+    fn light(&self, on: bool) {
+        let Some(layer) = self.layer() else { return };
+        if !on {
+            layer.setBackgroundColor(None);
+            return;
+        }
+        let dark = {
+            let view: &objc2_app_kit::NSView = self;
+            objc2_app_kit::NSAppearanceCustomization::effectiveAppearance(view).name()
+        }.to_string().contains("Dark");
+        let (white, alpha) = find::hover_fill(dark);
+        layer.setBackgroundColor(Some(&objc2_app_kit::NSColor::colorWithWhite_alpha(white, alpha).CGColor()));
     }
 }

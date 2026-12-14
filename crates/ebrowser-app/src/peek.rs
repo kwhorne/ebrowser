@@ -29,6 +29,10 @@ pub struct PeekIvars {
     /// Arc's two-finger swipe over the page around the card.
     swipe: Cell<ebrowser_core::peek::swipe::Swipe>,
     swipe_timer: RefCell<Option<Retained<NSTimer>>>,
+    /// Esc over the Peek: the page has it first (Cra's PeekEscapePresses).
+    escape: Cell<ebrowser_core::peek::escape::Presses>,
+    /// The press the page has: Esc's menu item leaves it alone.
+    escape_event: Cell<Option<f64>>,
 }
 
 impl Default for PeekIvars {
@@ -39,6 +43,8 @@ impl Default for PeekIvars {
             last_link: Cell::new(None),
             swipe: Cell::new(Default::default()),
             swipe_timer: RefCell::default(),
+            escape: Cell::new(Default::default()),
+            escape_event: Cell::new(None),
         }
     }
 }
@@ -403,6 +409,82 @@ impl AppDelegate {
         if let (Some(window), Some(page)) = (self.ivars().window.borrow().as_ref(), selected) {
             window.makeFirstResponder(Some(&page));
         }
+    }
+
+    /// Esc as the key monitor sees it: over a Peek whose page has the keys, the first press goes to
+    /// the page (Esc's menu item stands aside for it); a second one, or one while the pill shows,
+    /// is the menu's and closes the Peek.
+    /// True when the press closed the Peek and goes no further: Esc again while Arc's pill holds it.
+    pub(crate) fn peek_escape_pressed(&self, event: &NSEvent) -> bool {
+        use ebrowser_core::peek::escape::{ANSWER_TIME, Presses};
+        let mods = event.modifierFlags().0 as u64;
+        if event.r#type() != objc2_app_kit::NSEventType::KeyDown || !Presses::is_escape(event.keyCode(), mods) || !self.peek_is_open() || self.bar_is_open() {
+            self.ivars().peek.escape_event.set(None);
+            return false;
+        }
+        // The page didn't use the press, and WebKit hands it back to the app: the page left it and
+        // the Peek closes (Cra's handleUnhandledKeyEvent).
+        if self.ivars().peek.escape_event.get() == Some(event.timestamp()) {
+            self.ivars().peek.escape_event.set(None);
+            let mut presses = self.ivars().peek.escape.get();
+            presses.page_left();
+            self.ivars().peek.escape.set(presses);
+            self.try_close_peek(close_hold::Attempt::Escape { prefers_confirmation: false });
+            return true;
+        }
+        self.ivars().peek.escape_event.set(None);
+        let Some(page) = self.peek_page() else { return false };
+        let in_page = event.window(self.mtm()).and_then(|w| w.firstResponder()).and_then(|r| r.downcast::<NSView>().ok()).is_some_and(|v| v.isDescendantOf(&page));
+        if !in_page {
+            return false;
+        }
+        let holding = self.ivars().peek.state.borrow().as_ref().is_some_and(|s| s.hold.is_some_and(|(_, t)| Instant::now() < t));
+        let mut presses = self.ivars().peek.escape.get();
+        let now = crate::keys::now();
+        let closes = presses.before_page(now, holding, event.isARepeat());
+        self.ivars().peek.escape.set(presses);
+        if closes {
+            // The pill is up (or a second press came before the page answered the first): close.
+            self.try_close_peek(close_hold::Attempt::Escape { prefers_confirmation: false });
+            return true;
+        }
+        if !presses.waiting() {
+            return false;
+        }
+        self.ivars().peek.escape_event.set(Some(event.timestamp()));
+        // A page that never answers counts as having left it.
+        let block = RcBlock::new(|_: NonNull<NSTimer>| {
+            if let Some(app) = MainThreadMarker::new().and_then(app_delegate) {
+                let mut presses = app.ivars().peek.escape.get();
+                if presses.page_left() {
+                    app.ivars().peek.escape.set(presses);
+                    app.try_close_peek(close_hold::Attempt::Escape { prefers_confirmation: false });
+                }
+            }
+        });
+        let _ = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(ANSWER_TIME + 0.05, false, &block) };
+        false
+    }
+
+    /// Whether Esc's menu item stands aside for the press now dispatched: the Peek's page has it.
+    pub(crate) fn escape_goes_to_peek_page(&self) -> bool {
+        let Some(at) = self.ivars().peek.escape_event.get() else { return false };
+        NSApplication::sharedApplication(self.mtm()).currentEvent().is_some_and(|e| e.timestamp() == at)
+    }
+
+    /// The page's answer to an Esc: kept, Arc's pill holds the Peek for a second; left, it closes.
+    pub(crate) fn peek_escape_answered(&self, kept: bool) {
+        let mut presses = self.ivars().peek.escape.get();
+        if !presses.waiting() {
+            return;
+        }
+        let holding = self.ivars().peek.state.borrow().as_ref().is_some_and(|s| s.hold.is_some_and(|(_, t)| Instant::now() < t));
+        let hold = kept && presses.page_kept(holding);
+        if !kept {
+            presses.page_left();
+        }
+        self.ivars().peek.escape.set(presses);
+        self.try_close_peek(close_hold::Attempt::Escape { prefers_confirmation: hold });
     }
 
     /// A close by its button, ⌘W, Esc, a click around it or a swipe, by Arc's rule (Cra's

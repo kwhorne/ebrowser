@@ -26,10 +26,11 @@ pub(crate) const HANDLER: &str = "ebrowserKeys";
 /// once the page is done with it, whether the page kept it.
 const SCRIPT: &str = r#"(() => {
   addEventListener('keydown', e => {
-    if (!(e.metaKey || e.ctrlKey || e.altKey) && !/^F\d+$/.test(e.key)) return;
+    const esc = e.key === 'Escape' && !(e.metaKey || e.ctrlKey || e.altKey || e.shiftKey);
+    if (!esc && !(e.metaKey || e.ctrlKey || e.altKey) && !/^F\d+$/.test(e.key)) return;
     setTimeout(() => {
       try {
-        webkit.messageHandlers.ebrowserKeys.postMessage({ kept: e.defaultPrevented, meta: e.metaKey, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey });
+        webkit.messageHandlers.ebrowserKeys.postMessage({ kept: e.defaultPrevented, esc, meta: e.metaKey, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey });
       } catch (_) {}
     }, 0);
   }, true);
@@ -72,7 +73,11 @@ define_class!(
                 }
             }
             if let Some(app) = crate::little::app_delegate(self.mtm()) {
-                app.page_answered(mods, field("kept"));
+                if field("esc") {
+                    app.peek_escape_answered(field("kept"));
+                } else {
+                    app.page_answered(mods, field("kept"));
+                }
             }
         }
     }
@@ -100,7 +105,7 @@ pub(crate) struct KeyState {
 }
 
 /// Seconds on a steady clock.
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     objc2_foundation::NSProcessInfo::processInfo().systemUptime()
 }
 
@@ -190,7 +195,7 @@ impl AppDelegate {
 
     /// Next Recent Tab (⌃⇥) and Previous Recent Tab (⌃⇧⇥): Arc's tab switcher.
     pub(crate) fn recent_tab(&self, forward: bool) {
-        self.cycle_recent_tabs(forward);
+        self.cycle_recent_tabs(forward, false);
     }
 
     /// Zoom In, Zoom Out (Chrome's steps) and Actual Size, with Arc's toast naming the zoom.
@@ -337,10 +342,18 @@ impl AppDelegate {
     pub(crate) fn watch_command_keys(&self) {
         let block = block2::RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
             let e = unsafe { event.as_ref() };
-            if let Some(app) = MainThreadMarker::new().and_then(crate::little::app_delegate)
-                && app.command_key(e)
-            {
-                return std::ptr::null_mut();
+            if let Some(app) = MainThreadMarker::new().and_then(crate::little::app_delegate) {
+                // ⌃Space's ring has the keys while it is up.
+                if app.key_ring_key(e) {
+                    return std::ptr::null_mut();
+                }
+                // Esc over a Peek goes to its page first (Cra's PeekEscapePresses).
+                if app.peek_escape_pressed(e) {
+                    return std::ptr::null_mut();
+                }
+                if app.command_key(e) {
+                    return std::ptr::null_mut();
+                }
             }
             event.as_ptr()
         });

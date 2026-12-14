@@ -302,6 +302,17 @@ impl AppDelegate {
     }
 
     /// Lists what `typed` finds and redraws the rows; asks the engine about it.
+    /// The open bar's field holds `text`, the cursor after it, and its rows follow.
+    pub(crate) fn type_in_command_bar(&self, text: &str) {
+        let Some(field) = self.ivars().bar_field.borrow().clone() else { return };
+        field.setStringValue(&NSString::from_str(text));
+        if let Some(editor) = field.currentEditor() {
+            let end = text.encode_utf16().count();
+            editor.setSelectedRange(objc2_foundation::NSRange::new(end, 0));
+        }
+        self.refresh_command_bar(text);
+    }
+
     pub(crate) fn refresh_command_bar(&self, typed: &str) {
         let query = if self.ivars().bar_state.borrow().showing_address { "" } else { typed };
         let result = self.command_bar_result(query);

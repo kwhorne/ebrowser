@@ -79,6 +79,12 @@ pub const BAR_HEIGHT: f64 = 38.0;
 pub const BAR_INSET: f64 = 10.0;
 /// Its ✕, ▼ and ▲: 26 pt squares, 3 pt in from the trailing edge (Arc 1.176.1).
 pub const BUTTON_SIDE: f64 = 26.0;
+/// The hover square's corners and fill, white or black by the bar's appearance (Cra's
+/// FindBarButtons: Arc's dark bar shows white at 10 %).
+pub const HOVER_RADIUS: f64 = 6.0;
+pub fn hover_fill(dark: bool) -> (f64, f64) {
+    if dark { (1.0, 0.10) } else { (0.0, 0.06) }
+}
 pub const BUTTON_TRAILING_INSET: f64 = 3.0;
 
 /// The bar's frame in a top-down (flipped) space where the page is at `x, y, width` (Cra's

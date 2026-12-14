@@ -308,8 +308,16 @@ impl AppDelegate {
                 pane_limit: ebrowser_core::split::pane_limit(self.ivars().settings.borrow().split_more_panes),
             });
             layout.favorites = Some(space.favorites_container_id);
-            layout.tiles = tiles;
+            layout.tiles = tiles.clone();
         }
+        // ⌃Space's ring walks what was drawn: tiles, then the rows and New Tab from the top.
+        let mut ring_rows: Vec<(ebrowser_core::key_ring::Stop, objc2_foundation::NSRect)> =
+            vec![(ebrowser_core::key_ring::Stop::NewTab, rect(8.0, today_top, width - 16.0, ROW_HEIGHT))];
+        for r in self.ivars().sidebar_rows.borrow().planned.iter() {
+            let x = r.row.depth as f64 * INDENT;
+            ring_rows.push((ebrowser_core::key_ring::Stop::Item(r.row.id), rect(x, r.top, width - x, ROW_HEIGHT)));
+        }
+        self.set_key_ring_stops(&tiles, ring_rows);
         self.reload_dock(&p);
     }
 
@@ -408,7 +416,11 @@ impl AppDelegate {
             RowKind::Folder { expanded: false } => "chevron.right",
         };
         let font = if is_selected { NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold }) } else { NSFont::systemFontOfSize(13.0) };
-        let button = drag_button(mtm, &format!(" {title}"), Some(icon), p.text_primary, &font, self.as_any(), sel!(rowClicked:));
+        // Arc 1.171: a muted tab's speaker between its favicon and its title (Cra's soundButton);
+        // two em spaces keep its room in the title.
+        let muted = row.kind == RowKind::Tab && self.with_doc(|d| d.item(row.id).and_then(|i| i.tab()).is_some_and(|t| t.muted));
+        let shown_title = if muted { format!(" \u{2003}\u{2003}{title}") } else { format!(" {title}") };
+        let button = drag_button(mtm, &shown_title, Some(icon), p.text_primary, &font, self.as_any(), sel!(rowClicked:));
         if row.kind == RowKind::Tab
             && let Some((image, ink)) = self.row_favicon(row.id, p.is_dark, 16.0) {
                 crate::ui::set_favicon(&button, &image, ink.as_deref());
@@ -440,6 +452,19 @@ impl AppDelegate {
                 glyph.show(expanded, true);
             }
             views.push(glyph.into_super());
+        }
+        if muted && let Some(image) = ui::symbol("speaker.slash") {
+            let config = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(13.0, unsafe { objc2_app_kit::NSFontWeightRegular });
+            let image = image.imageWithSymbolConfiguration(&config).unwrap_or(image);
+            let speaker = unsafe { objc2_app_kit::NSButton::buttonWithImage_target_action(&image, Some(self.as_any()), Some(sel!(unmuteRow:)), mtm) };
+            speaker.setBordered(false);
+            speaker.setContentTintColor(Some(&ui::ns_color(p.text_secondary)));
+            speaker.setToolTip(Some(&objc2_foundation::NSString::from_str("Unmute Tab")));
+            objc2_app_kit::NSAccessibility::setAccessibilityLabel(&*speaker, Some(&objc2_foundation::NSString::from_str("Unmute Tab")));
+            ui::mark_control(&speaker, &row.id.to_string());
+            speaker.setFrame(rect(frame.origin.x + 8.0 + 16.0 + 5.0, y + (ROW_HEIGHT - 20.0) / 2.0, 20.0, 20.0));
+            list.addSubview(&speaker);
+            views.push(speaker.into_super().into_super());
         }
         views
     }
@@ -500,7 +525,6 @@ impl AppDelegate {
     /// SplitLayoutPreset): each way the panes can sit, the split's own checked, `pane` the big
     /// one. Swap Panes or Swap With ▸ trade `pane`'s place with another's (SplitPaneSwap).
     fn split_row_menu(&self, split: Id, panes: &[Id], pane: Id) -> Retained<NSMenu> {
-        use ebrowser_core::split_layouts::{LayoutPreset, SwapEntry, swap_entry};
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
         let target = self.as_any();
@@ -512,36 +536,12 @@ impl AppDelegate {
             (s.split_stacks, s.split_grid)
         };
         if stacking && panes.len() >= 2 {
-            let header = NSMenuItem::new(mtm);
-            header.setTitle(&objc2_foundation::NSString::from_str("Layout"));
-            header.setEnabled(false);
-            menu.addItem(&header);
-            let current = LayoutPreset::current(panes, data.orientation, data.stacks.as_ref(), true, grid);
-            for preset in LayoutPreset::presets(panes.len()) {
-                let item = ui::marked_item(mtm, &menu, &preset.title(panes.len()), sel!(splitLayoutRow:), target, &format!("{pane} {}", preset.id()));
-                item.setIndentationLevel(1);
-                if current == Some(preset) {
-                    item.setState(objc2_app_kit::NSControlStateValueOn);
-                }
-            }
-            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            self.add_layout_section(&menu, panes, pane, &data, grid);
         }
         ui::marked_item(mtm, &menu, "Separate All Tabs", sel!(separateAllRow:), target, &first);
         ui::marked_item(mtm, &menu, "Add Tab…", sel!(addTabToSplitRow:), target, &first);
         ui::marked_item(mtm, &menu, if vertical { "Convert to Horizontal Split View" } else { "Convert to Vertical Split View" }, sel!(flipSplitRow:), target, &first);
-        let title_of = |id: Id| -> String { self.with_doc(|d| d.item(id).map(|i| i.display_title()).unwrap_or_default()).chars().take(30).collect() };
-        match swap_entry(pane, panes) {
-            Some(SwapEntry::Swap(other)) => {
-                ui::marked_item(mtm, &menu, "Swap Panes", sel!(swapPanesRow:), target, &format!("{pane} {other}"));
-            }
-            Some(SwapEntry::SwapWith(others)) => {
-                let sub = ui::submenu(mtm, &menu, "Swap With");
-                for other in others {
-                    ui::marked_item(mtm, &sub, &title_of(other), sel!(swapPanesRow:), target, &format!("{pane} {other}"));
-                }
-            }
-            None => {}
-        }
+        self.add_swap_items(&menu, pane, panes);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         for pane in panes {
             let title = self.with_doc(|d| d.item(*pane).map(|i| i.display_title()).unwrap_or_default());
@@ -549,6 +549,75 @@ impl AppDelegate {
             ui::marked_item(mtm, &menu, &format!("Separate “{short}” from Split View"), sel!(separatePaneRow:), target, &pane.to_string());
         }
         menu
+    }
+
+    /// Cra's SplitLayoutMenu section: a "Layout" heading, the split's presets with `pane` the big
+    /// one, the one it shows checked, then a separator.
+    fn add_layout_section(&self, menu: &NSMenu, panes: &[Id], pane: Id, data: &ebrowser_core::sidebar::SplitData, grid: bool) {
+        use ebrowser_core::split_layouts::LayoutPreset;
+        let mtm = self.mtm();
+        let header = NSMenuItem::new(mtm);
+        header.setTitle(&objc2_foundation::NSString::from_str("Layout"));
+        header.setEnabled(false);
+        menu.addItem(&header);
+        let current = LayoutPreset::current(panes, data.orientation, data.stacks.as_ref(), true, grid);
+        for preset in LayoutPreset::presets(panes.len()) {
+            let item = ui::marked_item(mtm, menu, &preset.title(panes.len()), sel!(splitLayoutRow:), self.as_any(), &format!("{pane} {}", preset.id()));
+            item.setIndentationLevel(1);
+            if current == Some(preset) {
+                item.setState(objc2_app_kit::NSControlStateValueOn);
+            }
+        }
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+    }
+
+    /// Cra's SplitPaneSwap entry: "Swap Panes" in a split of two, "Swap With ▸" the others in a
+    /// bigger one.
+    fn add_swap_items(&self, menu: &NSMenu, pane: Id, panes: &[Id]) {
+        use ebrowser_core::split_layouts::{SwapEntry, swap_entry};
+        let mtm = self.mtm();
+        let title_of = |id: Id| -> String {
+            let t: String = self.with_doc(|d| d.item(id).map(|i| i.display_title()).unwrap_or_default()).chars().take(30).collect();
+            if t.is_empty() { "Untitled".to_string() } else { t }
+        };
+        match swap_entry(pane, panes) {
+            Some(SwapEntry::Swap(other)) => {
+                ui::marked_item(mtm, menu, "Swap Panes", sel!(swapPanesRow:), self.as_any(), &format!("{pane} {other}"));
+            }
+            Some(SwapEntry::SwapWith(others)) => {
+                let sub = ui::submenu(mtm, menu, "Swap With");
+                for other in others {
+                    ui::marked_item(mtm, &sub, &title_of(other), sel!(swapPanesRow:), self.as_any(), &format!("{pane} {other}"));
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The Split View Options menu on a pane's bar (Cra's PaneToolbarView.splitMenu): the layouts
+    /// with this pane the big one, Separate Tab from Split, the swap, Flip, Copy Link and Close
+    /// this Split Pane. The pane has the focus by then, so the window's commands act on it.
+    pub(crate) fn pane_bar_menu(&self, pane: Id) -> Option<Retained<NSMenu>> {
+        let mtm = self.mtm();
+        let (split, panes) = self.with_doc(|d| d.split_containing(pane).map(|s| (s.id, d.pane_tabs(pane))))?;
+        let data = self.with_doc(|d| d.item(split).and_then(|s| s.split()).cloned()).unwrap_or_default();
+        let (stacking, grid) = {
+            let s = self.ivars().settings.borrow();
+            (s.split_stacks, s.split_grid)
+        };
+        let menu = NSMenu::new(mtm);
+        menu.setAutoenablesItems(false);
+        if stacking && panes.len() >= 2 {
+            self.add_layout_section(&menu, &panes, pane, &data, grid);
+        }
+        ui::marked_item(mtm, &menu, "Separate Tab from Split", sel!(separatePaneRow:), self.as_any(), &pane.to_string());
+        self.add_swap_items(&menu, pane, &panes);
+        ui::marked_item(mtm, &menu, "Flip Split View Orientation", sel!(flipSplitRow:), self.as_any(), &pane.to_string());
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        ui::marked_item(mtm, &menu, "Copy Link", sel!(copyURL:), self.as_any(), &pane.to_string());
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        ui::marked_item(mtm, &menu, "Close this Split Pane", sel!(closeSplitPane:), self.as_any(), &pane.to_string());
+        Some(menu)
     }
 
     /// A tab's favicon and the ink a glyph is drawn in, or None while it has none; then its

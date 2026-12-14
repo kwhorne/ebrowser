@@ -398,6 +398,57 @@ pub fn archive_little_window_page(archive: &mut crate::archive::Archive, url: &s
     archive.truncate(crate::archive::ARCHIVE_KEPT);
 }
 
+/// Esc over a Peek whose page has the keys (Cra's PeekEscapePresses): the page has it first. A
+/// page that keeps it (a dialog of its own, Gmail's compose) holds the Peek with the "Confirm" pill
+/// for a second; one that leaves it, or doesn't answer, closes the Peek. A second Esc while the
+/// first waits, or while the pill shows, closes it at once.
+pub mod escape {
+    /// How long the page has to answer (Cra's UseBothPresses.answerTime).
+    pub const ANSWER_TIME: f64 = crate::key_bindings::UseBothPresses::ANSWER_TIME;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Presses {
+        waiting: Option<f64>,
+    }
+
+    impl Presses {
+        /// Esc with none of ⇧⌃⌥⌘.
+        pub fn is_escape(key_code: u16, modifiers: u64) -> bool {
+            use crate::key_bindings::{COMMAND, CONTROL, OPTION, SHIFT};
+            key_code == 53 && modifiers & (SHIFT | CONTROL | OPTION | COMMAND) == 0
+        }
+
+        /// A press at `time`: true when it closes the Peek now; false when the page has it first.
+        /// A held key's repeat does neither.
+        pub fn before_page(&mut self, time: f64, holding: bool, repeat: bool) -> bool {
+            if repeat {
+                return false;
+            }
+            if holding || self.waiting.is_some() {
+                self.waiting = None;
+                return true;
+            }
+            self.waiting = Some(time);
+            false
+        }
+
+        /// Whether a press is waiting for the page's answer.
+        pub fn waiting(&self) -> bool {
+            self.waiting.is_some()
+        }
+
+        /// The page left the press, or never answered: the Peek closes. False when none waited.
+        pub fn page_left(&mut self) -> bool {
+            self.waiting.take().is_some()
+        }
+
+        /// The page kept the press: true when the pill should hold the Peek.
+        pub fn page_kept(&mut self, holding: bool) -> bool {
+            self.waiting.take().is_some() && !holding
+        }
+    }
+}
+
 /// Why a Peek's close waits for a second one (Arc 1.173.1's DismissConfirmationReason, Cra's
 /// PeekCloseHold): Close widens into Arc's red "Confirm" pill until the second close or a timeout.
 pub mod close_hold {
@@ -569,6 +620,28 @@ mod tests {
     #[test]
     fn a_call_holds_the_close_until_close_or_esc_and_a_click_outside_keeps_it() {
         use close_hold::{Attempt, Hold, after};
+        {
+            // Esc: the page first; kept, the pill; left, closed; twice, closed.
+            use super::escape::Presses;
+            assert!(Presses::is_escape(53, 0));
+            assert!(!Presses::is_escape(53, crate::key_bindings::SHIFT));
+            let mut e = Presses::default();
+            assert!(!e.before_page(1.0, false, false));
+            assert!(e.waiting());
+            assert!(e.page_kept(false));
+            assert!(!e.waiting());
+            // The pill shows: the next Esc closes.
+            assert!(e.before_page(1.5, true, false));
+            let mut e = Presses::default();
+            assert!(!e.before_page(1.0, false, false));
+            assert!(e.page_left());
+            assert!(!e.page_left());
+            // Pressed again before the page answered: closed now, the answer dropped.
+            assert!(!e.before_page(2.0, false, false));
+            assert!(e.before_page(2.1, false, false));
+            assert!(!e.page_kept(false));
+            assert!(!e.before_page(3.0, false, true));
+        }
         assert_eq!(after(Attempt::CloseButton, None, false), None);
         assert_eq!(after(Attempt::Background, None, true), Some(Hold::MediaInput));
         assert_eq!(after(Attempt::Background, Some(Hold::MediaInput), true), Some(Hold::MediaInput));

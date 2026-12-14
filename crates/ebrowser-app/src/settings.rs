@@ -63,10 +63,11 @@ pub enum Switch {
     SplitGrid = 24,
     SplitStacks = 25,
     BlockAdsAndTrackers = 26,
+    LittleShortcutEverywhere = 27,
 }
 
 impl Switch {
-    const ALL: [Switch; 26] = [
+    const ALL: [Switch; 27] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -93,6 +94,7 @@ impl Switch {
         Switch::SplitGrid,
         Switch::SplitStacks,
         Switch::BlockAdsAndTrackers,
+        Switch::LittleShortcutEverywhere,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -557,30 +559,39 @@ impl AppDelegate {
         links.addSubview(&checkbox(mtm, "Shift-click a link to open it in Peek", settings.peek_on_shift_click, Switch::PeekShift as isize, target, sel!(settingsToggle:), 76.0));
         links.addSubview(&heading(mtm, "Little Windows", 120.0));
         links.addSubview(&checkbox(mtm, "⌥⌘-click a link to open it in a Little Window", settings.little_window_on_option_command_click, Switch::LittleOptionCommand as isize, target, sel!(settingsToggle:), 148.0));
-        links.addSubview(&heading(mtm, "Links from Other Apps", 192.0));
+        // Arc's "Open Little Arc when I press ⌥⌘N" and "Archive Little Arcs after:".
+        links.addSubview(&checkbox(mtm, "Open a Little Window with ⌥⌘N from any app", settings.little_window_shortcut_everywhere, Switch::LittleShortcutEverywhere as isize, target, sel!(settingsToggle:), 174.0));
+        let archive_label = label(mtm, "Archive Little Windows after", &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
+        archive_label.setFrame(rect(LEFT, 206.0, 200.0, 20.0));
+        links.addSubview(&archive_label);
+        let archive_labels: Vec<&str> = ebrowser_core::settings::LittleWindowArchive::ALL.iter().map(|a| a.label()).collect();
+        let archive_at = ebrowser_core::settings::LittleWindowArchive::ALL.iter().position(|a| *a == settings.little_window_archive_after).unwrap_or(1);
+        links.addSubview(&popup(mtm, &archive_labels, archive_at, target, sel!(settingsLittleArchive:), LEFT + 200.0, 202.0));
+        let d = 52.0;
+        links.addSubview(&heading(mtm, "Links from Other Apps", 192.0 + d));
         let from_apps_label = label(mtm, "With ebrowser as your default browser", &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
-        from_apps_label.setFrame(rect(LEFT, 222.0, 260.0, 20.0));
+        from_apps_label.setFrame(rect(LEFT, 222.0 + d, 260.0, 20.0));
         links.addSubview(&from_apps_label);
-        let from_apps = popup(mtm, &default_browser::LINK_CHOICES, default_browser::link_choice(&settings), target, sel!(settingsLinksFromApps:), LEFT + 270.0, 218.0);
-        from_apps.setFrame(rect(LEFT + 270.0, 218.0, 220.0, 26.0));
+        let from_apps = popup(mtm, &default_browser::LINK_CHOICES, default_browser::link_choice(&settings), target, sel!(settingsLinksFromApps:), LEFT + 270.0, 218.0 + d);
+        from_apps.setFrame(rect(LEFT + 270.0, 218.0 + d, 220.0, 26.0));
         links.addSubview(&from_apps);
-        links.addSubview(&note(mtm, "As in Arc, links you click in other apps open in a Little Window, where ⌘O moves them into a space. Air Traffic Control's routes come first.", 252.0, 34.0));
+        links.addSubview(&note(mtm, "As in Arc, links you click in other apps open in a Little Window, where ⌘O moves them into a space. Air Traffic Control's routes come first.", 252.0 + d, 34.0));
         let routes_button = unsafe {
             NSButton::buttonWithTitle_target_action(&NSString::from_str("Air Traffic Control…"), Some(target), Some(sel!(settingsAirTraffic:)), mtm)
         };
-        routes_button.setFrame(rect(WIDTH - 2.0 * LEFT - 170.0, 186.0, 170.0, 28.0));
+        routes_button.setFrame(rect(WIDTH - 2.0 * LEFT - 170.0, 186.0 + d, 170.0, 28.0));
         links.addSubview(&routes_button);
         // Cra's own (GitHub #532), off as in Cra.
-        links.addSubview(&heading(mtm, "New Tabs", 300.0));
-        links.addSubview(&checkbox(mtm, "Open background tabs below the current tab", settings.background_tabs_below_current, Switch::BackgroundTabsBelow as isize, target, sel!(settingsToggle:), 328.0));
-        links.addSubview(&note(mtm, "A link you ⌘-click goes right below the tab it came from, after the ones that tab opened before. Off, it goes where new tabs go. A page's own new tab in front always goes below it.", 352.0, 34.0));
+        links.addSubview(&heading(mtm, "New Tabs", 300.0 + d));
+        links.addSubview(&checkbox(mtm, "Open background tabs below the current tab", settings.background_tabs_below_current, Switch::BackgroundTabsBelow as isize, target, sel!(settingsToggle:), 328.0 + d));
+        links.addSubview(&note(mtm, "A link you ⌘-click goes right below the tab it came from, after the ones that tab opened before. Off, it goes where new tabs go. A page's own new tab in front always goes below it.", 352.0 + d, 34.0));
         // Cra's own (GitHub #498, Discussion #1050), not in Arc.
-        links.addSubview(&heading(mtm, "Split View", 400.0));
-        links.addSubview(&checkbox(mtm, "Middle-click a link in a split to add a pane", settings.split_middle_click_adds_pane, Switch::SplitMiddleClick as isize, target, sel!(settingsToggle:), 428.0));
-        links.addSubview(&checkbox(mtm, "More than four panes in a split", settings.split_more_panes, Switch::SplitMorePanes as isize, target, sel!(settingsToggle:), 456.0));
-        links.addSubview(&checkbox(mtm, "Show four panes as a grid", settings.split_grid, Switch::SplitGrid as isize, target, sel!(settingsToggle:), 484.0));
-        links.addSubview(&checkbox(mtm, "Stack panes in a split", settings.split_stacks, Switch::SplitStacks as isize, target, sel!(settingsToggle:), 512.0));
-        links.addSubview(&note(mtm, "A tab dropped on a pane's top or bottom edge goes above or below that pane, and a split's menu offers its layouts. A split holds up to eight panes with more panes on; a grid shows four two by two.", 536.0, 34.0));
+        links.addSubview(&heading(mtm, "Split View", 400.0 + d));
+        links.addSubview(&checkbox(mtm, "Middle-click a link in a split to add a pane", settings.split_middle_click_adds_pane, Switch::SplitMiddleClick as isize, target, sel!(settingsToggle:), 428.0 + d));
+        links.addSubview(&checkbox(mtm, "More than four panes in a split", settings.split_more_panes, Switch::SplitMorePanes as isize, target, sel!(settingsToggle:), 456.0 + d));
+        links.addSubview(&checkbox(mtm, "Show four panes as a grid", settings.split_grid, Switch::SplitGrid as isize, target, sel!(settingsToggle:), 484.0 + d));
+        links.addSubview(&checkbox(mtm, "Stack panes in a split", settings.split_stacks, Switch::SplitStacks as isize, target, sel!(settingsToggle:), 512.0 + d));
+        links.addSubview(&note(mtm, "A tab dropped on a pane's top or bottom edge goes above or below that pane, and a split's menu offers its layouts. A split holds up to eight panes with more panes on; a grid shows four two by two.", 536.0 + d, 34.0));
         add_tab(mtm, &tabs, "Links", &links);
 
         // Profiles (Arc's pane)
@@ -757,6 +768,12 @@ impl AppDelegate {
         self.save_settings();
     }
 
+    pub(crate) fn settings_little_archive(&self, index: isize) {
+        let Some(a) = usize::try_from(index).ok().and_then(|i| ebrowser_core::settings::LittleWindowArchive::ALL.get(i)) else { return };
+        self.ivars().settings.borrow_mut().little_window_archive_after = *a;
+        self.save_settings();
+    }
+
     pub(crate) fn settings_sleep_after(&self, index: isize) {
         let Some(t) = usize::try_from(index).ok().and_then(|i| TabSleepThreshold::ALL.get(i)) else { return };
         self.ivars().settings.borrow_mut().tab_sleep_after = *t;
@@ -793,6 +810,7 @@ impl AppDelegate {
                 Switch::SplitGrid => s.split_grid = on,
                 Switch::SplitStacks => s.split_stacks = on,
                 Switch::BlockAdsAndTrackers => s.set_block_ads_and_trackers(on),
+                Switch::LittleShortcutEverywhere => s.little_window_shortcut_everywhere = on,
                 Switch::SidebarOnRight => {
                     s.sidebar_side = if on { ebrowser_core::settings::SidebarSide::Right } else { ebrowser_core::settings::SidebarSide::Left }
                 }
@@ -802,6 +820,9 @@ impl AppDelegate {
         if matches!(switch, Switch::MoreFolderIcons | Switch::ShowLoadedTabsInClosedFolders | Switch::FadePinned | Switch::FadeToday | Switch::TidyTabs) {
             // A folder's emoji and Replace Folder show, or go, at once.
             self.reload_sidebar();
+        }
+        if switch == Switch::LittleShortcutEverywhere {
+            crate::global_hotkey::set(on);
         }
         if switch == Switch::BlockAdsAndTrackers {
             // Open pages block, or stop, from their next load.

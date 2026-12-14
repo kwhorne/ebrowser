@@ -268,7 +268,7 @@ impl ShortcutPriority {
     pub fn default_for(action: &str) -> ShortcutPriority {
         const APP: &[&str] = &[
             "newTab", "newWindow", "closeTab", "closeWindow", "reopenClosedTab", "editURL", "toggleSidebar", "toggleToolbar",
-            "nextTab", "previousTab", "recentTab", "recentTabBackward", "nextSpace", "previousSpace", "viewArchive", "openLibrary",
+            "nextTab", "previousTab", "recentTab", "recentTabBackward", "recentTabAllSpaces", "recentTabAllSpacesBackward", "nextSpace", "previousSpace", "viewArchive", "openLibrary",
             "settings", "clearToday", "newLittleWindow", "promoteLittleWindow", "addSplitView", "closeSplitPane", "copyURL",
             "copyURLMarkdown", "pasteAndGo",
         ];

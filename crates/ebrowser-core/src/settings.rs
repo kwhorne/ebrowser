@@ -287,6 +287,26 @@ impl TabSleepThreshold {
 string_enum!(WebsiteAppearance { Automatic = "automatic", Light = "light", Dark = "dark" } default Automatic);
 string_enum!(MediaFolder { Documents = "documents", Desktop = "desktop", Screenshots = "screenshots", Downloads = "downloads" } default Documents);
 string_enum!(LittleWindowArchive { OneHour = "oneHour", SixHours = "sixHours", TwelveHours = "twelveHours" } default SixHours);
+
+impl LittleWindowArchive {
+    pub fn label(self) -> &'static str {
+        match self {
+            LittleWindowArchive::OneHour => "1 hour",
+            LittleWindowArchive::SixHours => "6 hours (default)",
+            LittleWindowArchive::TwelveHours => "12 hours",
+        }
+    }
+
+    /// Whether a Little Window idle `idle_seconds` closes now, into the Archive; the key one is in use.
+    pub fn expired(self, idle_seconds: f64, is_key: bool) -> bool {
+        let rule = match self {
+            LittleWindowArchive::OneHour => crate::peek::LittleWindowArchive::OneHour,
+            LittleWindowArchive::SixHours => crate::peek::LittleWindowArchive::SixHours,
+            LittleWindowArchive::TwelveHours => crate::peek::LittleWindowArchive::TwelveHours,
+        };
+        rule.expired(idle_seconds, is_key)
+    }
+}
 string_enum!(NewTabOpens { CommandBar = "commandBar", HomePage = "homePage" } default CommandBar);
 string_enum!(CalendarLinkTiming {
     Never = "never",

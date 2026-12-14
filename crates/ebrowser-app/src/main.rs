@@ -6,6 +6,8 @@
 
 mod air_traffic;
 mod content_blocking;
+mod global_hotkey;
+mod key_ring;
 mod picks;
 mod shortcuts;
 mod keys;
@@ -229,6 +231,7 @@ struct Ivars {
     folder_glyph_views: RefCell<std::collections::HashMap<Id, Retained<folder_glyph::FolderGlyph>>>,
     logins: passwords::LoginIvars,
     blocking: content_blocking::BlockingIvars,
+    key_ring: key_ring::KeyRingIvars,
     settings_ui: settings::SettingsIvars,
     /// Links from other apps, and the default browser.
     links: system::LinkIvars,
@@ -365,6 +368,7 @@ define_class!(
         fn window_did_resign_key(&self, notification: &NSNotification) {
             if let Some(window) = notification.object().and_then(|o| o.downcast::<objc2_app_kit::NSWindow>().ok()) {
                 self.little_menu_resigned(&window);
+                self.little_left(&window);
             }
         }
 
@@ -798,7 +802,7 @@ define_class!(
         /// ⌃Space.
         #[unsafe(method(revealTab:))]
         fn reveal_tab(&self, _sender: Option<&AnyObject>) {
-            self.reveal_tab_in_sidebar();
+            self.reveal_current_tab();
         }
 
         #[unsafe(method(sharePicked:))]
@@ -1253,6 +1257,11 @@ define_class!(
             self.settings_icon_remove();
         }
 
+        #[unsafe(method(settingsLittleArchive:))]
+        fn settings_little_archive_action(&self, sender: &NSPopUpButton) {
+            self.settings_little_archive(sender.indexOfSelectedItem());
+        }
+
         #[unsafe(method(settingsSleepAfter:))]
         fn settings_sleep_after_action(&self, sender: &NSPopUpButton) {
             self.settings_sleep_after(sender.indexOfSelectedItem());
@@ -1614,6 +1623,19 @@ define_class!(
         }
 
         /// A pane of a split row: its "Separate from Split View"; the menu item's object is the tab.
+        /// A muted tab's speaker in its row: sound back on.
+        #[unsafe(method(unmuteRow:))]
+        fn unmute_row(&self, sender: &AnyObject) {
+            if let Some(id) = ui::marked_id(sender) {
+                self.with_doc(|d| d.set_muted(&[id], false));
+                if let Some(page) = self.ivars().pages.borrow().get(&id) {
+                    picks::set_page_muted(page, false);
+                }
+                self.save();
+                self.reload_sidebar();
+            }
+        }
+
         #[unsafe(method(separatePaneRow:))]
         fn separate_pane_row(&self, sender: &NSMenuItem) {
             if let Some(id) = ui::marked_id(sender) {
@@ -1704,6 +1726,17 @@ define_class!(
         #[unsafe(method(recentTabBackward:))]
         fn recent_tab_backward(&self, _sender: Option<&AnyObject>) {
             self.recent_tab(false);
+        }
+
+        /// ⌃⌥⇥ and ⌃⌥⇧⇥: the switcher over every space's tabs (Cra's, #467; not in Arc).
+        #[unsafe(method(recentTabAllSpaces:))]
+        fn recent_tab_all_spaces(&self, _sender: Option<&AnyObject>) {
+            self.cycle_recent_tabs(true, true);
+        }
+
+        #[unsafe(method(recentTabAllSpacesBackward:))]
+        fn recent_tab_all_spaces_backward(&self, _sender: Option<&AnyObject>) {
+            self.cycle_recent_tabs(false, true);
         }
 
         #[unsafe(method(selectItem:))]
@@ -2365,8 +2398,8 @@ impl AppDelegate {
             return ui::marked_id(item).and_then(|id| self.with_doc(|d| d.tab_for_row(id))).is_some_and(|t| self.is_awake(t));
         }
         if action == Some(sel!(closeLibrary:)) {
-            // Esc in the find bar's field is the bar's own.
-            if self.find_has_keys() {
+            // Esc in the find bar's field is the bar's own; the Peek's page has the first Esc.
+            if self.find_has_keys() || self.escape_goes_to_peek_page() {
                 return false;
             }
             return self.library_page().is_some() || self.peek_is_open() || self.bar_is_open();
@@ -3056,6 +3089,10 @@ impl AppDelegate {
         self.add_resize_handle(sw);
         self.watch_pane_clicks();
         self.watch_little_keys();
+        // ⌥⌘N from every app (Settings ▸ Links), and idle Little Windows to the Archive.
+        global_hotkey::set(self.ivars().settings.borrow().little_window_shortcut_everywhere);
+        self.start_little_archive();
+        self.watch_key_ring_clicks();
         self.watch_escape();
         self.watch_undo();
         // As windows.json left it: hidden, the page fills the window.
@@ -3180,6 +3217,15 @@ impl AppDelegate {
         add_item(mtm, &tabs, "Reveal Tab in Sidebar", Some(sel!(revealTab:)), " ", NSEventModifierFlags::Control);
         add_item(mtm, &tabs, "Next Recent Tab", Some(sel!(recentTab:)), "\t", NSEventModifierFlags::Control);
         add_item(mtm, &tabs, "Previous Recent Tab", Some(sel!(recentTabBackward:)), "\t", NSEventModifierFlags::Control | NSEventModifierFlags::Shift);
+        add_item(mtm, &tabs, "Next Recent Tab in All Spaces", Some(sel!(recentTabAllSpaces:)), "\t", NSEventModifierFlags::Control | NSEventModifierFlags::Option);
+        add_item(
+            mtm,
+            &tabs,
+            "Previous Recent Tab in All Spaces",
+            Some(sel!(recentTabAllSpacesBackward:)),
+            "\t",
+            NSEventModifierFlags::Control | NSEventModifierFlags::Option | NSEventModifierFlags::Shift,
+        );
         let go_to = submenu(mtm, &tabs, "Go to Tab");
         for n in 1..=9 {
             let title = if n == 9 { "Last Tab".to_string() } else { format!("Tab {n}") };

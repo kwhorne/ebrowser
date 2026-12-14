@@ -61,6 +61,8 @@ pub struct Little {
     pub(crate) opened_dark: bool,
     /// Whether its floating strip is out (Settings ▸ Toolbar, `autoHideLittleWindowToolbar`).
     pub(crate) tracker: ebrowser_core::toolbar::auto_hide::Tracker,
+    /// When it was last in use: opened, or last left with the keys (Arc's idle archive).
+    last_used: std::time::Instant,
 }
 
 #[derive(Default)]
@@ -235,7 +237,7 @@ impl AppDelegate {
         bar.addSubview(&chevron);
 
         let target = LittleWindowTarget::new(None, None);
-        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, bar, pill, field: field.clone(), cover, profile_chip, profile_name, open_in, chevron, target, promoted: false, gradient, opened_dark, tracker: Default::default() });
+        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, bar, pill, field: field.clone(), cover, profile_chip, profile_name, open_in, chevron, target, promoted: false, gradient, opened_dark, tracker: Default::default(), last_used: std::time::Instant::now() });
         let index = self.ivars().little.windows.borrow().len() - 1;
         self.refresh_little_bar(index);
         window.makeKeyAndOrderFront(None);
@@ -581,6 +583,53 @@ impl AppDelegate {
 }
 
 impl AppDelegate {
+    /// A Little Window left with the keys: its idle time starts.
+    pub(crate) fn little_left(&self, window: &NSWindow) {
+        if let Some(i) = self.little_index(window) {
+            self.ivars().little.windows.borrow_mut()[i].last_used = std::time::Instant::now();
+        }
+    }
+
+    /// Settings ▸ Links ▸ "Archive Little Windows after" (Arc's, Cra's LittleWindowArchive): once a
+    /// minute, a Little Window left alone that long closes, its page into the Archive.
+    pub(crate) fn start_little_archive(&self) {
+        let block = block2::RcBlock::new(|_: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+            if let Some(app) = objc2::MainThreadMarker::new().and_then(app_delegate) {
+                app.archive_idle_little_windows();
+            }
+        });
+        let every = std::env::var("EBROWSER_TEST_LITTLE_ARCHIVE_EVERY").ok().and_then(|s| s.parse().ok()).unwrap_or(60.0);
+        let _ = unsafe { objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(every, true, &block) };
+    }
+
+    fn archive_idle_little_windows(&self) {
+        let after = self.ivars().settings.borrow().little_window_archive_after;
+        // Tests: an idle time in seconds in place of the setting's hours.
+        let test_after: Option<f64> = std::env::var("EBROWSER_TEST_LITTLE_ARCHIVE_AFTER").ok().and_then(|s| s.parse().ok());
+        let key = self.key_little();
+        let idle: Vec<Retained<NSWindow>> = self
+            .ivars()
+            .little
+            .windows
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(i, l)| {
+                let seconds = l.last_used.elapsed().as_secs_f64();
+                let is_key = key == Some(*i);
+                match test_after {
+                    Some(t) => !is_key && seconds >= t,
+                    None => after.expired(seconds, is_key),
+                }
+            })
+            .map(|(_, l)| l.window.clone())
+            .collect();
+        for window in idle {
+            eprintln!("ebrowser: an idle Little Window archived");
+            window.close();
+        }
+    }
+
     /// ⌥⌘N by its key, not its character: on layouts where ⌥N is a dead key (Norwegian's ˜) the
     /// menu's key equivalent never matches.
     pub(crate) fn watch_little_keys(&self) {

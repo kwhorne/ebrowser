@@ -100,6 +100,7 @@ const ADD_SPLIT: isize = 5;
 const CLOSE_PANE: isize = 6;
 const ADDRESS: isize = 7;
 const COPY: isize = 8;
+const SPLIT_OPTIONS: isize = 9;
 
 /// The bar's top corners, in a flipped view's layer.
 fn top_corners() -> CACornerMask {
@@ -266,6 +267,7 @@ impl AppDelegate {
                 Item::Reload { loading: true, enabled } => ("xmark", STOP, enabled, "Stop"),
                 Item::Reload { loading: false, enabled } => ("arrow.clockwise", RELOAD, enabled, "Reload"),
                 Item::AddSplit => ("square.split.2x1", ADD_SPLIT, true, "Add Split View"),
+                Item::SplitOptions => ("rectangle.split.2x1", SPLIT_OPTIONS, true, "Split View Options"),
                 Item::ClosePane => ("xmark", CLOSE_PANE, true, "Close this Split Pane"),
                 Item::CopyLink => ("link", COPY, true, "Copy Link"),
             };
@@ -389,6 +391,14 @@ impl AppDelegate {
             match tag {
                 ADD_SPLIT => self.add_split_view(),
                 CLOSE_PANE => self.close_split_pane(),
+                SPLIT_OPTIONS => {
+                    // Under the button, as Cra's showSplitMenu: the pane has the focus, so Copy Link
+                    // and Flip act on it.
+                    if let Some(menu) = self.pane_bar_menu(id) {
+                        let at = objc2_foundation::NSPoint::new(0.0, button.bounds().size.height + 4.0);
+                        menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(button));
+                    }
+                }
                 ADDRESS => self.open_command_bar(crate::command_bar::BarMode::CurrentTab),
                 _ => {}
             }

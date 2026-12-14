@@ -377,7 +377,15 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       importing again changes nothing. `fixtures/make-arc-history.py` writes the made-up database
 - [ ] Passwords: a picker for several logins per site, passkeys; import from Chrome, Safari, Firefox, Dia;
       Arc's Air Traffic Control routes and profiles
-- [ ] Settings: Cra's Profiles, Shortcuts, Icon, Advanced, Privacy and Extensions panes
+- [x] Profiles (Arc's, after Cra's pane and WebKitStores): each profile's pages keep their cookies,
+      site storage and cache in a WebKit store of their own (Default keeps WebKit's default one,
+      where Arc's cookies went); Settings ▸ Profiles lists them with how many spaces use each,
+      makes, renames (Default too) and deletes them (only while no space uses one, its data going
+      with it), and moves each space onto one, its pages loading again there; a Peek opens in its
+      tab's profile, and New Space takes the profile of the space it was made from. Not yet:
+      passwords, history and Arc's cookies per profile, a profile's own search engine and
+      archive time, Little Windows' profile badge, and Arc's profiles from the import
+- [ ] Settings: Cra's Shortcuts, Icon, Advanced, Privacy and Extensions panes
 - [ ] Easels, Boosts, ...
 - [x] App bundle (`.app`), signed with a Developer ID, notarized and stapled (see Building)
 - [ ] Icons are decoded with NSImage in the app process, which has no sandbox; WebKit decodes the

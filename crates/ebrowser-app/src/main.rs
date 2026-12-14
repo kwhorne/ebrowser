@@ -34,6 +34,7 @@ mod work;
 mod suggest;
 mod page_dialogs;
 mod downloads;
+mod profiles;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -130,6 +131,8 @@ struct Ivars {
     /// Favorites ⌘W deselected whose pages run on (#740): a close doesn't go back to them until
     /// they're picked again. In memory only.
     favorites_closed: RefCell<std::collections::HashSet<Id>>,
+    /// Each profile's WebKit store, made once.
+    data_stores: RefCell<std::collections::HashMap<Id, Retained<objc2_web_kit::WKWebsiteDataStore>>>,
     /// This run's downloads, newest last.
     downloads: RefCell<Vec<downloads::Download>>,
     next_download: Cell<u64>,
@@ -962,6 +965,26 @@ define_class!(
             self.keep_active_done();
         }
 
+        #[unsafe(method(profileCreate:))]
+        fn profile_create_action(&self, _sender: Option<&AnyObject>) {
+            self.profile_create();
+        }
+
+        #[unsafe(method(profileRename:))]
+        fn profile_rename_action(&self, sender: &NSButton) {
+            self.profile_rename(sender.tag());
+        }
+
+        #[unsafe(method(profileDelete:))]
+        fn profile_delete_action(&self, sender: &NSButton) {
+            self.profile_delete(sender.tag());
+        }
+
+        #[unsafe(method(spaceProfileChosen:))]
+        fn space_profile_chosen_action(&self, sender: &objc2_app_kit::NSPopUpButton) {
+            self.space_profile_chosen(sender.tag(), sender.indexOfSelectedItem());
+        }
+
         #[unsafe(method(settingsToggle:))]
         fn settings_toggle_action(&self, sender: &NSButton) {
             self.settings_toggle(sender.tag(), sender.state() == objc2_app_kit::NSControlStateValueOn);
@@ -1349,8 +1372,16 @@ define_class!(
                 return;
             }
             let emoji: String = answer[1].chars().take(4).collect();
-            let id = self.with_doc(|d| d.create_space(&answer[0], &emoji, None, Timestamp::now()));
+            let focused = self.ivars().space.get();
+            let id = self.with_doc(|d| {
+                // On the profile of the space it was made from, as in Arc (Cra's SpaceProfiles).
+                let profile = ebrowser_core::profiles::for_new_space(focused.and_then(|f| d.spaces.iter().find(|s| s.id == f)), d.profile_list());
+                let id = d.create_space(&answer[0], &emoji, None, Timestamp::now());
+                d.set_space_profile(id, profile);
+                id
+            });
             self.save();
+            self.refresh_profiles_pane();
             self.focus_space(id);
         }
 
@@ -2324,6 +2355,8 @@ impl AppDelegate {
         }
         let mtm = self.mtm();
         let config = self.page_configuration();
+        // The space's profile keeps its own cookies and site data.
+        unsafe { config.setWebsiteDataStore(&self.data_store(self.profile_of_tab(id))) };
         let page = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &config) };
         page.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         self.attach_page(&page);

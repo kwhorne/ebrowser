@@ -125,6 +125,10 @@ impl AppDelegate {
             Some(config) => unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, config) },
             None => {
                 let config = self.page_configuration();
+                // The Peek opens in its source tab's profile.
+                if let Some(tab) = source_tab {
+                    unsafe { config.setWebsiteDataStore(&self.data_store(self.profile_of_tab(tab))) };
+                }
                 unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &config) }
             }
         };

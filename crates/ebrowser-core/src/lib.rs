@@ -29,6 +29,7 @@ pub mod filter_lists;
 pub mod live_folder;
 pub mod palette;
 pub mod permission;
+pub mod profiles;
 pub mod passwords;
 pub mod settings;
 pub mod sidebar;

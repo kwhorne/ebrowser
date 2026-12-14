@@ -89,6 +89,8 @@ const NEVER_MARK: &str = "never:";
 
 pub struct SettingsViews {
     pub window: Retained<NSWindow>,
+    /// Settings ▸ Profiles, drawn again after each change.
+    pub profiles: Retained<FlippedView>,
     logins: Retained<FlippedView>,
     logins_scroll: Retained<NSScrollView>,
     logins_count: Retained<NSTextField>,
@@ -382,6 +384,12 @@ impl AppDelegate {
         links.addSubview(&note(mtm, "A link you ⌘-click goes right below the tab it came from, after the ones that tab opened before. Off, it goes where new tabs go. A page's own new tab in front always goes below it.", 352.0, 34.0));
         add_tab(mtm, &tabs, "Links", &links);
 
+        // Profiles (Arc's pane)
+        let profiles = flipped(mtm);
+        profiles.setFrame(rect(0.0, 0.0, WIDTH - 40.0, HEIGHT - 60.0));
+        self.fill_profiles_pane(&profiles);
+        add_tab(mtm, &tabs, "Profiles", &profiles);
+
         // Toolbar
         let bars = flipped(mtm);
         bars.addSubview(&heading(mtm, "Toolbar", 20.0));
@@ -435,6 +443,7 @@ impl AppDelegate {
 
         *self.ivars().settings_ui.views.borrow_mut() = Some(SettingsViews {
             window: window.clone(),
+            profiles,
             logins: list,
             logins_scroll: scroll,
             logins_count,

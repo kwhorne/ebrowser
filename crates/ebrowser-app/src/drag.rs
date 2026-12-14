@@ -5,13 +5,17 @@
 //! sidebar's edge, dragged to resize it as Arc does.
 //!
 //! The drag is tracked in place (mouse down to mouse up), inside the window only: nothing is put
-//! on the pasteboard, so rows are not dragged out to other apps as Cra's are.
+//! on the pasteboard, and as in Cra a row offers nothing to other apps. ⌥ held as it is let go
+//! copies a tab instead of moving it. A link, text or a file dragged in from another app or a
+//! page opens as a new tab where it is let go (Cra's `SidebarLinkDrop`).
 
 use std::cell::RefCell;
 use std::time::Instant;
 
 use ebrowser_core::{Id, Timestamp};
 
+use ebrowser_core::link_drop;
+use objc2_app_kit::NSDraggingInfo;
 use ebrowser_core::drag::{DropPointer, DropTarget, Frame, HitRow, ResizeOutcome, Sections, SidebarEdgeDrag, SidebarResize, width};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -84,6 +88,23 @@ pub struct DragIvars {
     dragging: RefCell<Option<Dragging>>,
     resizing: RefCell<Option<Resizing>>,
     pub handle: RefCell<Option<Retained<ResizeHandle>>>,
+    /// A link dragged in from outside: where it would open, and the marks drawn for it.
+    link: RefCell<Option<LinkDrag>>,
+}
+
+/// Where a link dragged in would open, and the marks drawn for it.
+type LinkDrag = (Option<DropTarget>, Vec<Retained<NSView>>);
+
+/// The pasteboard types a link dragged in comes as.
+const URL_TYPE: &str = "public.url";
+const URL_NAME_TYPE: &str = "public.url-name";
+const TEXT_TYPE: &str = "public.utf8-plain-text";
+const FILE_TYPE: &str = "public.file-url";
+
+/// The sidebar takes links, text and files dragged in.
+pub(crate) fn accept_links(view: &NSView) {
+    let types: Vec<Retained<NSString>> = [URL_TYPE, URL_NAME_TYPE, TEXT_TYPE, FILE_TYPE].iter().map(|t| NSString::from_str(t)).collect();
+    view.registerForDraggedTypes(&objc2_foundation::NSArray::from_retained_slice(&types));
 }
 
 /// When the app started: a monotonic clock for the drag's timings.
@@ -101,7 +122,7 @@ impl ClockStart {
     }
 }
 
-fn app_delegate(mtm: MainThreadMarker) -> Option<Retained<AppDelegate>> {
+pub(crate) fn app_delegate(mtm: MainThreadMarker) -> Option<Retained<AppDelegate>> {
     let delegate = NSApplication::sharedApplication(mtm).delegate()?;
     let any: &AnyObject = ProtocolObject::as_ref(&*delegate);
     let app: &AppDelegate = any.downcast_ref::<AppDelegate>()?;
@@ -411,8 +432,13 @@ impl AppDelegate {
 
     /// The pointer at `point` (window coordinates) while a row is dragged.
     fn sidebar_drag_moved(&self, point: NSPoint) {
-        if self.ivars().drag.dragging.borrow().is_none() {
-            return;
+        let Some(item) = self.ivars().drag.dragging.borrow().as_ref().map(|d| d.item) else { return };
+        // ⌥ over a tab shows the copy cursor: letting go copies it.
+        let option = NSEvent::modifierFlags_class().contains(objc2_app_kit::NSEventModifierFlags::Option);
+        if option && self.with_doc(|d| d.item(item).is_some_and(|i| i.is_tab())) {
+            NSCursor::dragCopyCursor().set();
+        } else {
+            NSCursor::arrowCursor().set();
         }
         self.autoscroll(point);
         self.page_at_edge(point);
@@ -557,26 +583,8 @@ impl AppDelegate {
                         marks.push(row.into_super());
                     }
                 }
-                if let Some(DropTarget::Into(folder)) = target
-                    && let Some(r) = layout.rows.iter().find(|r| r.item == folder) {
-                        let x = r.depth as f64 * INDENT;
-                        let fill = fill_box(mtm, rect(x, r.top, width - x, r.height), Some(p.hover_fill), 8.0);
-                        fill.setBorderWidth(1.5);
-                        fill.setBorderColor(&ui::ns_color(ink(0.35)));
-                        list.addSubview(&fill);
-                        marks.push(fill.into_super());
-                    }
-                if let Some((y, depth)) = place.line {
-                    let x = 4.0 + depth as f64 * INDENT;
-                    let ring = fill_box(mtm, rect(x, y - 4.0, 8.0, 8.0), None, 4.0);
-                    ring.setBorderWidth(2.0);
-                    ring.setBorderColor(&ui::ns_color(ink(0.92)));
-                    let line = fill_box(mtm, rect(x + 7.0, y - 1.0, (width - 3.0 - x - 7.0).max(0.0), 2.0), Some(ink(0.92)), 1.0);
-                    list.addSubview(&line);
-                    list.addSubview(&ring);
-                    marks.push(line.into_super());
-                    marks.push(ring.into_super());
-                }
+                drop(layout);
+                marks.extend(self.drop_marks(&list, width, target, place.line));
             }
         }
 
@@ -630,8 +638,26 @@ impl AppDelegate {
             self.update_drop(point);
         }
         self.clear_drag_marks();
+        NSCursor::arrowCursor().set();
         let Some(d) = self.ivars().drag.dragging.borrow_mut().take() else { return };
         let mut moved = false;
+        // ⌥ held as it is let go: a single tab is copied there, and the copy is the one open
+        // (Cra's SidebarOptionDrop, Arc 1.175).
+        if !cancelled && d.to_space.is_none() && let Some(target) = d.target {
+            let option = NSEvent::modifierFlags_class().contains(objc2_app_kit::NSEventModifierFlags::Option);
+            let (is_tab, place) = self.with_doc(|doc| (doc.item(d.item).is_some_and(|i| i.is_tab()), link_drop::Place::of(&target, doc)));
+            if link_drop::copies(option, is_tab, Some(place)) {
+                if let Some(copy) = self.with_doc(|doc| doc.copy_tab_to(d.item, target)) {
+                    self.with_doc(|doc| self.ivars().prefs.borrow_mut().peek_open_tabs(doc, &[copy]));
+                    self.save();
+                    self.select(copy);
+                    self.save_windows();
+                } else {
+                    self.reload_sidebar();
+                }
+                return;
+            }
+        }
         if !cancelled {
             let folder_cards = self.ivars().settings.borrow().folder_cards;
             let target = match d.to_space {
@@ -682,5 +708,116 @@ impl AppDelegate {
             self.save_windows();
         }
         self.reload_sidebar();
+    }
+}
+
+impl AppDelegate {
+    /// What a drag from outside holds, as Cra reads it: each item's URL, its name, text and file.
+    fn dragged_items(info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> Vec<link_drop::DragItem> {
+        let pasteboard = info.draggingPasteboard();
+        let Some(items) = pasteboard.pasteboardItems() else { return Vec::new() };
+        let read = |item: &objc2_app_kit::NSPasteboardItem, t: &str| item.stringForType(&NSString::from_str(t)).map(|s| s.to_string());
+        items
+            .iter()
+            .map(|item| link_drop::DragItem {
+                url: read(&item, URL_TYPE),
+                name: read(&item, URL_NAME_TYPE),
+                text: read(&item, TEXT_TYPE),
+                file: read(&item, FILE_TYPE),
+            })
+            .collect()
+    }
+
+    /// The tab a drag from outside would open; text searches with the space's engine.
+    fn dragged_link(&self, info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> Option<link_drop::LinkTab> {
+        let engine = self.search_engine();
+        let search = move |q: &str| engine.search_url(q);
+        link_drop::tab_from(&Self::dragged_items(info), Some(&search))
+    }
+
+    fn clear_link_marks(&self) -> Option<DropTarget> {
+        let (target, marks) = self.ivars().drag.link.borrow_mut().take()?;
+        for v in marks {
+            v.removeFromSuperview();
+        }
+        target
+    }
+
+    /// A drag from outside moved over the sidebar: where it would open, with its line, or the
+    /// folder lit up to take it. None over the dock, or for what opens nothing.
+    pub(crate) fn link_drag_updated(&self, info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
+        self.clear_link_marks();
+        let none = objc2_app_kit::NSDragOperation::None;
+        if self.is_dragging_row() || self.dragged_link(info).is_none() {
+            return none;
+        }
+        let (Some(list), Some(dock)) = (self.ivars().sidebar_list.borrow().clone(), self.ivars().dock.borrow().clone()) else { return none };
+        let point = info.draggingLocation();
+        let in_dock = dock.convertPoint_fromView(point, None);
+        let d = dock.frame().size;
+        if in_dock.x >= 0.0 && in_dock.y >= 0.0 && in_dock.x <= d.width && in_dock.y <= d.height {
+            return none;
+        }
+        let at = list.convertPoint_fromView(point, None);
+        let width = list.frame().size.width;
+        let place = {
+            let layout = self.ivars().drag.layout.borrow();
+            let Some(sections) = layout.sections else { return none };
+            let pointer = DropPointer { y: at.y, leading: at.x < width / 2.0, now: 0.0 };
+            self.with_doc(|doc| doc.resolve_link_drop(pointer, &layout.rows, &sections))
+        };
+        let Some(target) = place.target else { return none };
+        let marks = self.drop_marks(&list, width, Some(target), place.line);
+        *self.ivars().drag.link.borrow_mut() = Some((Some(target), marks));
+        objc2_app_kit::NSDragOperation::Copy
+    }
+
+    /// The drag from outside left the sidebar, or ended.
+    pub(crate) fn link_drag_ended(&self) {
+        self.clear_link_marks();
+    }
+
+    /// Let go over the sidebar: a new tab where the line was, in the background as in Arc; the
+    /// page in front stays.
+    pub(crate) fn link_dropped(&self, info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> bool {
+        let target = self.clear_link_marks();
+        let (Some(target), Some(tab)) = (target, self.dragged_link(info)) else { return false };
+        let Some(id) = self.with_doc(|doc| doc.insert_tab_at(target, &tab.url, &tab.title)) else { return false };
+        // A tab let go in a closed folder stays in sight under it.
+        self.with_doc(|doc| self.ivars().prefs.borrow_mut().peek_open_tabs(doc, &[id]));
+        self.save();
+        self.save_windows();
+        self.reload_sidebar();
+        true
+    }
+
+    /// The folder lit up to take a drop, or the insertion line with its ring.
+    fn drop_marks(&self, list: &NSView, width: f64, target: Option<DropTarget>, line: Option<(f64, usize)>) -> Vec<Retained<NSView>> {
+        let mtm = self.mtm();
+        let p = self.palette();
+        let ink = |alpha: f64| ebrowser_core::palette::Rgba { a: alpha, ..p.text_primary };
+        let mut marks: Vec<Retained<NSView>> = Vec::new();
+        if let Some(DropTarget::Into(folder)) = target
+            && let Some(r) = self.ivars().drag.layout.borrow().rows.iter().find(|r| r.item == folder)
+        {
+            let x = r.depth as f64 * INDENT;
+            let fill = fill_box(mtm, rect(x, r.top, width - x, r.height), Some(p.hover_fill), 8.0);
+            fill.setBorderWidth(1.5);
+            fill.setBorderColor(&ui::ns_color(ink(0.35)));
+            list.addSubview(&fill);
+            marks.push(fill.into_super());
+        }
+        if let Some((y, depth)) = line {
+            let x = 4.0 + depth as f64 * INDENT;
+            let ring = fill_box(mtm, rect(x, y - 4.0, 8.0, 8.0), None, 4.0);
+            ring.setBorderWidth(2.0);
+            ring.setBorderColor(&ui::ns_color(ink(0.92)));
+            let bar = fill_box(mtm, rect(x + 7.0, y - 1.0, (width - 3.0 - x - 7.0).max(0.0), 2.0), Some(ink(0.92)), 1.0);
+            list.addSubview(&bar);
+            list.addSubview(&ring);
+            marks.push(bar.into_super());
+            marks.push(ring.into_super());
+        }
+        marks
     }
 }

@@ -316,16 +316,7 @@ impl SidebarDocument {
 
         let mut place = DropPlace { target, line: None };
         let Some(DropTarget::Insert { parent, index }) = target else { return place };
-        let kids = self.item(parent).map(|p| p.children.clone()).unwrap_or_default();
-        let line_y = if let Some(r) = kids.get(index).and_then(|k| rows.iter().find(|r| r.item == *k)) {
-            Some(r.top - half)
-        } else if let Some(r) = index.checked_sub(1).and_then(|i| kids.get(i)).and_then(|k| rows.iter().rev().find(|r| inside(r.item, *k))) {
-            Some(r.bottom() + half)
-        } else {
-            rows.iter().find(|r| r.item == parent).map(|r| r.bottom() + half)
-        };
-        let depth = rows.iter().find(|r| r.item == parent).map_or(0, |r| r.depth + 1);
-        place.line = line_y.map(|y| (y, depth));
+        place.line = self.drop_line(parent, index, rows, half);
         place
     }
 

@@ -197,8 +197,19 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       edge, Esc to cancel
 - [x] Sidebar resizing as Arc: 164–500 pt, a slow drag snaps to 228, double click gives 228;
       saved to windows.json
-- [ ] Drag: rows out to other apps or in from them (links), Option-drag to copy, picked
-      (multi-selected) rows, the gap opening under the line
+- [x] Drag in from other apps and pages (Cra's `SidebarLinkDrop`, #419, #926): a link let go over
+      the sidebar opens as a new tab where the line shows (before or after a row, a folder's
+      middle at its top), in the background with the page in front staying; titled by the link's
+      text; a file the browser shows (PDF, image, page, media) from the Finder opens too;
+      selected text searches with the space's engine, or opens as an address typed without its
+      scheme; never `file:`, `javascript:` or a link that isn't a web page's, never into a split
+      or a live folder. As in Cra, a row offers nothing to other apps
+- [x] ⌥-drag copies a tab (Cra's `SidebarOptionDrop`, #1067): the copy cursor while ⌥ is held, the
+      tab stays, a copy of its page goes where it is let go (a slot or a folder) and is the one
+      open; into a split it moves as before
+- [ ] Drag: a row let go outside every window opening in a new window (Cra's tear-off), picked
+      (multi-selected) rows, the gap opening under the line, a link let go on the page's edge to
+      split
 - [x] Hide Sidebar (⌘S, or its edge dragged under 82 pt) as Cra: the page fills the window, the
       window's buttons go, saved per window in windows.json and taken by new windows; Arc's
       floating sidebar slides out over the page when the pointer rests 0.1 s at the left edge (or

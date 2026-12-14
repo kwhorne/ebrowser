@@ -19,6 +19,7 @@ pub mod icon_picker;
 pub mod import;
 pub mod keep_active;
 pub mod library;
+pub mod link_drop;
 pub mod link_tab_placement;
 pub mod peek;
 pub mod remove_favorite;

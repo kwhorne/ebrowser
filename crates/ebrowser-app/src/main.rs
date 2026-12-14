@@ -2504,6 +2504,8 @@ impl AppDelegate {
 
         // The sidebar, laid out from the top.
         let sidebar = FlippedView::new(mtm, rect(0.0, 0.0, sw, h));
+        // Links, text and files dragged in from other apps open as tabs where they are let go.
+        drag::accept_links(&sidebar);
         sidebar.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
         content.addSubview(&sidebar);
 

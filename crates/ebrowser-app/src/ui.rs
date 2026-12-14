@@ -361,6 +361,35 @@ define_class!(
         fn is_flipped(&self) -> bool {
             true
         }
+
+        // A link, text or file dragged in from another app or a page. Only the sidebar registers
+        // for those types, so only it hears these.
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
+            crate::drag::app_delegate(self.mtm()).map_or(objc2_app_kit::NSDragOperation::None, |app| app.link_drag_updated(info))
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
+            crate::drag::app_delegate(self.mtm()).map_or(objc2_app_kit::NSDragOperation::None, |app| app.link_drag_updated(info))
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _info: Option<&objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>>) {
+            if let Some(app) = crate::drag::app_delegate(self.mtm()) {
+                app.link_drag_ended();
+            }
+        }
+
+        #[unsafe(method(prepareForDragOperation:))]
+        fn prepare_for_drag(&self, _info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> bool {
+            true
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> bool {
+            crate::drag::app_delegate(self.mtm()).is_some_and(|app| app.link_dropped(info))
+        }
     }
 );
 

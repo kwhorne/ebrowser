@@ -24,6 +24,7 @@ pub mod link_drop;
 pub mod link_routing;
 pub mod link_tab_placement;
 pub mod peek;
+pub mod picks;
 pub mod remove_favorite;
 pub mod reopen_group;
 pub mod repair;

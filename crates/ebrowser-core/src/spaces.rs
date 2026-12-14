@@ -282,7 +282,7 @@ impl SidebarDocument {
     }
 
     /// A tab in a split moves as its split.
-    fn movable(&self, id: Id) -> Id {
+    pub(crate) fn movable(&self, id: Id) -> Id {
         self.item(id)
             .and_then(|i| i.parent_id)
             .filter(|p| self.item(*p).is_some_and(SidebarItem::is_split))

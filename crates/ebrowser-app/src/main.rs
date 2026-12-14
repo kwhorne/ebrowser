@@ -5,6 +5,7 @@
 #![recursion_limit = "256"]
 
 mod air_traffic;
+mod picks;
 mod command_bar;
 mod cookies;
 mod favicons;
@@ -176,6 +177,8 @@ struct Ivars {
     space_header: RefCell<Option<Retained<NSButton>>>,
     /// Whether each folder's glyph was last drawn open, so a rebuilt row turns it.
     folder_glyphs: RefCell<std::collections::HashMap<Id, bool>>,
+    /// Tabs picked with ⌘/⇧-click (Cra's multiSelection).
+    picks: RefCell<ebrowser_core::picks::Picks>,
     /// Each folder row's glyph as last built, to redraw it in place.
     folder_glyph_views: RefCell<std::collections::HashMap<Id, Retained<folder_glyph::FolderGlyph>>>,
     logins: passwords::LoginIvars,
@@ -642,8 +645,56 @@ define_class!(
         fn row_clicked(&self, sender: &NSButton) {
             match RowTarget::of(sender) {
                 Some(RowTarget::NewTab) => self.open_command_bar(BarMode::NewTab),
-                Some(RowTarget::Item(id)) => self.open_row(id),
+                Some(RowTarget::Item(id)) => {
+                    // ⌘-click picks a tab, ⇧-click the run of tabs to it (Cra's pick).
+                    let flags = objc2_app_kit::NSEvent::modifierFlags_class();
+                    let range = flags.contains(objc2_app_kit::NSEventModifierFlags::Shift);
+                    let toggle = flags.contains(objc2_app_kit::NSEventModifierFlags::Command);
+                    if (range || toggle) && self.with_doc(|d| d.item(id).is_some_and(|i| i.is_tab())) {
+                        self.pick_row(id, range);
+                    } else {
+                        self.ivars().picks.borrow_mut().clear(Some(id));
+                        self.open_row(id);
+                    }
+                }
                 None => {}
+            }
+        }
+
+        #[unsafe(method(copyPickedLinks:))]
+        fn copy_picked_links(&self, sender: &NSMenuItem) {
+            if let Some(id) = ui::marked_id(sender) {
+                self.copy_picks(id);
+            }
+        }
+
+        #[unsafe(method(splitPicked:))]
+        fn split_picked(&self, sender: &NSMenuItem) {
+            if let Some(id) = ui::marked_id(sender) {
+                self.split_picks(id);
+            }
+        }
+
+        #[unsafe(method(movePickedToSpace:))]
+        fn move_picked_to_space(&self, sender: &NSMenuItem) {
+            let mark = ui::mark_of(sender).unwrap_or_default();
+            let mut parts = mark.split(' ').filter_map(|s| s.parse::<Id>().ok());
+            if let (Some(id), Some(space)) = (parts.next(), parts.next()) {
+                self.move_picks_to_space(id, space);
+            }
+        }
+
+        #[unsafe(method(newFolderWithPicks:))]
+        fn new_folder_with_picks(&self, sender: &NSMenuItem) {
+            if let Some(id) = ui::marked_id(sender) {
+                self.folder_picks(id);
+            }
+        }
+
+        #[unsafe(method(archivePicked:))]
+        fn archive_picked(&self, sender: &NSMenuItem) {
+            if let Some(id) = ui::marked_id(sender) {
+                self.archive_picks(id);
             }
         }
 
@@ -2078,7 +2129,7 @@ impl AppDelegate {
     }
 
     /// Pages that left the sidebar stop.
-    fn forget_pages(&self, ids: &[Id]) {
+    pub(crate) fn forget_pages(&self, ids: &[Id]) {
         // Closed or gone, a tab no longer shows under a closed folder.
         {
             let mut prefs = self.ivars().prefs.borrow_mut();
@@ -2214,7 +2265,7 @@ impl AppDelegate {
         }
     }
 
-    fn close(&self, id: Id) {
+    pub(crate) fn close(&self, id: Id) {
         self.forget_tidy_undo();
         let pinned = self.with_doc(|d| d.is_pinned(id));
         let selected = self.ivars().selected.get();
@@ -2357,6 +2408,7 @@ impl AppDelegate {
         if self.ivars().space.get() == Some(space) {
             return;
         }
+        self.ivars().picks.borrow_mut().clear(None);
         self.ivars().space.set(Some(space));
         let remembered = {
             let mut prefs = self.ivars().prefs.borrow_mut();

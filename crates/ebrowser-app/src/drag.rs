@@ -421,10 +421,11 @@ impl AppDelegate {
     pub(crate) fn dim_dragged_row(&self) {
         let Some(item) = self.ivars().drag.dragging.borrow().as_ref().map(|d| d.item) else { return };
         let Some(list) = self.ivars().sidebar_list.borrow().clone() else { return };
-        let mark = crate::sidebar::RowTarget::Item(item).mark();
+        // Every pick it carries fades with it.
+        let marks: Vec<String> = self.picked_group(item).into_iter().map(|t| crate::sidebar::RowTarget::Item(t).mark()).collect();
         for view in list.subviews().iter() {
             if let Some(button) = view.downcast_ref::<NSButton>()
-                && button.action() == Some(sel!(rowClicked:)) && crate::ui::mark_of(button).as_deref() == Some(mark.as_str()) {
+                && button.action() == Some(sel!(rowClicked:)) && crate::ui::mark_of(button).is_some_and(|m| marks.contains(&m)) {
                     button.setAlphaValue(0.35);
                 }
         }
@@ -641,6 +642,8 @@ impl AppDelegate {
         NSCursor::arrowCursor().set();
         let Some(d) = self.ivars().drag.dragging.borrow_mut().take() else { return };
         let mut moved = false;
+        // A picked row drags every pick with it, in their order (Cra's group(for:)).
+        let group = self.picked_group(d.item);
         // ⌥ held as it is let go: a single tab is copied there, and the copy is the one open
         // (Cra's SidebarOptionDrop, Arc 1.175).
         if !cancelled && d.to_space.is_none() && let Some(target) = d.target {
@@ -671,7 +674,17 @@ impl AppDelegate {
                 let limit = ebrowser_core::split::pane_limit(self.ivars().settings.borrow().split_more_panes);
                 let split = matches!(target, DropTarget::Split { .. })
                     || matches!(target, DropTarget::Into(t) if self.with_doc(|doc| doc.item(t).is_some_and(|i| i.is_split())));
-                moved = self.with_doc(|doc| doc.apply_drop(d.item, target, folder_cards, limit, Timestamp::now()));
+                moved = self.with_doc(|doc| {
+                    if group.len() > 1 {
+                        doc.apply_drop_picks(&group, d.item, target, folder_cards, limit, Timestamp::now())
+                    } else {
+                        doc.apply_drop(d.item, target, folder_cards, limit, Timestamp::now())
+                    }
+                });
+                // Into a split the picks end (Cra's PicksAfterDrop).
+                if split {
+                    self.ivars().picks.borrow_mut().clear(None);
+                }
                 if moved && split {
                     // The dropped tab shows, with its split.
                     if let Some(tab) = self.with_doc(|doc| doc.tab_for_row(d.item)) {
@@ -689,11 +702,11 @@ impl AppDelegate {
             if let (Some(space), Some(window)) = (space, self.ivars().window_id.get()) {
                 // The space it left no longer shows it.
                 if let Some(w) = self.ivars().prefs.borrow_mut().window_mut(window) {
-                    w.selected_tab_per_space.retain(|s, t| *s == space || *t != d.item);
+                    w.selected_tab_per_space.retain(|s, t| *s == space || (*t != d.item && !group.contains(t)));
                 }
             }
             // An open tab let go in a closed folder stays in sight under it (Cra's dropIntoFolder).
-            self.with_doc(|doc| self.ivars().prefs.borrow_mut().peek_open_tabs(doc, &[d.item]));
+            self.with_doc(|doc| self.ivars().prefs.borrow_mut().peek_open_tabs(doc, &group));
             // The tab shown goes on showing where it went: in another space, or after paging
             // through spaces on the way.
             let tab = self.with_doc(|doc| doc.tab_for_row(d.item));

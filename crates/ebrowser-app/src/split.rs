@@ -154,7 +154,7 @@ impl SplitDivider {
 }
 
 impl AppDelegate {
-    fn pane_limit(&self) -> usize {
+    pub(crate) fn pane_limit(&self) -> usize {
         pane_limit(self.ivars().settings.borrow().split_more_panes)
     }
 

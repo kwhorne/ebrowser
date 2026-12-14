@@ -207,9 +207,15 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
 - [x] ⌥-drag copies a tab (Cra's `SidebarOptionDrop`, #1067): the copy cursor while ⌥ is held, the
       tab stays, a copy of its page goes where it is let go (a slot or a folder) and is the one
       open; into a split it moves as before
-- [ ] Drag: a row let go outside every window opening in a new window (Cra's tear-off), picked
-      (multi-selected) rows, the gap opening under the line, a link let go on the page's edge to
-      split
+- [x] Picked tabs (Cra's pick, PickedTabsMenu, PicksAfterDrop; Arc 1.17x): ⌘-click picks a tab
+      and ⇧-click the run of tabs to it, the open tab with them, drawn as the open tab is; a
+      plain click or another space ends them. A picked row drags every pick with it, in their
+      order (into a split only the one dragged, and the picks end), and its menu acts on all:
+      Copy Links (one per line), Open in Split View (up to the pane limit), Move to ▸ a space,
+      New Folder with N Items, Archive Tabs (a pinned pick too)
+- [ ] Drag: a row let go outside every window opening in a new window (Cra's tear-off), the gap
+      opening under the line, a link let go on the page's edge to split. The picked menu has no
+      Share, Mute, Duplicate or Archive Tabs Below yet
 - [x] Hide Sidebar (⌘S, or its edge dragged under 82 pt) as Cra: the page fills the window, the
       window's buttons go, saved per window in windows.json and taken by new windows; Arc's
       floating sidebar slides out over the page when the pointer rests 0.1 s at the left edge (or

@@ -277,6 +277,9 @@ impl AppDelegate {
         // The rows are known before the list's size changes: a shorter list scrolls the clip view,
         // and that fills rows from what is planned.
         self.ivars().sidebar_rows.borrow_mut().planned = planned;
+        // A pick archived or moved away is no longer one.
+        let listed = self.listed_tabs();
+        self.ivars().picks.borrow_mut().keep_listed(&listed);
         let mut frame = list.frame();
         frame.size.height = (y + 8.0).max(visible);
         list.setFrame(frame);
@@ -367,7 +370,8 @@ impl AppDelegate {
         let frame = rect(x, y, width - x, ROW_HEIGHT);
         let (title, opened) = self.with_doc(|d| (d.item(row.id).map(|i| i.display_title()).unwrap_or_default(), d.tab_for_row(row.id)));
         let is_selected = selected.is_some() && opened == selected;
-        if is_selected {
+        // A tab picked with ⌘/⇧-click draws as the tab shown does (Arc).
+        if is_selected || (row.kind == RowKind::Tab && self.is_picked(row.id)) {
             let fill = fill_box(mtm, frame, Some(p.selected_fill), 8.0);
             list.addSubview(&fill);
             views.push(fill.into_super());
@@ -568,7 +572,15 @@ impl AppDelegate {
         self.rename_folder(folder);
     }
 
+    /// The space's tab rows, in the order the sidebar lists them.
+    pub(crate) fn listed_tabs(&self) -> Vec<Id> {
+        self.ivars().sidebar_rows.borrow().planned.iter().filter(|r| r.row.kind == RowKind::Tab).map(|r| r.row.id).collect()
+    }
+
     fn row_menu(&self, id: Id) -> Retained<NSMenu> {
+        if self.is_picked(id) {
+            return self.picked_menu(id);
+        }
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
         let (is_tab, is_folder, pinned, favorite) = self.with_doc(|d| {

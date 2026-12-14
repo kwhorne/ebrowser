@@ -342,6 +342,7 @@ impl AppDelegate {
             crate::toolbar::fade_bar(&bar, out, false);
             little_window_buttons(&window, out, false);
         }
+        self.place_find_bars();
     }
 
     /// One pointer sample for each Little Window whose strip floats: the pointer over the window, not

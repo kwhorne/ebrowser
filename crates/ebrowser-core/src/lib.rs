@@ -14,6 +14,7 @@ pub mod cookies;
 pub mod command_bar;
 pub mod drag;
 pub mod favicon;
+pub mod find;
 pub mod floating;
 pub mod folder_peek;
 pub mod full_screen;

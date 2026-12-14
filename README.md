@@ -109,7 +109,8 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       ⌘1–⌘8 and ⌘9 for the last tab (favorites, then the rows in sight, a split once), Zoom In,
       Zoom Out and Actual Size with Chrome's steps and Arc's toast, Stop Loading (⌘.), Force
       Reload (⇧⌘R), Copy URL as Markdown (⌥⇧⌘C)
-- [ ] Shortcuts: ⌃⇥'s tab switcher panel (here ⌃⇥ goes straight to the tab before), Find (⌘F)
+- [x] Find in page (Edit ▸ Find… ⌘F, Find Next ⌘G, Find Previous ⇧⌘G, Use Selection for Find ⌘E) after Cra's FindCommand and FindBarView: a 300 × 38 pt card in the top trailing corner of the tab, Peek or Little Window page with the keys, the count ("2/14"), ▲ ▼ ✕, Return and ⇧Return, Esc; ⌘F opens searching the page's selection; the search runs again once the page has loaded another document (FindAfterLoad), and the bar goes with its tab. WebKit's own find gives no count, so a script in ebrowser's content world searches the text the page shows, across elements and without case, and marks every match as Chrome does (yellow, the current one orange)
+- [ ] Shortcuts: ⌃⇥'s tab switcher panel (here ⌃⇥ goes straight to the tab before); Find in frames, the buttons' hover square
 - [x] The tab shown after a close, as Cra's CloseSuccessor (#105, #1443; Arc 1.177, Dia 1.60): a
       Today tab hands over to the first tab a link in it opened, else to the tab whose link opened
       it (each only as a Today row in sight with its page), then back through the tabs the window

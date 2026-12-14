@@ -642,6 +642,7 @@ impl AppDelegate {
         }
         drop(state);
         self.refresh_peek_bar();
+        self.place_find_bars();
     }
 
     /// The Peek's bar and page, while it is open and not on its way out.

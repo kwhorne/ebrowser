@@ -9,6 +9,7 @@ mod picks;
 mod shortcuts;
 mod keys;
 mod library_filter;
+mod find_bar;
 mod secure;
 mod settings_more;
 mod link_rect;
@@ -200,6 +201,8 @@ struct Ivars {
     /// Settings ▸ Privacy ▸ Clear browsing data's time range, and Settings ▸ Icon's preview and
     /// default button.
     clear_range: Cell<usize>,
+    /// Find in page: each window's bar (⌘F).
+    find: find_bar::FindIvars,
     icon_views: RefCell<Option<(Retained<objc2_app_kit::NSImageView>, Retained<NSButton>)>>,
     /// Rows dragged in the sidebar and its edge dragged to resize it.
     drag: drag::DragIvars,
@@ -402,7 +405,9 @@ define_class!(
         #[unsafe(method(controlTextDidChange:))]
         fn control_text_did_change(&self, notification: &NSNotification) {
             let field = notification.object().and_then(|o| o.downcast::<NSTextField>().ok());
-            if field.as_ref().is_some_and(|f| self.is_icon_picker_field(f)) {
+            if let Some(f) = field.as_ref().filter(|f| self.is_find_field(f)) {
+                self.find_typed(f);
+            } else if field.as_ref().is_some_and(|f| self.is_icon_picker_field(f)) {
                 self.icon_picker_typed();
             } else if field.as_ref().is_some_and(|f| self.is_little_menu_field(f)) {
                 self.little_menu_typed();
@@ -416,7 +421,9 @@ define_class!(
         /// The command bar's keys: ↑ ↓ move, Return opens, Esc closes, Tab takes the completion.
         #[unsafe(method(control:textView:doCommandBySelector:))]
         fn do_command(&self, control: &NSControl, text_view: &NSTextView, command: Sel) -> bool {
-            if control.downcast_ref::<NSTextField>().is_some_and(|f| self.is_icon_picker_field(f)) {
+            if let Some(f) = control.downcast_ref::<NSTextField>().filter(|f| self.is_find_field(f)) {
+                self.find_key(f, command)
+            } else if control.downcast_ref::<NSTextField>().is_some_and(|f| self.is_icon_picker_field(f)) {
                 self.icon_picker_key(command)
             } else if control.downcast_ref::<NSTextField>().is_some_and(|f| self.is_little_menu_field(f)) {
                 self.little_menu_key(command)
@@ -506,6 +513,7 @@ define_class!(
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
             self.page_changed(web_view);
+            self.find_page_committed(web_view);
             // A sign-in sent from this page: the page it led to asks to save it.
             self.offer_pending(web_view);
             if let Some(i) = self.is_little_page(web_view) {
@@ -566,6 +574,7 @@ define_class!(
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
             self.ivars().https_pending.borrow_mut().remove(&(web_view as *const WKWebView as usize));
+            self.find_page_loaded(web_view);
             self.page_changed(web_view);
             if let Some(i) = self.is_little_page(web_view) {
                 self.refresh_little_bar(i);
@@ -1017,6 +1026,52 @@ define_class!(
         #[unsafe(method(viewArchive:))]
         fn view_archive(&self, _sender: Option<&AnyObject>) {
             self.toggle_library_page(ebrowser_core::library::LibraryPage::Archive);
+        }
+
+        /// Edit ▸ Find (Cra's FindCommand).
+        #[unsafe(method(find:))]
+        fn find_action(&self, _sender: Option<&AnyObject>) {
+            self.find_command(ebrowser_core::find::FindCommand::Show);
+        }
+
+        #[unsafe(method(findNext:))]
+        fn find_next_action(&self, _sender: Option<&AnyObject>) {
+            self.find_command(ebrowser_core::find::FindCommand::Step { forward: true });
+        }
+
+        #[unsafe(method(findPrevious:))]
+        fn find_previous_action(&self, _sender: Option<&AnyObject>) {
+            self.find_command(ebrowser_core::find::FindCommand::Step { forward: false });
+        }
+
+        #[unsafe(method(useSelectionForFind:))]
+        fn use_selection_for_find_action(&self, _sender: Option<&AnyObject>) {
+            self.find_command(ebrowser_core::find::FindCommand::UseSelection);
+        }
+
+        /// The bar's own ▲ ▼ ✕.
+        #[unsafe(method(findBarPrevious:))]
+        fn find_bar_previous(&self, sender: &NSButton) {
+            if let Some(w) = sender.window() {
+                self.find_step(&w, -1);
+            }
+        }
+
+        #[unsafe(method(findBarNext:))]
+        fn find_bar_next(&self, sender: &NSButton) {
+            if let Some(w) = sender.window() {
+                self.find_step(&w, 1);
+            }
+        }
+
+        #[unsafe(method(findBarField:))]
+        fn find_bar_field(&self, sender: &NSTextField) {
+            self.find_typed(sender);
+        }
+
+        #[unsafe(method(findBarClose:))]
+        fn find_bar_close(&self, sender: &NSButton) {
+            self.close_find_bar_of(sender);
         }
 
         #[unsafe(method(closeLibrary:))]
@@ -2278,6 +2333,10 @@ impl AppDelegate {
             return ui::marked_id(item).and_then(|id| self.with_doc(|d| d.tab_for_row(id))).is_some_and(|t| self.is_awake(t));
         }
         if action == Some(sel!(closeLibrary:)) {
+            // Esc in the find bar's field is the bar's own.
+            if self.find_has_keys() {
+                return false;
+            }
             return self.library_page().is_some() || self.peek_is_open() || self.bar_is_open();
         }
         if action == Some(sel!(expandPeek:)) {
@@ -2459,6 +2518,7 @@ impl AppDelegate {
     /// A page leaving for good: stopped, cut off from ebrowser's delegates, taken off screen, and
     /// anything it had pending about a password dropped.
     pub(crate) fn retire_page(&self, page: &WKWebView) {
+        self.forget_find_page(page);
         unsafe {
             page.stopLoading();
             page.setNavigationDelegate(None);
@@ -3016,6 +3076,12 @@ impl AppDelegate {
         add_item(mtm, &edit, "Copy", Some(sel!(copy:)), "c", cmd);
         add_item(mtm, &edit, "Paste", Some(sel!(paste:)), "v", cmd);
         add_item(mtm, &edit, "Select All", Some(sel!(selectAll:)), "a", cmd);
+        edit.addItem(&NSMenuItem::separatorItem(mtm));
+        // Cra's Edit ▸ Find (FindCommand), by Cra's ids.
+        add_item(mtm, &edit, "Find…", Some(sel!(find:)), "f", cmd);
+        add_item(mtm, &edit, "Find Next", Some(sel!(findNext:)), "g", cmd);
+        add_item(mtm, &edit, "Find Previous", Some(sel!(findPrevious:)), "g", shift_cmd);
+        add_item(mtm, &edit, "Use Selection for Find", Some(sel!(useSelectionForFind:)), "e", cmd);
 
         let view = submenu(mtm, &bar, "View");
         add_item(mtm, &view, "Hide Sidebar", Some(sel!(hideOrShowSidebar:)), "s", cmd);

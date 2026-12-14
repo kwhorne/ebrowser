@@ -275,6 +275,7 @@ impl AppDelegate {
                 w.invalidateCursorRectsForView(divider);
             }
         }
+        self.place_find_bars();
     }
 
     // MARK: Dividers

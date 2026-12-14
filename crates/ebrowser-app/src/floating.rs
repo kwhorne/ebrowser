@@ -23,6 +23,9 @@ use crate::ui::{self, rect};
 
 /// Arc's slide out.
 const REVEAL_DURATION: f64 = 0.22;
+/// The reveal's spring: a little past the mark and back (a bezier with its second point over 1).
+const SPRING_DURATION: f64 = 0.34;
+const SPRING_CURVE: (f32, f32, f32, f32) = (0.25, 1.18, 0.4, 1.0);
 
 pub struct FloatIvars {
     /// The sidebar is out over the page.
@@ -32,6 +35,8 @@ pub struct FloatIvars {
     timer: RefCell<Option<Retained<NSTimer>>>,
     /// Under the sidebar while it floats: its own ground, as it no longer sits on the window's.
     backdrop: RefCell<Option<Retained<NSBox>>>,
+    /// Under the backdrop: the page behind blurred, so the floating sidebar reads as glass.
+    glass: RefCell<Option<Retained<objc2_app_kit::NSVisualEffectView>>>,
     clock: Instant,
 }
 
@@ -43,6 +48,7 @@ impl Default for FloatIvars {
             off_edge: RefCell::default(),
             timer: RefCell::default(),
             backdrop: RefCell::default(),
+            glass: RefCell::default(),
             clock: Instant::now(),
         }
     }
@@ -138,7 +144,10 @@ impl AppDelegate {
             let duration = if out { REVEAL_DURATION } else { geometry::HIDE_DURATION };
             let block = RcBlock::new(move |ctx: NonNull<NSAnimationContext>| {
                 let ctx = unsafe { ctx.as_ref() };
+                // Out on a spring that overshoots a little and settles (Arc's); away without one.
+                let (duration, curve) = if out { (SPRING_DURATION, SPRING_CURVE) } else { (duration, (0.4, 0.0, 1.0, 1.0)) };
                 ctx.setDuration(duration);
+                ctx.setTimingFunction(Some(&objc2_quartz_core::CAMediaTimingFunction::functionWithControlPoints(curve.0, curve.1, curve.2, curve.3)));
                 sidebar.animator().setFrame(target);
             });
             NSAnimationContext::runAnimationGroup(&block);
@@ -174,10 +183,27 @@ impl AppDelegate {
             b.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable);
             sidebar.addSubview_positioned_relativeTo(&b, NSWindowOrderingMode::Below, None);
             *self.ivars().float.backdrop.borrow_mut() = Some(b);
+            // The glass under it: the page behind, blurred, in the window's own appearance.
+            let glass = objc2_app_kit::NSVisualEffectView::initWithFrame(<objc2_app_kit::NSVisualEffectView as objc2::MainThreadOnly>::alloc(mtm), sidebar.bounds());
+            glass.setMaterial(objc2_app_kit::NSVisualEffectMaterial::HUDWindow);
+            glass.setBlendingMode(objc2_app_kit::NSVisualEffectBlendingMode::WithinWindow);
+            glass.setState(objc2_app_kit::NSVisualEffectState::Active);
+            glass.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable);
+            glass.setWantsLayer(true);
+            if let Some(layer) = glass.layer() {
+                layer.setCornerRadius(geometry::CORNER_RADIUS);
+                layer.setMasksToBounds(true);
+            }
+            sidebar.addSubview_positioned_relativeTo(&glass, NSWindowOrderingMode::Below, None);
+            *self.ivars().float.glass.borrow_mut() = Some(glass);
         }
-        // The top colour as it shows over the window's material, made solid: over a page there is
-        // no material under it.
-        let ground = ebrowser_core::palette::Rgba { a: 1.0, ..p.ground };
+        if let Some(g) = self.ivars().float.glass.borrow().as_ref() {
+            g.setFrame(sidebar.bounds());
+            g.setHidden(!floating);
+        }
+        // The space's top colour over the glass, most of the way to solid: the page shows through
+        // as a blur, the colours stay the space's.
+        let ground = ebrowser_core::palette::Rgba { a: 0.86, ..p.ground };
         if let Some(b) = self.ivars().float.backdrop.borrow().as_ref() {
             b.setFillColor(&ui::ns_color(ground));
             b.setBorderWidth(if floating { 0.5 } else { 0.0 });

@@ -50,6 +50,8 @@ pub struct FaviconCache {
     images: RefCell<HashMap<String, Retained<NSImage>>>,
     tried_disk: RefCell<HashSet<String>>,
     glyph_tone: RefCell<HashMap<String, Option<bool>>>,
+    /// Each icon's main colour, None when it has none of its own.
+    main_colour: RefCell<HashMap<String, Option<ebrowser_core::palette::Rgba>>>,
 }
 
 impl Default for FaviconCache {
@@ -61,7 +63,7 @@ impl Default for FaviconCache {
 impl FaviconCache {
     pub fn new(folder: PathBuf) -> FaviconCache {
         let _ = std::fs::create_dir_all(&folder);
-        FaviconCache { folder, images: RefCell::default(), tried_disk: RefCell::default(), glyph_tone: RefCell::default() }
+        FaviconCache { folder, images: RefCell::default(), tried_disk: RefCell::default(), glyph_tone: RefCell::default(), main_colour: RefCell::default() }
     }
 
     /// The icon stored under exactly `key`, from memory or disk.
@@ -90,22 +92,38 @@ impl FaviconCache {
             return *v;
         }
         let side = 32;
-        let v = self.image(Some(key)).and_then(|image| {
-            let rep = draw(&image, side as isize, side as isize)?;
-            let (data, stride) = (rep.bitmapData(), rep.bytesPerRow() as usize);
-            if data.is_null() || stride < side * 4 {
-                return None;
-            }
-            let mut pixels = Vec::with_capacity(side * side * 4);
-            for row in 0..side {
-                // SAFETY: the rep holds `side` rows of `stride` bytes.
-                let line = unsafe { std::slice::from_raw_parts(data.add(row * stride), side * 4) };
-                pixels.extend_from_slice(line);
-            }
-            favicon::glyph_is_dark(&pixels, side)
-        });
+        let v = self.pixels(key, side).and_then(|pixels| favicon::glyph_is_dark(&pixels, side));
         self.glyph_tone.borrow_mut().insert(key.to_string(), v);
         v
+    }
+
+    /// The row's icon's main colour, for the open favorite's rim and fill (Arc 1.175, #1048).
+    pub fn main_colour(&self, key: Option<&str>) -> Option<ebrowser_core::palette::Rgba> {
+        let key = key?;
+        if let Some(v) = self.main_colour.borrow().get(key) {
+            return *v;
+        }
+        let side = 32;
+        let v = self.pixels(key, side).and_then(|pixels| favicon::main_color(&pixels, side));
+        self.main_colour.borrow_mut().insert(key.to_string(), v);
+        v
+    }
+
+    /// The row's icon drawn at `side`×`side`, premultiplied RGBA.
+    fn pixels(&self, key: &str, side: usize) -> Option<Vec<u8>> {
+        let image = self.image(Some(key))?;
+        let rep = draw(&image, side as isize, side as isize)?;
+        let (data, stride) = (rep.bitmapData(), rep.bytesPerRow() as usize);
+        if data.is_null() || stride < side * 4 {
+            return None;
+        }
+        let mut pixels = Vec::with_capacity(side * side * 4);
+        for row in 0..side {
+            // SAFETY: the rep holds `side` rows of `stride` bytes.
+            let line = unsafe { std::slice::from_raw_parts(data.add(row * stride), side * 4) };
+            pixels.extend_from_slice(line);
+        }
+        Some(pixels)
     }
 
     /// The icon a row shows on a fill that is dark or not, and the ink a one-gray glyph is drawn
@@ -125,6 +143,7 @@ impl FaviconCache {
     pub fn forget(&self, key: &str) {
         self.images.borrow_mut().remove(key);
         self.glyph_tone.borrow_mut().clear();
+        self.main_colour.borrow_mut().clear();
         let file = self.folder.join(key::file_name(key));
         crate::work::on_disk(move || {
             let _ = std::fs::remove_file(&file);
@@ -137,6 +156,7 @@ impl FaviconCache {
         self.images.borrow_mut().insert(key.to_string(), image);
         // Rows falling back to this key may show another icon now.
         self.glyph_tone.borrow_mut().clear();
+        self.main_colour.borrow_mut().clear();
         if !persist {
             return;
         }

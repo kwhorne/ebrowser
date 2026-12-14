@@ -734,3 +734,103 @@ mod tests {
         assert!(may_fetch("http://example.com:8080/x.ico", page));
     }
 }
+/// The icon's main colour, as Arc's FaviconDominantColorFetcher gives the open favorite's rim
+/// (Cra's FavoriteSelectionTint.mainColor, GitHub #1048): the coloured pixels of the most common
+/// hue (twelve 30° slices), averaged; None when colour covers under a tenth of the icon (a black
+/// glyph, a white one, a small badge dot). `rgba` is premultiplied, `side`×`side`.
+pub fn main_color(rgba: &[u8], side: usize) -> Option<crate::palette::Rgba> {
+    if side == 0 || rgba.len() != side * side * 4 {
+        return None;
+    }
+    let mut opaque = 0usize;
+    let mut slices = [(0.0f64, 0.0f64, 0.0f64, 0.0f64); 12];
+    for px in rgba.as_chunks::<4>().0 {
+        let a = px[3] as f64;
+        if a < 128.0 {
+            continue;
+        }
+        opaque += 1;
+        let (r, g, b) = ((px[0] as f64 / a).min(1.0), (px[1] as f64 / a).min(1.0), (px[2] as f64 / a).min(1.0));
+        let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+        if hi <= 0.15 || (hi - lo) / hi <= 0.25 {
+            continue;
+        }
+        let hue = if hi == r {
+            (g - b) / (hi - lo)
+        } else if hi == g {
+            2.0 + (b - r) / (hi - lo)
+        } else {
+            4.0 + (r - g) / (hi - lo)
+        };
+        let hue = (hue * 60.0 + 360.0) % 360.0;
+        let w = a / 255.0;
+        let k = ((hue / 30.0) as usize).min(11);
+        slices[k].0 += w;
+        slices[k].1 += r * w;
+        slices[k].2 += g * w;
+        slices[k].3 += b * w;
+    }
+    let top = slices.iter().copied().max_by(|x, y| x.0.total_cmp(&y.0))?;
+    if opaque == 0 || top.0 < opaque as f64 * 0.1 {
+        return None;
+    }
+    let byte = |v: f64| ((v / top.0) * 255.0).round() / 255.0;
+    Some(crate::palette::Rgba::new(byte(top.1), byte(top.2), byte(top.3), 1.0))
+}
+
+/// The open favorite's 2 pt rim, Arc 1.175 (Cra's FavoriteRim): the icon's main colour at half
+/// strength; an icon with no colour of its own keeps the neutral rim, black at 17 % on light
+/// tiles, white at 14 % on dark.
+pub fn favorite_rim(main: Option<crate::palette::Rgba>, dark: bool) -> crate::palette::Rgba {
+    match main {
+        Some(c) => crate::palette::Rgba::new(c.r, c.g, c.b, 0.5),
+        None if dark => crate::palette::Rgba::new(1.0, 1.0, 1.0, 0.14),
+        None => crate::palette::Rgba::new(0.0, 0.0, 0.0, 0.17),
+    }
+}
+
+/// The open favorite's fill under its rim (Cra's FavoriteFill, #1396): plain white at 38 % on a
+/// light space; on a dark one white taken 18 % of the way to the icon's colour, at 56 % (51 % with
+/// no colour).
+pub fn favorite_fill(main: Option<crate::palette::Rgba>, dark: bool) -> crate::palette::Rgba {
+    if !dark {
+        return crate::palette::Rgba::new(1.0, 1.0, 1.0, 0.38);
+    }
+    match main {
+        None => crate::palette::Rgba::new(1.0, 1.0, 1.0, 0.51),
+        Some(c) => {
+            let toward = |v: f64| ((1.0 - 0.18 * (1.0 - v)) * 255.0).round() / 255.0;
+            crate::palette::Rgba::new(toward(c.r), toward(c.g), toward(c.b), 0.56)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tint_tests {
+    use super::*;
+
+    fn icon(colour: [u8; 3], cover: usize, side: usize) -> Vec<u8> {
+        let mut v = vec![0u8; side * side * 4];
+        for (i, px) in v.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if i < cover {
+                px.copy_from_slice(&[colour[0], colour[1], colour[2], 255]);
+            } else {
+                px.copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn spotify_green_rims_its_tile_at_half_strength() {
+        let c = main_color(&icon([0x1E, 0xD7, 0x60], 400, 32), 32).unwrap();
+        assert_eq!(c.hex(), "#1ED760");
+        assert_eq!(favorite_rim(Some(c), false).a, 0.5);
+        // A white icon with a small dot of colour: no colour of its own.
+        assert!(main_color(&icon([0xFF, 0x00, 0x00], 50, 32), 32).is_none());
+        assert_eq!(favorite_rim(None, true).a, 0.14);
+        assert_eq!(favorite_fill(None, false).a, 0.38);
+        let f = favorite_fill(Some(c), true);
+        assert_eq!((f.hex(), f.a), ("#D7F8E2".to_string(), 0.56));
+    }
+}

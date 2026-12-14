@@ -379,7 +379,52 @@ impl AppDelegate {
         }
         field.setStringValue(&NSString::from_str(""));
         self.refresh_command_bar("");
+        let colour = match self.ivars().bar_state.borrow().scope.as_ref() {
+            Some(ebrowser_core::site_search::Scope::Site(site)) => site.color.as_deref().and_then(ebrowser_core::palette::hex::components),
+            _ => None,
+        };
+        self.scope_changed(colour);
         true
+    }
+
+    /// Tab into a scope and Backspace out of it: the bar dips and comes back, and a site's colour
+    /// washes through it and fades (Arc's arc_commandBarBounce and SplashView, as Cra plays them).
+    fn scope_changed(&self, colour: Option<ebrowser_core::palette::Rgba>) {
+        use objc2_app_kit::NSAnimatablePropertyContainer;
+        use objc2_quartz_core::{CABasicAnimation, CAMediaTiming, CAMediaTimingFunction, CATransform3D, NSValueCATransform3DAdditions};
+        let Some(panel) = self.ivars().bar_panel.borrow().clone() else { return };
+        panel.setWantsLayer(true);
+        if let Some(layer) = panel.layer() {
+            // About 1 % smaller and back within 0.2 s, about the bar's centre.
+            let b = panel.bounds();
+            let (cx, cy) = (b.size.width / 2.0, b.size.height / 2.0);
+            let t = CATransform3D::new_translation(cx, cy, 0.0).scale(0.99, 0.99, 1.0).translate(-cx, -cy, 0.0);
+            let dip = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("transform")));
+            unsafe { dip.setToValue(Some(&<objc2_foundation::NSValue as NSValueCATransform3DAdditions>::valueWithCATransform3D(t))) };
+            dip.setDuration(0.1);
+            dip.setAutoreverses(true);
+            dip.setTimingFunction(Some(&CAMediaTimingFunction::functionWithName(unsafe { objc2_quartz_core::kCAMediaTimingFunctionEaseOut })));
+            layer.addAnimation_forKey(&dip, Some(&NSString::from_str("arc_commandBarBounce")));
+        }
+        let Some(colour) = colour else { return };
+        // The colour over the bar's ground, under its field and rows, fading out over 1.2 s.
+        let mtm = self.mtm();
+        let wash = crate::ui::fill_box(mtm, panel.bounds(), Some(ebrowser_core::palette::Rgba::new(colour.r, colour.g, colour.b, 0.45)), 12.0);
+        let first = panel.subviews().firstObject();
+        panel.addSubview_positioned_relativeTo(&wash, objc2_app_kit::NSWindowOrderingMode::Below, first.as_deref());
+        let fading = wash.clone();
+        objc2_app_kit::NSAnimationContext::runAnimationGroup_completionHandler(
+            &block2::RcBlock::new(move |ctx: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
+                let ctx = unsafe { ctx.as_ref() };
+                ctx.setDuration(1.2);
+                ctx.setTimingFunction(Some(&CAMediaTimingFunction::functionWithName(unsafe { objc2_quartz_core::kCAMediaTimingFunctionEaseOut })));
+                fading.animator().setAlphaValue(0.0);
+            }),
+            Some(&block2::RcBlock::new({
+                let wash = wash.clone();
+                move || wash.removeFromSuperview()
+            })),
+        );
     }
 
     /// Backspace on the empty field in a scope: the text it had, and the hint offering it again.
@@ -400,6 +445,7 @@ impl AppDelegate {
             editor.setSelectedRange(NSRange::new(typed.encode_utf16().count(), 0));
         }
         self.refresh_command_bar(&typed);
+        self.scope_changed(None);
         true
     }
 

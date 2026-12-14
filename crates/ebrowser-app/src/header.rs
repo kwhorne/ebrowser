@@ -118,11 +118,14 @@ impl AppDelegate {
 
     /// The address field under the row, or the list in its place while the toolbar shows.
     fn layout_sidebar_top(&self, sidebar: &NSView, toolbar: bool) {
+        // The Library covers the field: laying the sidebar out again (hiding it, bringing it out)
+        // must not show the field over the Library's tabs.
+        let covered = toolbar || self.library_page().is_some();
         if let Some(b) = self.ivars().address_box.borrow().as_ref() {
-            b.setHidden(toolbar);
+            b.setHidden(covered);
         }
         if let Some(a) = self.ivars().address.borrow().as_ref() {
-            a.setHidden(toolbar);
+            a.setHidden(covered);
         }
         if let Some(scroll) = self.ivars().sidebar_scroll.borrow().as_ref() {
             let top = crate::TITLEBAR_INSET + if toolbar { 0.0 } else { crate::ADDRESS_ROW };

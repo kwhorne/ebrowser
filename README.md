@@ -196,7 +196,9 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       DNS rebinding can't get past it; never the Fetch standard's bad ports, on any hop; no
       proxy), Cra's keys and `Favicons/` PNG cache,
       one-gray glyphs (GitHub) drawn in the sidebar's ink; in rows, tiles and the command bar
-- [ ] Favicon colours for tiles and the selection tint
+- [x] The open favorite's tile in its icon's colour (Arc 1.175, Cra's FavoriteSelectionTint): the
+      icon's main hue rims the tile at 2 pt and lightens its fill; an icon with no colour of its
+      own gets Arc's neutral rim
 - [x] Drag and drop in the sidebar with Cra's rules: rows and tiles reorder (quarters and halves
       of a row), a folder's middle takes a row, the gap between Pinned and Today splits them,
       Favorites take tabs by the tile's half, a space in the dock takes a row to the top of its
@@ -220,15 +222,19 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       order (into a split only the one dragged, and the picks end), and its menu acts on all:
       Copy Links (one per line), Open in Split View (up to the pane limit), Move to ▸ a space,
       New Folder with N Items, Archive Tabs (a pinned pick too)
-- [ ] Drag: a row let go outside every window opening in a new window (Cra's tear-off), the gap
-      opening under the line, a link let go on the page's edge to split. The picked menu has no
+- [x] With folders on cards the list opens a row's gap where a dragged row would land, in place
+      of the line, and closes it as the pointer moves on (Cra's SidebarDragGap, Dia 1.60)
+- [ ] Drag: a row let go outside every window opening in a new window (Cra's tear-off), a link
+      let go on the page's edge to split. The picked menu has no
       Share, Mute, Duplicate or Archive Tabs Below yet
 - [x] Hide Sidebar (⌘S, or its edge dragged under 82 pt) as Cra: the page fills the window, the
       window's buttons go, saved per window in windows.json and taken by new windows; Arc's
       floating sidebar slides out over the page when the pointer rests 0.1 s at the left edge (or
       beside the window), stays while the pointer is on it or 76 pt past it, a held button or
       typing in its address field, and goes back after; a window with no tab holds it out
-- [ ] Floating sidebar: Arc's spring and glass material, its own resize handle, ⌃Space reveal,
+- [x] Floating sidebar: comes out on a spring that overshoots a little and settles, over glass
+      (the page behind blurred under the space's colour)
+- [ ] Floating sidebar: its own resize handle, ⌃Space reveal,
       sidebar on the right, slide over a full-screen page
 - [ ] Theme editor, hover fills, grain texture, Peek of closed folders
 - [x] Command bar (⌘T new tab, ⌘L current tab, "New Tab" row): Cra's scoring, ranking, dedupe,
@@ -255,7 +261,9 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       empty field puts an "Actions" pill before it; every command with its key, the most used
       first, New Tab and Edit URL left out; typed, the ones the text names, use nudging them;
       Backspace and Esc leave it as they leave a site
-- [ ] Command bar: the bar in the site's colour, Ask ChatGPT, folder rows, NFC normalisation
+- [x] Command bar: Tab into a scope dips the bar and washes the site's colour through it,
+      fading over 1.2 s; Backspace out dips it (Arc's arc_commandBarBounce and SplashView)
+- [ ] Command bar: Ask ChatGPT, folder rows, NFC normalisation
 - [x] Library in the sidebar (⇧⌘L, ⌘Y for History, Esc): Archived Tabs grouped by day with search,
       Cra's filter (how the tab closed, where it was), restore with Cra's "Tab restored…" toast,
       Open in New Tab, Copy Link, Remove, Clear Archive…; History grouped by day (ebrowser's own

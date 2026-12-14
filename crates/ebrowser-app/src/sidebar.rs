@@ -148,8 +148,20 @@ impl AppDelegate {
                 let (col, row) = (i % columns, i / columns);
                 let frame = rect(col as f64 * (tile_w + TILE_GAP), y + row as f64 * (TILE_HEIGHT + TILE_GAP), tile_w, TILE_HEIGHT);
                 let is_selected = self.with_doc(|d| d.tab_for_row(*id)) == selected && selected.is_some();
-                let fill = if is_selected { p.selected_fill } else { p.pill_fill };
+                // The open favorite: a fill and a 2 pt rim in its icon's main colour (Arc 1.175,
+                // Cra's FavoriteRim and FavoriteFill).
+                let main = if is_selected {
+                    let key = self.with_doc(|d| d.tab_for_row(*id).and_then(|t| d.item(t)).and_then(|i| i.tab()).and_then(|t| t.icon_key().map(str::to_string)));
+                    self.ivars().favicons.main_colour(key.as_deref())
+                } else {
+                    None
+                };
+                let fill = if is_selected { ebrowser_core::favicon::favorite_fill(main, p.is_dark) } else { p.pill_fill };
                 let tile = fill_box(mtm, frame, Some(fill), 10.0);
+                if is_selected {
+                    tile.setBorderWidth(2.0);
+                    tile.setBorderColor(&ui::ns_color(ebrowser_core::favicon::favorite_rim(main, p.is_dark)));
+                }
                 list.addSubview(&tile);
                 let font = NSFont::systemFontOfSize_weight(15.0, unsafe { NSFontWeightSemibold });
                 let icon = self.with_doc(|d| d.tab_for_row(*id)).and_then(|t| self.row_favicon(t, p.is_dark, 20.0));

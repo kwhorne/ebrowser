@@ -67,6 +67,10 @@ struct Dragging {
     hold: ebrowser_core::split::SplitHold,
     /// The line, folder fill and floating row drawn for it.
     marks: Vec<Retained<NSView>>,
+    /// With folders on cards: where the list is opened for the drop (the line's y), and each row
+    /// moved down for it with where it was (Cra's SidebarDragGap, Dia 1.60).
+    gap: Option<f64>,
+    moved: Vec<(Retained<NSView>, f64)>,
 }
 
 /// A drag of the sidebar's edge.
@@ -412,6 +416,8 @@ impl AppDelegate {
             to_space: None,
             hold: Default::default(),
             marks: Vec::new(),
+                gap: None,
+                moved: Vec::new(),
         });
         self.dim_dragged_row();
         true
@@ -504,6 +510,49 @@ impl AppDelegate {
         }
     }
 
+    /// Moves the rows under `at` down a row's pitch, animated, and back any it moved for another
+    /// place. The drop is still found on the rows at rest (`layout.rows`), so a still pointer keeps
+    /// its target while they move.
+    fn open_drag_gap(&self, list: &NSView, at: Option<f64>, marks: &[Retained<NSView>]) {
+        let mut dragging = self.ivars().drag.dragging.borrow_mut();
+        let Some(d) = dragging.as_mut() else { return };
+        if d.gap == at {
+            return;
+        }
+        d.gap = at;
+        let back: Vec<(Retained<NSView>, f64)> = std::mem::take(&mut d.moved);
+        let mut down: Vec<(Retained<NSView>, f64)> = Vec::new();
+        if let Some(y) = at {
+            for v in list.subviews().to_vec() {
+                let f = v.frame();
+                if f.origin.y >= y - 1.0 && !marks.iter().any(|m| **m == *v) {
+                    let rest = back.iter().find(|(b, _)| **b == *v).map_or(f.origin.y, |(_, r)| *r);
+                    down.push((v, rest));
+                }
+            }
+        }
+        let pitch = ROW_HEIGHT;
+        let block = block2::RcBlock::new({
+            let back = back.clone();
+            let down = down.clone();
+            move |ctx: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
+                unsafe { ctx.as_ref() }.setDuration(0.18);
+                for (v, rest) in &back {
+                    if !down.iter().any(|(w, _)| **w == **v) {
+                        let o = v.frame().origin;
+                        objc2_app_kit::NSAnimatablePropertyContainer::animator(&**v).setFrameOrigin(objc2_foundation::NSPoint::new(o.x, *rest));
+                    }
+                }
+                for (v, rest) in &down {
+                    let o = v.frame().origin;
+                    objc2_app_kit::NSAnimatablePropertyContainer::animator(&**v).setFrameOrigin(objc2_foundation::NSPoint::new(o.x, rest + pitch));
+                }
+            }
+        });
+        objc2_app_kit::NSAnimationContext::runAnimationGroup(&block);
+        d.moved = down;
+    }
+
     fn clear_drag_marks(&self) {
         if let Some(d) = self.ivars().drag.dragging.borrow_mut().as_mut() {
             for v in d.marks.drain(..) {
@@ -585,7 +634,10 @@ impl AppDelegate {
                     }
                 }
                 drop(layout);
-                marks.extend(self.drop_marks(&list, width, target, place.line));
+                // With folders on cards the list opens where the drop goes, in place of the line.
+                let cards = self.ivars().settings.borrow().folder_cards;
+                marks.extend(self.drop_marks(&list, width, target, if cards { None } else { place.line }));
+                self.open_drag_gap(&list, if cards { place.line.map(|(y, _)| y) } else { None }, &marks);
             }
         }
 

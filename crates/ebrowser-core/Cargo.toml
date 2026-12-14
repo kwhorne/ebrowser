@@ -1,6 +1,6 @@
 [package]
 name = "ebrowser-core"
-version = "0.1.48"
+version = "0.1.49"
 description = "ebrowser's models and decisions: no AppKit, no WebKit (port of Cra's CraCore)"
 edition.workspace = true
 license.workspace = true

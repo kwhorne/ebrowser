@@ -49,45 +49,55 @@ fn importable(url: &str) -> bool {
 /// Every profile's most typed and most recent pages, one row per address: where profiles share
 /// one, counts add up and the latest visit wins (as Cra merges typed rows).
 pub fn read_chromium_history(user_data: &Path) -> Result<Vec<ChromiumPage>, ReadError> {
+    Ok(merge_pages(read_chromium_history_by_profile(user_data)?.into_iter().flat_map(|(_, p)| p)))
+}
+
+/// Pages from several profiles, one row per address: counts add up and the latest visit wins.
+pub fn merge_pages(pages: impl IntoIterator<Item = ChromiumPage>) -> Vec<ChromiumPage> {
+    let mut by_url: HashMap<String, ChromiumPage> = HashMap::new();
+    for r in pages {
+        match by_url.get_mut(&r.url) {
+            Some(have) => {
+                have.typed_count = have.typed_count.saturating_add(r.typed_count);
+                have.visit_count = have.visit_count.saturating_add(r.visit_count);
+                if r.last_visit > have.last_visit {
+                    have.last_visit = r.last_visit;
+                }
+                if have.title.is_empty() {
+                    have.title = r.title;
+                }
+            }
+            None => {
+                by_url.insert(r.url.clone(), r);
+            }
+        }
+    }
+    let mut out: Vec<ChromiumPage> = by_url.into_values().collect();
+    out.sort_by(|a, b| b.last_visit.cmp(&a.last_visit).then_with(|| a.url.cmp(&b.url)));
+    out
+}
+
+/// Each profile's pages, by its folder's name ("Default", "Profile 1").
+pub fn read_chromium_history_by_profile(user_data: &Path) -> Result<Vec<(String, Vec<ChromiumPage>)>, ReadError> {
     let profiles = chromium_profiles_with(user_data, |p| p.join("History").is_file());
     if profiles.is_empty() {
         return Err(ReadError::NotFound);
     }
-    let mut by_url: HashMap<String, ChromiumPage> = HashMap::new();
+    let mut out = Vec::new();
     let mut failed = None;
     let mut read_any = false;
     for profile in profiles {
         match read_history_db(&profile.join("History")) {
             Ok(rows) => {
                 read_any = true;
-                for r in rows {
-                    match by_url.get_mut(&r.url) {
-                        Some(have) => {
-                            have.typed_count = have.typed_count.saturating_add(r.typed_count);
-                            have.visit_count = have.visit_count.saturating_add(r.visit_count);
-                            if r.last_visit > have.last_visit {
-                                have.last_visit = r.last_visit;
-                            }
-                            if have.title.is_empty() {
-                                have.title = r.title;
-                            }
-                        }
-                        None => {
-                            by_url.insert(r.url.clone(), r);
-                        }
-                    }
-                }
+                out.push((crate::passwords::folder_name(&profile), rows));
             }
             Err(e) => failed = Some(e),
         }
     }
     match failed {
         Some(e) if !read_any => Err(e),
-        _ => {
-            let mut out: Vec<ChromiumPage> = by_url.into_values().collect();
-            out.sort_by(|a, b| b.last_visit.cmp(&a.last_visit).then_with(|| a.url.cmp(&b.url)));
-            Ok(out)
-        }
+        _ => Ok(out),
     }
 }
 
@@ -140,9 +150,9 @@ fn read_history_db(db: &Path) -> Result<Vec<ChromiumPage>, ReadError> {
 impl History {
     /// Merges pages read from another browser, as Cra's ImportedTypedHistory.merging does: a typed
     /// address is kept under its root page and completes; counts and the last visit only grow; a
-    /// title is filled only where there was none. They count for the default profile, where Arc's
-    /// spaces come in. History then keeps its `HISTORY_KEPT` most recent pages.
-    pub fn import_pages(&mut self, pages: &[ChromiumPage]) -> HistoryImport {
+    /// title is filled only where there was none. They count for `profile`, the one the spaces of
+    /// the source profile came in on. History then keeps its `HISTORY_KEPT` most recent pages.
+    pub fn import_pages(&mut self, pages: &[ChromiumPage], profile: Option<crate::Id>) -> HistoryImport {
         let mut out = HistoryImport::default();
         for p in pages {
             if !importable(&p.url) {
@@ -158,7 +168,7 @@ impl History {
                 profiles: None,
                 typed_count: None,
             });
-            e.visited_in(None);
+            e.visited_in(profile);
             if p.typed_count > 0 {
                 e.typed_count = Some(e.typed_count.unwrap_or(0).max(i64::from(p.typed_count)));
             }
@@ -249,7 +259,7 @@ mod tests {
             ChromiumPage { url: "https://example.com".into(), title: "Example".into(), typed_count: 12, visit_count: 40, last_visit: t(2) },
             ChromiumPage { url: "https://example.com/docs".into(), title: "Docs".into(), typed_count: 0, visit_count: 1, last_visit: t(5) },
         ];
-        let r = h.import_pages(&pages);
+        let r = h.import_pages(&pages, None);
         assert_eq!(r, HistoryImport { added: 1, updated: 1 });
         // Typed: under its root page, and it completes.
         let root = &h.by_url["https://example.com/"];
@@ -258,7 +268,7 @@ mod tests {
         let docs = &h.by_url["https://example.com/docs"];
         assert_eq!((docs.visit_count, docs.last_visit, docs.title.as_str()), (2, t(1), "Docs"));
         // A second import changes nothing.
-        assert_eq!(h.import_pages(&pages), HistoryImport::default());
+        assert_eq!(h.import_pages(&pages, None), HistoryImport::default());
     }
 
     #[test]
@@ -269,7 +279,7 @@ mod tests {
         let urls: Vec<&str> = got.iter().map(|p| p.url.as_str()).collect();
         assert_eq!(urls, ["https://arc-typed.example.com/", "https://arc-typed.example.com/reports/q4", "https://news.example.org/story"]);
         let mut h = History::default();
-        assert_eq!(h.import_pages(&got), HistoryImport { added: 3, updated: 0 });
+        assert_eq!(h.import_pages(&got, None), HistoryImport { added: 3, updated: 0 });
         assert_eq!(h.by_url["https://arc-typed.example.com/"].typed_count, Some(12));
     }
 

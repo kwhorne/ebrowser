@@ -48,6 +48,13 @@ impl AppDelegate {
         }
     }
 
+    /// The profile a page is on, told by its WebKit store: a tab's, a Peek's or a Little
+    /// Window's alike. None is Default.
+    pub(crate) fn profile_of_page(&self, page: &objc2_web_kit::WKWebView) -> Option<Id> {
+        let store = unsafe { page.configuration().websiteDataStore() };
+        self.ivars().data_stores.borrow().iter().find(|(_, s)| ***s == *store).map(|(id, _)| *id)
+    }
+
     /// The profile tab `tab`'s pages load in.
     pub(crate) fn profile_of_tab(&self, tab: Id) -> Option<Id> {
         self.with_doc(|d| d.space_of_item(tab).and_then(|s| d.profile_of_space(s)))

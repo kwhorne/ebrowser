@@ -249,6 +249,11 @@ pub fn chromium_profiles_with(user_data: &Path, has: impl Fn(&Path) -> bool) -> 
 /// site"), have no password or don't decrypt are left out. Each database is read from a copy, so
 /// a running browser's lock doesn't matter.
 pub fn read_chromium_logins(user_data: &Path, key: &Key) -> Result<Vec<PlainLogin>, ReadError> {
+    Ok(read_chromium_logins_by_profile(user_data, key)?.into_iter().flat_map(|(_, l)| l).collect())
+}
+
+/// Each profile's saved logins, by its folder's name ("Default", "Profile 1").
+pub fn read_chromium_logins_by_profile(user_data: &Path, key: &Key) -> Result<Vec<(String, Vec<PlainLogin>)>, ReadError> {
     let profiles = chromium_profiles(user_data);
     if profiles.is_empty() {
         return Err(ReadError::NotFound);
@@ -261,7 +266,7 @@ pub fn read_chromium_logins(user_data: &Path, key: &Key) -> Result<Vec<PlainLogi
         match read_login_data(&profile.join("Login Data"), key) {
             Ok(l) => {
                 read_any = true;
-                out.extend(l);
+                out.push((folder_name(&profile), l));
             }
             Err(e) => failed = Some(e),
         }
@@ -270,6 +275,11 @@ pub fn read_chromium_logins(user_data: &Path, key: &Key) -> Result<Vec<PlainLogi
         Some(e) if !read_any => Err(e),
         _ => Ok(out),
     }
+}
+
+/// A Chromium profile folder's name: "Default", "Profile 1".
+pub fn folder_name(profile: &Path) -> String {
+    profile.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// A database another app may hold open, read from a copy in a folder of our own, so its lock
@@ -394,6 +404,10 @@ pub struct SavedLogin {
     /// Where it came from: "Arc", or none when saved in ebrowser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// The profile it was saved in; none is Default. Only pages on that profile are offered it,
+    /// as each of Arc's Chromium profiles keeps its own passwords.
+    #[serde(rename = "profileID", default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Id>,
 }
 
 impl SavedLogin {
@@ -460,11 +474,12 @@ fn chromium_time(micros: i64) -> Timestamp {
 }
 
 impl LoginStore {
-    /// Adds what isn't saved yet, by site and user; a login already there wins, as in Cra.
-    pub fn import(&mut self, logins: &[PlainLogin], key: &LoginKey, source: &str) -> LoginImport {
+    /// Adds what isn't saved yet in `profile`, by site and user; a login already there wins, as in
+    /// Cra.
+    pub fn import(&mut self, logins: &[PlainLogin], key: &LoginKey, source: &str, profile: Option<Id>) -> LoginImport {
         let mut result = LoginImport::default();
         for l in logins {
-            if self.logins.iter().any(|s| s.signon_realm == l.signon_realm && s.username == l.username) {
+            if self.logins.iter().any(|s| s.profile == profile && s.signon_realm == l.signon_realm && s.username == l.username) {
                 result.kept += 1;
                 continue;
             }
@@ -478,6 +493,7 @@ impl LoginStore {
                 encrypted_password: String::new(),
                 date_created: chromium_time(l.created),
                 source: Some(source.to_string()),
+                profile,
             };
             if !saved.seal(&l.password, key) {
                 result.failed += 1;
@@ -490,19 +506,19 @@ impl LoginStore {
         result
     }
 
-    /// The logins for a page's realm, most recent first.
-    pub fn matching(&self, realm: &str) -> Vec<&SavedLogin> {
-        let mut out: Vec<&SavedLogin> = self.logins.iter().filter(|l| l.signon_realm == realm).collect();
+    /// The logins for a page's realm on `profile`, most recent first.
+    pub fn matching(&self, realm: &str, profile: Option<Id>) -> Vec<&SavedLogin> {
+        let mut out: Vec<&SavedLogin> = self.logins.iter().filter(|l| l.signon_realm == realm && l.profile == profile).collect();
         out.sort_by_key(|a| std::cmp::Reverse(a.date_created));
         out
     }
 
     /// After a sign-in to `realm` with this user and password: what to offer.
-    pub fn offer(&self, realm: &str, username: &str, password: &str, key: &LoginKey) -> SaveOffer {
+    pub fn offer(&self, realm: &str, username: &str, password: &str, key: &LoginKey, profile: Option<Id>) -> SaveOffer {
         if password.is_empty() || self.never_save.iter().any(|r| r == realm) {
             return SaveOffer::Nothing;
         }
-        let same_site: Vec<&SavedLogin> = self.logins.iter().filter(|l| l.signon_realm == realm).collect();
+        let same_site = self.matching(realm, profile);
         if let Some(l) = same_site.iter().find(|l| l.username == username) {
             return if l.password(key).as_deref() == Some(password) { SaveOffer::Nothing } else { SaveOffer::Update(l.id) };
         }
@@ -514,8 +530,9 @@ impl LoginStore {
         SaveOffer::Save
     }
 
-    /// Saves a login typed into a page; None when it could not be encrypted.
-    pub fn save(&mut self, realm: &str, origin_url: &str, username: &str, password: &str, key: &LoginKey, now: Timestamp) -> Option<Id> {
+    /// Saves a login typed into a page on `profile`; None when it could not be encrypted.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save(&mut self, realm: &str, origin_url: &str, username: &str, password: &str, key: &LoginKey, profile: Option<Id>, now: Timestamp) -> Option<Id> {
         let id = Id::new();
         let mut saved = SavedLogin {
             id,
@@ -527,6 +544,7 @@ impl LoginStore {
             encrypted_password: String::new(),
             date_created: now,
             source: None,
+            profile,
         };
         if !saved.seal(password, key) {
             return None;
@@ -627,6 +645,7 @@ mod tests {
             encrypted_password: String::new(),
             date_created: at(when),
             source: None,
+            profile: None,
         };
         let (old, new, blank) = (login("ada@example.com", "2026-01-01T00:00:00Z"), login("bob@example.com", "2026-06-01T00:00:00Z"), login("", "2025-01-01T00:00:00Z"));
         let saved = vec![&new, &old, &blank];
@@ -695,9 +714,9 @@ mod tests {
         let ours = LoginKey::from_secret("ebrowser").unwrap();
         let logins = read_chromium_logins(&user_data(), &arc).unwrap();
         let mut store = LoginStore::default();
-        assert_eq!(store.import(&logins, &ours, "Arc"), LoginImport { added: 3, kept: 1, failed: 0 });
-        assert_eq!(store.import(&logins, &ours, "Arc"), LoginImport { added: 0, kept: 4, failed: 0 });
-        let saved = store.matching("https://example.com/");
+        assert_eq!(store.import(&logins, &ours, "Arc", None), LoginImport { added: 3, kept: 1, failed: 0 });
+        assert_eq!(store.import(&logins, &ours, "Arc", None), LoginImport { added: 0, kept: 4, failed: 0 });
+        let saved = store.matching("https://example.com/", None);
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].password(&ours).as_deref(), Some("correct horse"));
         assert!(!saved[0].encrypted_password.contains("correct"));
@@ -710,8 +729,33 @@ mod tests {
         let mut odd = logins[0].clone();
         odd.signon_realm = "https://id.example/".into();
         odd.origin_url = "https://id.example/login?code=1#t=2".into();
-        store.import(&[odd], &ours, "Arc");
-        assert_eq!(store.matching("https://id.example/")[0].origin_url, "https://id.example/login");
+        store.import(&[odd], &ours, "Arc", None);
+        assert_eq!(store.matching("https://id.example/", None)[0].origin_url, "https://id.example/login");
+    }
+
+    #[test]
+    fn logins_belong_to_a_profile() {
+        let key = LoginKey::from_secret("ebrowser").unwrap();
+        let realm = "https://example.com/";
+        let work = Id::new();
+        let mut store = LoginStore::default();
+        store.save(realm, "https://example.com/login", "ada", "home pw", &key, None, Timestamp::now()).unwrap();
+        assert_eq!(store.matching(realm, Some(work)).len(), 0, "Default's login isn't offered on Work");
+        assert_eq!(store.offer(realm, "ada", "work pw", &key, Some(work)), SaveOffer::Save, "a login of its own on Work");
+        store.save(realm, "https://example.com/login", "ada", "work pw", &key, Some(work), Timestamp::now()).unwrap();
+        assert_eq!(store.matching(realm, None)[0].password(&key).as_deref(), Some("home pw"));
+        assert_eq!(store.matching(realm, Some(work))[0].password(&key).as_deref(), Some("work pw"));
+        let json = serde_json::to_string(&store).unwrap();
+        assert_eq!(json.matches("profileID").count(), 1, "Default's has none");
+        let back: LoginStore = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, store);
+        let arc = chromium_key("fixture-arc-secret").unwrap();
+        let by = read_chromium_logins_by_profile(&user_data(), &arc).unwrap();
+        assert!(by.iter().any(|(f, _)| f == "Default"));
+        let mut store = LoginStore::default();
+        let all: Vec<PlainLogin> = by.iter().flat_map(|(_, l)| l.iter().cloned()).collect();
+        let first = store.import(&all, &key, "Arc", None);
+        assert_eq!(store.import(&all, &key, "Arc", Some(work)).added, first.added, "a profile imports its own copy");
     }
 
     #[test]
@@ -719,18 +763,18 @@ mod tests {
         let key = LoginKey::from_secret("ebrowser").unwrap();
         let realm = "https://example.com/";
         let mut store = LoginStore::default();
-        assert_eq!(store.offer(realm, "ada", "pw1", &key), SaveOffer::Save);
-        let id = store.save(realm, "https://example.com/login", "ada", "pw1", &key, Timestamp::now()).unwrap();
-        assert_eq!(store.offer(realm, "ada", "pw1", &key), SaveOffer::Nothing);
-        assert_eq!(store.offer(realm, "ada", "pw2", &key), SaveOffer::Update(id));
-        assert_eq!(store.offer(realm, "bob", "pw1", &key), SaveOffer::Save);
+        assert_eq!(store.offer(realm, "ada", "pw1", &key, None), SaveOffer::Save);
+        let id = store.save(realm, "https://example.com/login", "ada", "pw1", &key, None, Timestamp::now()).unwrap();
+        assert_eq!(store.offer(realm, "ada", "pw1", &key, None), SaveOffer::Nothing);
+        assert_eq!(store.offer(realm, "ada", "pw2", &key, None), SaveOffer::Update(id));
+        assert_eq!(store.offer(realm, "bob", "pw1", &key, None), SaveOffer::Save);
         // A password-only second step with the saved password.
-        assert_eq!(store.offer(realm, "", "pw1", &key), SaveOffer::Nothing);
-        assert_eq!(store.offer(realm, "ada", "", &key), SaveOffer::Nothing);
+        assert_eq!(store.offer(realm, "", "pw1", &key, None), SaveOffer::Nothing);
+        assert_eq!(store.offer(realm, "ada", "", &key, None), SaveOffer::Nothing);
         assert!(store.update_password(id, "pw2", &key, Timestamp::now()));
-        assert_eq!(store.matching(realm)[0].password(&key).as_deref(), Some("pw2"));
+        assert_eq!(store.matching(realm, None)[0].password(&key).as_deref(), Some("pw2"));
         store.never("https://never.example.com/");
-        assert_eq!(store.offer("https://never.example.com/", "ada", "x", &key), SaveOffer::Nothing);
+        assert_eq!(store.offer("https://never.example.com/", "ada", "x", &key, None), SaveOffer::Nothing);
         let json = serde_json::to_string(&store).unwrap();
         assert!(json.contains("neverSave") && !json.contains("pw2"));
         assert!(store.forget_never("https://never.example.com/"));
@@ -795,6 +839,7 @@ mod tests {
             encrypted_password: String::new(),
             date_created: Timestamp::now(),
             source: None,
+            profile: None,
         })
         .unwrap();
         v["originURL"] = "https://id.example/login?code=1".into();

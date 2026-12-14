@@ -418,15 +418,19 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       (Arc 1.173); a new tab a page's link opens goes to its route's space too (Cra #868, the
       first address only). Import from Arc brings StorableLinkRouting.json with the spaces, its
       routes to a space going to the one made for it
-- [ ] Passwords: passkeys; import from Chrome, Safari, Firefox, Dia; Arc's profiles
+- [ ] Passwords: passkeys; import from Chrome, Safari, Firefox, Dia
 - [x] Profiles (Arc's, after Cra's pane and WebKitStores): each profile's pages keep their cookies,
       site storage and cache in a WebKit store of their own (Default keeps WebKit's default one,
       where Arc's cookies went); Settings ▸ Profiles lists them with how many spaces use each,
       makes, renames (Default too) and deletes them (only while no space uses one, its data going
       with it), and moves each space onto one, its pages loading again there; a Peek opens in its
-      tab's profile, and New Space takes the profile of the space it was made from. Not yet:
-      passwords, history and Arc's cookies per profile, a profile's own search engine and
-      archive time, Little Windows' profile badge, and Arc's profiles from the import
+      tab's profile, and New Space takes the profile of the space it was made from. Saved
+      passwords belong to the profile they were saved on, and only its pages are offered them;
+      Settings ▸ Passwords names the profile of any but Default's. Import from Arc puts each
+      space on the profile of its Arc profile's name (Local State's), made when there's none,
+      and each Arc profile's passwords, history and cookies go there too (the cookies into
+      that profile's WebKit store). Not yet: a profile's own search engine and archive time,
+      Little Windows' profile badge
 - [ ] Settings: Cra's Shortcuts, Icon, Advanced, Privacy and Extensions panes
 - [ ] Easels, Boosts, ...
 - [x] App bundle (`.app`), signed with a Developer ID, notarized and stapled (see Building)

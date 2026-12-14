@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 use std::cell::{OnceCell, RefCell};
 use std::time::Instant;
 
-use ebrowser_core::Timestamp;
+use ebrowser_core::{Id, Timestamp};
 use ebrowser_core::passwords::{self, LoginKey, LoginStore, SaveOffer};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -175,6 +175,8 @@ pub struct PendingLogin {
     password: String,
     offer: SaveOffer,
     at: std::time::Instant,
+    /// The page's profile: the login is saved there.
+    profile: Option<Id>,
 }
 
 impl Drop for PendingLogin {
@@ -480,6 +482,7 @@ impl AppDelegate {
             password: password.to_string(),
             offer,
             at: Instant::now(),
+            profile: self.profile_of_page(page),
         });
         // Dropped after its time even if the page never moves on.
         let weak = objc2::rc::Weak::from(self);
@@ -501,7 +504,7 @@ impl AppDelegate {
         };
         let Some(mut pending) = pending else { return };
         self.with_own_key(move |app, key| {
-            pending.offer = app.ivars().logins.store.borrow().offer(&pending.realm, &pending.username, &pending.password, key);
+            pending.offer = app.ivars().logins.store.borrow().offer(&pending.realm, &pending.username, &pending.password, key, pending.profile);
             // Still in time and on screen, and nothing else asking meanwhile (macOS may have
             // asked about the Keychain for a while).
             let fresh = pending.at.elapsed() < PENDING_FOR;
@@ -519,7 +522,7 @@ impl AppDelegate {
         }
         let (choices, chosen) = {
             let store = self.ivars().logins.store.borrow();
-            passwords::fill_choices(&store.matching(realm), typed)
+            passwords::fill_choices(&store.matching(realm, self.profile_of_page(page)), typed)
         };
         if choices.is_empty() {
             return;
@@ -696,7 +699,7 @@ impl AppDelegate {
                     store.update_password(id, &pending.password, &key, Timestamp::now());
                 }
                 (ANSWER_SAVE, _) => {
-                    if store.save(&pending.realm, &pending.origin_url, &pending.username, &pending.password, &key, Timestamp::now()).is_none() {
+                    if store.save(&pending.realm, &pending.origin_url, &pending.username, &pending.password, &key, pending.profile, Timestamp::now()).is_none() {
                         eprintln!("ebrowser: the password could not be encrypted, so it was not saved");
                         return;
                     }

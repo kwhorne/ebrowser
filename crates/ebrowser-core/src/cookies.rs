@@ -85,11 +85,34 @@ fn cookie_db(profile: &Path) -> Option<PathBuf> {
 /// One per host, name and path: when profiles share one, the most recently used wins, since
 /// ebrowser has one cookie store. A profile that can't be read doesn't keep the others out.
 pub fn read_chromium_cookies(user_data: &Path, key: &Key, now: i64) -> Result<Vec<PlainCookie>, ReadError> {
+    Ok(merge_cookies(read_chromium_cookies_by_profile(user_data, key, now)?.into_iter().flat_map(|(_, c)| c)))
+}
+
+/// Cookies from several profiles going into one store: one per host, name and path, the most
+/// recently used winning.
+pub fn merge_cookies(cookies: impl IntoIterator<Item = PlainCookie>) -> Vec<PlainCookie> {
+    let mut best: HashMap<(String, String, String), PlainCookie> = HashMap::new();
+    for c in cookies {
+        let k = (c.host.clone(), c.name.clone(), c.path.clone());
+        match best.get(&k) {
+            Some(have) if have.last_access >= c.last_access => {}
+            _ => {
+                best.insert(k, c);
+            }
+        }
+    }
+    let mut out: Vec<PlainCookie> = best.into_values().collect();
+    out.sort_by(|a, b| (&a.host, &a.name, &a.path).cmp(&(&b.host, &b.name, &b.path)));
+    out
+}
+
+/// Each profile's cookies, by its folder's name ("Default", "Profile 1").
+pub fn read_chromium_cookies_by_profile(user_data: &Path, key: &Key, now: i64) -> Result<Vec<(String, Vec<PlainCookie>)>, ReadError> {
     let profiles = chromium_profiles_with(user_data, |p| cookie_db(p).is_some());
     if profiles.is_empty() {
         return Err(ReadError::NotFound);
     }
-    let mut best: HashMap<(String, String, String), PlainCookie> = HashMap::new();
+    let mut out = Vec::new();
     let mut failed = None;
     let mut read_any = false;
     for profile in profiles {
@@ -97,26 +120,14 @@ pub fn read_chromium_cookies(user_data: &Path, key: &Key, now: i64) -> Result<Ve
         match read_cookie_db(&db, key, now) {
             Ok(found) => {
                 read_any = true;
-                for c in found {
-                    let k = (c.host.clone(), c.name.clone(), c.path.clone());
-                    match best.get(&k) {
-                        Some(have) if have.last_access >= c.last_access => {}
-                        _ => {
-                            best.insert(k, c);
-                        }
-                    }
-                }
+                out.push((crate::passwords::folder_name(&profile), found));
             }
             Err(e) => failed = Some(e),
         }
     }
     match failed {
         Some(e) if !read_any => Err(e),
-        _ => {
-            let mut out: Vec<PlainCookie> = best.into_values().collect();
-            out.sort_by(|a, b| (&a.host, &a.name, &a.path).cmp(&(&b.host, &b.name, &b.path)));
-            Ok(out)
-        }
+        _ => Ok(out),
     }
 }
 

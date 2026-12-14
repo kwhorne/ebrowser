@@ -52,6 +52,37 @@ pub struct ImportedSpace {
     pub favorites: Vec<ImportedItem>,
     pub pinned: Vec<ImportedItem>,
     pub today: Vec<ImportedItem>,
+    /// The Chromium profile the space was on, when not Default.
+    pub profile: Option<ImportedProfile>,
+}
+
+/// One of Arc's Chromium profiles: its folder under `User Data` ("Profile 1") and the name Arc
+/// shows (from Local State, else the folder).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportedProfile {
+    pub folder: String,
+    pub name: String,
+}
+
+/// A space's `profile`: `{"custom": {"_0": {"directoryBasename": "Profile 1"}}}`; Default's is
+/// `{"default": true}`. Only a plain "Profile <n>" folder is taken.
+pub fn arc_profile_folder(profile: Option<&Value>) -> Option<String> {
+    let folder = profile?.get("custom")?.get("_0")?.get("directoryBasename")?.as_str()?;
+    (folder.starts_with("Profile ") && !folder.contains('/') && !folder.contains("..")).then(|| folder.to_string())
+}
+
+/// Local State's `profile.info_cache`: the name a Chromium browser shows for each profile folder.
+pub fn chromium_profile_names(user_data: &Path) -> HashMap<String, String> {
+    let Ok(bytes) = std::fs::read(user_data.join("Local State")) else { return HashMap::new() };
+    let Ok(root) = serde_json::from_slice::<Value>(&bytes) else { return HashMap::new() };
+    pairs_of(root.get("profile").and_then(|p| p.get("info_cache")))
+        .into_iter()
+        .filter_map(|(folder, v)| Some((folder, v.get("name")?.as_str()?.to_string())))
+        .collect()
+}
+
+fn pairs_of(v: Option<&Value>) -> Vec<(String, &Value)> {
+    v.and_then(Value::as_object).map(|o| o.iter().map(|(k, v)| (k.clone(), v)).collect()).unwrap_or_default()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -266,6 +297,14 @@ pub fn arc_plan_from(dir: &Path) -> Result<ImportPlan, ImportError> {
     let sidebar = std::fs::read(dir.join("StorableSidebar.json")).map_err(|_| ImportError::NotFound)?;
     let archive = std::fs::read(dir.join("StorableArchiveItems.json")).ok();
     let mut plan = arc_plan(&sidebar, archive.as_deref())?;
+    let names = chromium_profile_names(&dir.join("User Data"));
+    for sp in &mut plan.spaces {
+        if let Some(p) = &mut sp.profile
+            && let Some(name) = names.get(&p.folder).and_then(|n| crate::profiles::cleaned(n))
+        {
+            p.name = name;
+        }
+    }
     plan.routing = std::fs::read(dir.join("StorableLinkRouting.json")).ok().and_then(|j| crate::link_routing::arc_routing(&j, &plan.space_titles));
     Ok(plan)
 }
@@ -335,6 +374,7 @@ pub fn arc_plan(sidebar: &[u8], archive: Option<&[u8]>) -> Result<ImportPlan, Im
             favorites,
             pinned: conv.list(pinned_id.as_ref()),
             today: conv.list(today_id.as_ref()),
+            profile: arc_profile_folder(profile).map(|folder| ImportedProfile { name: folder.clone(), folder }),
         });
     }
 
@@ -529,6 +569,18 @@ pub struct ImportResult {
     pub archived: usize,
     /// The spaces made, by Arc's title lowercased.
     pub spaces_by_title: HashMap<String, Id>,
+    /// Each source profile folder whose spaces came in, and the profile they went on (None:
+    /// Default). Default's folder is always there.
+    pub profiles_by_folder: HashMap<String, Option<Id>>,
+    /// Profiles made for the import.
+    pub profiles_made: usize,
+}
+
+impl ImportResult {
+    /// The profile what Arc kept in `folder` goes on: the one its spaces went on, else Default.
+    pub fn profile_for_folder(&self, folder: &str) -> Option<Id> {
+        self.profiles_by_folder.get(folder).copied().flatten()
+    }
 }
 
 impl ImportResult {
@@ -551,6 +603,7 @@ pub struct ImportChoice {
 pub fn apply(doc: &mut SidebarDocument, archive: &mut crate::archive::Archive, plan: &ImportPlan, choice: ImportChoice, now: Timestamp) -> ImportResult {
     let mut result = ImportResult::default();
     let mut imported: HashMap<String, Id> = HashMap::new();
+    result.profiles_by_folder.insert("Default".into(), None);
     for sp in &plan.spaces {
         let title = free_title(doc, &sp.title);
         let space = doc.create_space(&title, &sp.emoji, sp.theme.clone(), now);
@@ -559,6 +612,25 @@ pub fn apply(doc: &mut SidebarDocument, archive: &mut crate::archive::Archive, p
         }
         imported.entry(sp.title.to_lowercase()).or_insert(space);
         result.spaces_by_title.entry(sp.title.to_lowercase()).or_insert(space);
+        // A source profile's spaces go on the profile of its name, made when there's none (Cra).
+        if let Some(source) = &sp.profile {
+            let profile = match result.profiles_by_folder.get(&source.folder) {
+                Some(p) => *p,
+                None => {
+                    let found = doc.profile_list().iter().find(|p| p.name.eq_ignore_ascii_case(&source.name)).map(|p| p.id);
+                    let p = found.or_else(|| {
+                        let made = doc.create_profile(&source.name);
+                        result.profiles_made += usize::from(made.is_some());
+                        made
+                    });
+                    result.profiles_by_folder.insert(source.folder.clone(), p);
+                    p
+                }
+            };
+            if let Some(p) = profile {
+                doc.set_space_profile(space, Some(p));
+            }
+        }
         result.spaces += 1;
         let Some(s) = doc.space(space).cloned() else { continue };
         insert(doc, &sp.favorites, s.favorites_container_id, true, now, &mut result);
@@ -742,5 +814,35 @@ mod tests {
         let again = apply(&mut doc, &mut archive, &plan, ImportChoice { today: false, archive: true }, now);
         assert_eq!(again.archived, 0);
         assert!(doc.spaces.iter().any(|s| s.title == "Home 2"));
+    }
+
+    #[test]
+    fn spaces_keep_their_arc_profile() {
+        let custom = serde_json::json!({"custom": {"_0": {"directoryBasename": "Profile 1"}}});
+        assert_eq!(arc_profile_folder(Some(&custom)).as_deref(), Some("Profile 1"));
+        assert_eq!(arc_profile_folder(Some(&serde_json::json!({"default": true}))), None);
+        let sneaky = serde_json::json!({"custom": {"_0": {"directoryBasename": "Profile 1/../../x"}}});
+        assert_eq!(arc_profile_folder(Some(&sneaky)), None);
+
+        let mut plan = arc_plan_from(&fixture()).unwrap();
+        plan.spaces[1].profile = Some(ImportedProfile { folder: "Profile 1".into(), name: "Work".into() });
+        let mut doc = SidebarDocument::fresh();
+        let mut archive = crate::archive::Archive::new();
+        let r = apply(&mut doc, &mut archive, &plan, ImportChoice { today: false, archive: false }, Timestamp::now());
+        assert_eq!(r.profiles_made, 1);
+        let work_profile = r.profile_for_folder("Profile 1");
+        assert!(work_profile.is_some());
+        assert_eq!(r.profile_for_folder("Default"), None);
+        assert_eq!(r.profile_for_folder("Profile 9"), None, "a folder no space came from goes on Default");
+        let work = r.spaces_by_title["work"];
+        let home = r.spaces_by_title["home"];
+        assert_eq!(doc.profile_of_space(work), work_profile);
+        assert_eq!(doc.profile_of_space(home), None);
+        assert_eq!(doc.profile_name(work_profile), "Work");
+        // Again: the profile called that is used, not a second one.
+        let again = apply(&mut doc, &mut archive, &plan, ImportChoice { today: false, archive: false }, Timestamp::now());
+        assert_eq!(again.profiles_made, 0);
+        assert_eq!(again.profile_for_folder("Profile 1"), work_profile);
+        assert_eq!(doc.profile_list().len(), 1);
     }
 }

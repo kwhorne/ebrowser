@@ -12,7 +12,6 @@ use objc2_foundation::{
     NSDate, NSDictionary, NSHTTPCookie, NSHTTPCookieDomain, NSHTTPCookieExpires, NSHTTPCookieName, NSHTTPCookieOriginURL, NSHTTPCookiePath,
     NSHTTPCookieSameSiteLax, NSHTTPCookieSameSitePolicy, NSHTTPCookieSameSiteStrict, NSHTTPCookieSecure, NSHTTPCookieValue, NSString, NSURL,
 };
-use objc2_web_kit::WKWebsiteDataStore;
 
 use crate::AppDelegate;
 
@@ -65,13 +64,18 @@ fn ns_cookie(c: &PlainCookie) -> Option<Retained<NSHTTPCookie>> {
 
 
 impl AppDelegate {
-    /// Puts `cookies` into the store every page uses; `done` hears how many went in and how many
-    /// Foundation refused, once WebKit has them all.
-    pub(crate) fn put_cookies(&self, cookies: Vec<PlainCookie>, done: impl FnOnce(&AppDelegate, usize, usize) + 'static) {
-        let mtm = self.mtm();
-        let store = unsafe { WKWebsiteDataStore::defaultDataStore(mtm).httpCookieStore() };
-        let made: Vec<Retained<NSHTTPCookie>> = cookies.iter().filter_map(ns_cookie).collect();
-        let refused = cookies.len() - made.len();
+    /// Puts each profile's `cookies` into the store its pages use; `done` hears how many went in
+    /// and how many Foundation refused, once WebKit has them all.
+    pub(crate) fn put_cookies(&self, cookies: Vec<(Option<ebrowser_core::Id>, Vec<PlainCookie>)>, done: impl FnOnce(&AppDelegate, usize, usize) + 'static) {
+        let total: usize = cookies.iter().map(|(_, c)| c.len()).sum();
+        let made: Vec<(Retained<objc2_web_kit::WKHTTPCookieStore>, Retained<NSHTTPCookie>)> = cookies
+            .iter()
+            .flat_map(|(profile, list)| {
+                let store = unsafe { self.data_store(*profile).httpCookieStore() };
+                list.iter().filter_map(ns_cookie).map(move |c| (store.clone(), c)).collect::<Vec<_>>()
+            })
+            .collect();
+        let refused = total - made.len();
         drop(cookies);
         let stored = made.len();
         if stored == 0 {
@@ -81,7 +85,7 @@ impl AppDelegate {
         let left = Rc::new(Cell::new(stored));
         let done: Rc<RefCell<Option<Stored>>> = Rc::new(RefCell::new(Some(Box::new(done))));
         let weak = objc2::rc::Weak::from(self);
-        for cookie in made {
+        for (store, cookie) in made {
             let (left, done, weak) = (left.clone(), done.clone(), weak.clone());
             let handler = block2::RcBlock::new(move || {
                 left.set(left.get() - 1);

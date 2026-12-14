@@ -141,10 +141,29 @@ enum ArcScan {
 /// Arc's files read on the import thread, for the main thread to apply.
 struct ArcRead {
     plan: Option<Result<import::ImportPlan, String>>,
-    logins: Option<Result<(Vec<passwords::PlainLogin>, passwords::LoginKey), String>>,
-    cookies: Option<Result<Vec<PlainCookie>, String>>,
-    history: Option<Result<Vec<ChromiumPage>, String>>,
+    /// Each by Arc's Chromium profile folder ("Default", "Profile 1").
+    logins: Option<Result<(ByFolder<passwords::PlainLogin>, passwords::LoginKey), String>>,
+    cookies: Option<Result<ByFolder<PlainCookie>, String>>,
+    history: Option<Result<ByFolder<ChromiumPage>, String>>,
     engines: Option<Result<search_engines::ChromiumEngines, String>>,
+    /// Local State's name for each profile folder.
+    profile_names: std::collections::HashMap<String, String>,
+}
+
+/// What each Chromium profile folder held.
+type ByFolder<T> = Vec<(String, Vec<T>)>;
+
+/// Groups what each source profile held by the profile it goes on, in the order first seen.
+fn by_profile<T>(found: ByFolder<T>, profile: impl Fn(&str) -> Option<Id>) -> Vec<(Option<Id>, Vec<T>)> {
+    let mut out: Vec<(Option<Id>, Vec<T>)> = Vec::new();
+    for (folder, items) in found {
+        let p = profile(&folder);
+        match out.iter_mut().find(|(q, _)| *q == p) {
+            Some((_, have)) => have.extend(items),
+            None => out.push((p, items)),
+        }
+    }
+    out
 }
 
 /// Looks at Arc's files: whether it is here, and what its sidebar holds. Any thread.
@@ -207,8 +226,8 @@ fn arc_key() -> Result<zeroize::Zeroizing<passwords::Key>, String> {
 }
 
 /// Arc's cookies that are still good, decrypted with Arc's key. Any thread.
-fn read_arc_cookies(dir: &std::path::Path, arc: &passwords::Key) -> Result<Vec<PlainCookie>, String> {
-    match cookies::read_chromium_cookies(&dir.join("User Data"), arc, cookies::chromium_now()) {
+fn read_arc_cookies(dir: &std::path::Path, arc: &passwords::Key) -> Result<ByFolder<PlainCookie>, String> {
+    match cookies::read_chromium_cookies_by_profile(&dir.join("User Data"), arc, cookies::chromium_now()) {
         Ok(found) => Ok(found),
         Err(passwords::ReadError::NotFound) => Err("No cookies in Arc.".into()),
         Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read Arc's cookies ({e}).")),
@@ -225,8 +244,8 @@ fn read_arc_engines(dir: &std::path::Path) -> Result<search_engines::ChromiumEng
 }
 
 /// Arc's most typed and most recent pages. Any thread; no key is needed.
-fn read_arc_history(dir: &std::path::Path) -> Result<Vec<ChromiumPage>, String> {
-    match chromium_history::read_chromium_history(&dir.join("User Data")) {
+fn read_arc_history(dir: &std::path::Path) -> Result<ByFolder<ChromiumPage>, String> {
+    match chromium_history::read_chromium_history_by_profile(&dir.join("User Data")) {
         Ok(found) => Ok(found),
         Err(passwords::ReadError::NotFound) => Err("No history in Arc.".into()),
         Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read Arc's history ({e}).")),
@@ -235,9 +254,9 @@ fn read_arc_history(dir: &std::path::Path) -> Result<Vec<ChromiumPage>, String> 
 
 /// Arc's passwords, decrypted, and ebrowser's key to keep them under. Any thread: the Keychain
 /// read may wait on macOS asking the user.
-fn read_arc_logins(dir: &std::path::Path, own: Option<passwords::LoginKey>, arc: &passwords::Key) -> Result<(Vec<passwords::PlainLogin>, passwords::LoginKey), String> {
+fn read_arc_logins(dir: &std::path::Path, own: Option<passwords::LoginKey>, arc: &passwords::Key) -> Result<(ByFolder<passwords::PlainLogin>, passwords::LoginKey), String> {
     let own = own.or_else(crate::passwords::read_own_key).ok_or("Passwords: ebrowser could not use its Keychain item.")?;
-    match passwords::read_chromium_logins(&dir.join("User Data"), arc) {
+    match passwords::read_chromium_logins_by_profile(&dir.join("User Data"), arc) {
         Ok(found) => Ok((found, own)),
         Err(passwords::ReadError::NotFound) => Err("No saved passwords in Arc.".into()),
         Err(passwords::ReadError::Unreadable(e)) => Err(format!("Could not read Arc's passwords ({e}).")),
@@ -661,6 +680,7 @@ impl AppDelegate {
                     cookies: cookies.then(|| arc.clone().and_then(|k| read_arc_cookies(&dir, &k))),
                     history: history.then(|| read_arc_history(&dir)),
                     engines: engines.then(|| read_arc_engines(&dir)),
+                    profile_names: import::chromium_profile_names(&dir.join("User Data")),
                 }
             });
             crate::work::on_main(move |app| match read {
@@ -684,6 +704,9 @@ impl AppDelegate {
     /// The import thread is back with what it read.
     fn arc_read(&self, read: ArcRead, spaces: bool, today: bool, archive: bool) {
         let mut lines: Vec<String> = Vec::new();
+        // Where each of Arc's profile folders goes: the profile its spaces went on, else one
+        // already called what Arc called it, else Default.
+        let mut folders: std::collections::HashMap<String, Option<Id>> = std::collections::HashMap::new();
         match read.plan {
             Some(Ok(mut plan)) => {
                 if !spaces {
@@ -693,6 +716,10 @@ impl AppDelegate {
                     let mut arch = self.ivars().archive.borrow_mut();
                     self.with_doc(|d| import::apply(d, &mut arch, &plan, ImportChoice { today: spaces && today, archive }, Timestamp::now()))
                 };
+                folders = r.profiles_by_folder.clone();
+                if r.profiles_made > 0 {
+                    lines.push(format!("{} {} for Arc's.", r.profiles_made, plural(r.profiles_made, "profile", "profiles")));
+                }
                 // Air Traffic Control comes with the spaces it routes to: Arc's routes replace
                 // these, as in Cra, and a space Arc named goes to the one made for it.
                 if spaces && let Some(routing) = &plan.routing {
@@ -728,10 +755,24 @@ impl AppDelegate {
             Some(Err(e)) => lines.push(e),
             None => {}
         }
+        let names = read.profile_names;
+        let profile_for = |folder: &str| -> Option<Id> {
+            if let Some(p) = folders.get(folder) {
+                return *p;
+            }
+            let name = names.get(folder)?;
+            self.with_doc(|d| d.profile_list().iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.id))
+        };
         match read.logins {
             Some(Ok((found, key))) => {
                 let own = self.adopt_own_key(key);
-                let r = self.ivars().logins.store.borrow_mut().import(&found, &own, "Arc");
+                let mut r = passwords::LoginImport::default();
+                for (profile, logins) in by_profile(found, profile_for) {
+                    let one = self.ivars().logins.store.borrow_mut().import(&logins, &own, "Arc", profile);
+                    r.added += one.added;
+                    r.kept += one.kept;
+                    r.failed += one.failed;
+                }
                 self.save_logins();
                 let mut text = format!("{} {}", r.added, plural(r.added, "password", "passwords"));
                 if r.kept > 0 {
@@ -746,8 +787,13 @@ impl AppDelegate {
             None => {}
         }
         match read.history {
-            Some(Ok(pages)) => {
-                let r = self.ivars().history.borrow_mut().import_pages(&pages);
+            Some(Ok(found)) => {
+                let mut r = chromium_history::HistoryImport::default();
+                for (profile, pages) in by_profile(found, profile_for) {
+                    let one = self.ivars().history.borrow_mut().import_pages(&chromium_history::merge_pages(pages), profile);
+                    r.added += one.added;
+                    r.updated += one.updated;
+                }
                 self.save_history();
                 let mut text = format!("{} history {} added", r.added, plural(r.added, "page", "pages"));
                 if r.updated > 0 {
@@ -783,7 +829,9 @@ impl AppDelegate {
         match read.cookies {
             // Done when WebKit has stored them all.
             Some(Ok(found)) => {
-                let sites = found.iter().map(|c| c.site().to_string()).collect::<std::collections::HashSet<_>>().len();
+                // Each profile's go into its own WebKit store.
+                let found: Vec<(Option<Id>, Vec<PlainCookie>)> = by_profile(found, profile_for).into_iter().map(|(p, c)| (p, cookies::merge_cookies(c))).collect();
+                let sites = found.iter().flat_map(|(_, c)| c.iter().map(|c| c.site().to_string())).collect::<std::collections::HashSet<_>>().len();
                 self.put_cookies(found, move |app, stored, refused| {
                     let mut lines = lines;
                     let mut text = format!("{stored} {} for {sites} {}", plural(stored, "cookie", "cookies"), plural(sites, "site", "sites"));
@@ -826,7 +874,11 @@ impl AppDelegate {
             let site = label(mtm, &l.site(), &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
             site.setFrame(rect(12.0, y + 4.0, text_w, 17.0));
             v.logins.addSubview(&site);
-            let who = if l.username.is_empty() { "No user name".to_string() } else { l.username.clone() };
+            let mut who = if l.username.is_empty() { "No user name".to_string() } else { l.username.clone() };
+            // A login on another profile than Default says which.
+            if l.profile.is_some() {
+                who = format!("{who} · {}", self.with_doc(|d| d.profile_name(l.profile)));
+            }
             let user = label(mtm, &who, &NSFont::systemFontOfSize(11.0), &NSColor::secondaryLabelColor());
             user.setFrame(rect(12.0, y + 21.0, text_w, 15.0));
             v.logins.addSubview(&user);

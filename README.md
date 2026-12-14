@@ -72,7 +72,9 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
 - [x] `windows.json` (windows, frames, selected tab per space, sidebar width, Little Window site
       profiles, legacy single-window files) and `archive.json`, `history.json`, `commandbar.json`
       (all their fixtures)
-- [x] Archive: ⌘W archives a Today tab, ⇧⌘T puts it back at its place (or into its folder),
+- [x] Archive: ⌘W archives a Today tab, ⇧⌘T puts it back at its place (or into its folder), and
+      so does ⌘Z in the browser window as in Arc (Cra's undoClosedTab), unless the keys are in a
+      text field or a page's editable element, whose own undo it is, or a tidy is there to undo;
       auto-archive of idle Today tabs per profile at launch and when the app becomes active
 - [x] App remembers its window frame, focused space and selected tab across launches
 - [ ] `keybindings.json` and the other fixtures

@@ -160,9 +160,9 @@ impl AppDelegate {
         tidy_tabs::offers(count, &loose, tidied.get(&space)) && ModelStatus::now() == ModelStatus::Available
     }
 
-    /// ⌘Z on its way into the app (a local monitor): after a tidy it takes the tidy back, unless
-    /// the keys are in a text field or a page's editable element, whose own undo it is (Cra's
-    /// undoClosedTab). Anything else goes on as before.
+    /// ⌘Z on its way into the browser window (a local monitor), as in Arc (Cra's undoClosedTab):
+    /// unless the keys are in a text field or a page's editable element, whose own undo it is, it
+    /// takes the last tidy back, or else brings back the tab closed last (⇧⌘T's reopen).
     pub(crate) fn watch_undo(&self) {
         use objc2_app_kit::NSEventMask;
         let block = block2::RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
@@ -182,10 +182,6 @@ impl AppDelegate {
 
     /// True: the press is used up.
     fn undo_arriving(&self, event: &NSEvent) -> bool {
-        let tidy = &self.ivars().tidy;
-        if tidy.last.borrow().is_none() {
-            return false;
-        }
         let Some(window) = self.ivars().window.borrow().clone() else { return false };
         if event.window(self.mtm()).as_deref() != Some(&*window) {
             return false;
@@ -197,15 +193,15 @@ impl AppDelegate {
         }
         let page = responder.and_then(|r| r.downcast::<WKWebView>().ok());
         let Some(page) = page else {
-            self.undo_tidy();
+            self.undo_last();
             return true;
         };
-        // A page with the keys: its editable element undoes its own typing; else the tidy goes back.
+        // A page with the keys: its editable element undoes its own typing; else ⌘Z is the browser's.
         let weak = objc2::rc::Weak::from_retained(&page);
         self.probe(&page, EDITING_PROBE, false, move |not_editing| {
             let Some(app) = MainThreadMarker::new().and_then(crate::little::app_delegate) else { return };
             if not_editing {
-                app.undo_tidy();
+                app.undo_last();
             } else if let Some(page) = weak.load() {
                 // The page's undo, as the Edit menu's Undo would send it.
                 let mtm = app.mtm();
@@ -213,6 +209,13 @@ impl AppDelegate {
             }
         });
         true
+    }
+
+    /// The browser's ⌘Z: the last tidy, else the tab closed last.
+    fn undo_last(&self) {
+        if !self.undo_tidy() {
+            self.reopen_last_closed();
+        }
     }
 
     /// ⌘Z after a tidy (Cra's undoTidy): Today as it was, and Tidy offered again.

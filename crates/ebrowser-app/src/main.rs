@@ -1579,7 +1579,7 @@ impl AppDelegate {
         count
     }
 
-    fn reopen_last_closed(&self) {
+    pub(crate) fn reopen_last_closed(&self) {
         self.forget_tidy_undo();
         let Some(space) = self.ivars().space.get() else { return };
         let newest = self.ivars().archive.borrow().front().map(|a| a.id());

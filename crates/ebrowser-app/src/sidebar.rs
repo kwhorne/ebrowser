@@ -234,7 +234,8 @@ impl AppDelegate {
         if tidy {
             let small = NSFont::systemFontOfSize_weight(11.0, unsafe { NSFontWeightSemibold });
             let ink = if tidying { p.text_primary } else { p.text_secondary };
-            let button = row_button(mtm, if tidying { "Tidying…" } else { "Tidy" }, None, ink, &small, self.as_any(), sel!(tidyToday:));
+            let title = if tidying { "Tidying…" } else { "Tidy" };
+            let button = row_button(mtm, title, None, ink, &small, self.as_any(), sel!(tidyToday:));
             // Room for Cra's broom, drawn over the button's leading edge.
             if let Some(room) = crate::broom::room() {
                 button.setImage(Some(&room));
@@ -252,6 +253,9 @@ impl AppDelegate {
             if let Some(ended) = fading {
                 crate::broom::fade_out(&button, ended);
                 crate::broom::fade_out(&broom, ended);
+            } else if !tidying {
+                // The pointer on it lights it up (Cra's TidyButton).
+                list.addSubview(&crate::broom::TidyHover::new(mtm, frame, &button, &broom, title, &small, (ink, p.text_primary)));
             }
         }
         y += 13.0;

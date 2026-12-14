@@ -4,8 +4,13 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSBezierPath, NSColor, NSCompositingOperation, NSGraphicsContext, NSLineCapStyle, NSView};
+use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, Message, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{
+    NSBezierPath, NSButton, NSColor, NSCompositingOperation, NSEvent, NSFont, NSGraphicsContext, NSLineCapStyle, NSTrackingArea, NSTrackingAreaOptions,
+    NSView,
+};
+
+use ebrowser_core::palette::Rgba;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGMutablePath;
 use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSString};
@@ -97,6 +102,88 @@ define_class!(
         }
     }
 );
+
+pub(crate) struct HoverIvars {
+    button: Retained<NSButton>,
+    broom: Retained<LayerView>,
+    title: String,
+    font: Retained<NSFont>,
+    rest: Rgba,
+    hover: Rgba,
+}
+
+define_class!(
+    /// Over the Tidy button and its broom: the pointer on them lights both up, as Cra's TidyButton
+    /// (textSecondary to textPrimary). Clicks go through to the button.
+    #[unsafe(super(NSView, objc2_app_kit::NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EBTidyHover"]
+    #[ivars = HoverIvars]
+    pub(crate) struct TidyHover;
+
+    impl TidyHover {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            self.light(true);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.light(false);
+        }
+
+        /// Built under the pointer (the sidebar is rebuilt often), it starts lit (Cra #1546).
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn did_move_to_window(&self) {
+            if let Some(window) = self.window() {
+                let at = self.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
+                let b = self.bounds();
+                self.light(at.x >= b.origin.x && at.y >= b.origin.y && at.x < b.origin.x + b.size.width && at.y < b.origin.y + b.size.height);
+            }
+        }
+    }
+);
+
+impl TidyHover {
+    /// Over `frame` (the button and its broom), lighting `button`'s `title` and the broom from the
+    /// first ink to the second.
+    pub(crate) fn new(mtm: MainThreadMarker, frame: NSRect, button: &NSButton, broom: &LayerView, title: &str, font: &NSFont, (rest, hover): (Rgba, Rgba)) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(HoverIvars {
+            button: button.retain(),
+            broom: broom.retain(),
+            title: title.to_string(),
+            font: font.retain(),
+            rest,
+            hover,
+        });
+        let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        let options = NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect;
+        let area = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(), NSRect::ZERO, options, Some(&view as &AnyObject), None) };
+        view.addTrackingArea(&area);
+        view
+    }
+
+    fn light(&self, on: bool) {
+        let i = self.ivars();
+        let ink = if on { i.hover } else { i.rest };
+        i.button.setAttributedTitle(&crate::ui::attributed(&i.title, ink, &i.font));
+        set_ink(&i.broom, &crate::ui::ns_color(ink));
+    }
+}
+
+/// The broom's colour, at once.
+fn set_ink(view: &LayerView, ink: &NSColor) {
+    let Some(layer) = view.layer().and_then(|l| unsafe { l.sublayers() }).and_then(|s| s.firstObject()) else { return };
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    layer.setBackgroundColor(Some(&ink.CGColor()));
+    CATransaction::commit();
+}
 
 impl LayerView {
     fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {

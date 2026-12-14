@@ -136,7 +136,8 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       (`broom.rs`) sweeps beside "Tidying…" and the divider becomes a sine wave travelling left
       (Arc's SquiggleDivider), keeping their beat when the sidebar is rebuilt; once it is over the
       wave flattens over 0.4 s while the broom settles upright and the button fades, and the plain
-      line comes back
+      line comes back. The pointer on Tidy lights its label and broom, also when the sidebar is
+      rebuilt under it (Cra #1546)
 - [x] Tab sleeping (Cra's TabSleepPolicy, #136 and #153): Settings ▸ Tabs ▸ Memory's "Free memory
       from unused tabs" closes the page of a tab out of sight past its time (Arc's 4 hours by
       default; 15 minutes to 8 hours), keeping the 10 tabs used last at 4 hours or more, and any

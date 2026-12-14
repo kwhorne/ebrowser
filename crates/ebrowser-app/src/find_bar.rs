@@ -44,8 +44,11 @@ pub struct FindIvars {
     generation: std::cell::Cell<u64>,
     /// Each page's frames below the top one, as they reported (an id per document, and WebKit's
     /// frame to run scripts in), so find searches inside them too.
-    frames: std::cell::RefCell<std::collections::HashMap<usize, Vec<(String, Retained<WKFrameInfo>)>>>,
+    frames: std::cell::RefCell<std::collections::HashMap<usize, Vec<PageFrame>>>,
 }
+
+/// A frame below the top one: the id its document gave, and WebKit's frame to run scripts in.
+type PageFrame = (String, Retained<WKFrameInfo>);
 
 /// A page shows no more frames than this to search (ads can bring dozens).
 const MAX_FRAMES: usize = 40;

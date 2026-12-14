@@ -29,8 +29,9 @@ impl AppDelegate {
         self.ivars().picks.borrow().group(id, &order)
     }
 
-    /// The menu of a row among several picks, as Arc draws it (Cra's PickedTabsMenu): Copy Links;
-    /// Open in Split View, Move to ▸, New Folder with N Items; Archive Tabs.
+    /// The menu of a row among several picks, as Arc draws it (Cra's PickedTabsMenu): Copy Links,
+    /// Share N Items…; Change Icon…, Mute; Open in Split View, Duplicate, Move to ▸, New Folder
+    /// with N Items; Archive Tabs, Archive Tabs Below.
     pub(crate) fn picked_menu(&self, id: Id) -> Retained<NSMenu> {
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
@@ -40,10 +41,26 @@ impl AppDelegate {
         let target = self.as_any();
         let item = |menu: &NSMenu, title: &str, action| crate::ui::marked_item(mtm, menu, title, action, target, &mark);
         item(&menu, "Copy Links", sel!(copyPickedLinks:));
+        item(&menu, &format!("Share {n} Items…"), sel!(sharePicked:));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let in_split = self.with_doc(|d| group.iter().any(|t| d.split_containing(*t).is_some()));
-        let split = item(&menu, "Open in Split View", sel!(splitPicked:));
-        split.setEnabled(n <= self.pane_limit() && !in_split);
+        // Arc shows Change Icon… for picks, never enabled.
+        item(&menu, "Change Icon…", sel!(copyPickedLinks:)).setEnabled(false);
+        let (in_split, all_muted, in_today) = self.with_doc(|d| {
+            let tabs: Vec<_> = group.iter().filter_map(|t| d.item(*t).and_then(|i| i.tab())).collect();
+            (
+                group.iter().any(|t| d.split_containing(*t).is_some()),
+                !tabs.is_empty() && tabs.iter().all(|t| t.muted),
+                matches!(d.root_container(id), Some(ebrowser_core::ContainerKind::Today { .. })),
+            )
+        });
+        item(&menu, if all_muted { "Unmute" } else { "Mute" }, sel!(mutePicked:));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        // Only for picks that aren't in a split already (Cra's shows).
+        if !in_split {
+            let split = item(&menu, "Open in Split View", sel!(splitPicked:));
+            split.setEnabled(n <= self.pane_limit());
+        }
+        item(&menu, "Duplicate", sel!(duplicatePicked:));
         let sub = crate::ui::submenu(mtm, &menu, "Move to");
         let (spaces, own) = self.with_doc(|d| {
             let spaces: Vec<(Id, String)> = d.ordered_spaces().iter().map(|s| (s.id, s.title.clone())).collect();
@@ -59,6 +76,10 @@ impl AppDelegate {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         // Arc archives pinned picks too, without asking ("Archive Items" is for picks with an Easel).
         item(&menu, "Archive Tabs", sel!(archivePicked:));
+        // Arc shows it for a row in Today, never enabled.
+        if in_today {
+            item(&menu, "Archive Tabs Below", sel!(archivePicked:)).setEnabled(false);
+        }
         menu.setAutoenablesItems(false);
         menu
     }
@@ -72,6 +93,53 @@ impl AppDelegate {
         if !links.is_empty() {
             crate::ui::copy_text(&links.join("\n"));
         }
+    }
+
+    /// Mute or Unmute: every pick's page, and its tab remembers (Cra's setMuted).
+    pub(crate) fn mute_picks(&self, id: Id) {
+        let group = self.picked_group(id);
+        let all_muted = self.with_doc(|d| group.iter().filter_map(|t| d.item(*t).and_then(|i| i.tab())).all(|t| t.muted));
+        self.with_doc(|d| d.set_muted(&group, !all_muted));
+        for t in &group {
+            if let Some(page) = self.ivars().pages.borrow().get(t) {
+                set_page_muted(page, !all_muted);
+            }
+        }
+        self.save();
+        self.reload_sidebar();
+    }
+
+    /// Duplicate: a copy of each pick after it; the picks end.
+    pub(crate) fn duplicate_picks(&self, id: Id) {
+        let group = self.picked_group(id);
+        let Some(today) = self.ivars().space.get().and_then(|s| self.with_doc(|d| d.space(s).map(|s| s.today_container_id))) else { return };
+        self.with_doc(|d| {
+            for t in &group {
+                d.duplicate_tab(*t, today);
+            }
+        });
+        self.ivars().picks.borrow_mut().clear(None);
+        self.save();
+        self.reload_sidebar();
+    }
+
+    /// Share N Items…: macOS's share menu with every pick's link, at the pointer.
+    pub(crate) fn share_picks(&self, id: Id) {
+        let group = self.picked_group(id);
+        let links: Vec<String> = self.with_doc(|d| {
+            group.iter().filter_map(|t| d.item(*t).and_then(|i| i.tab())).map(|t| if t.url.is_empty() { t.saved_url.clone() } else { t.url.clone() }).filter(|u| u.starts_with("http")).collect()
+        });
+        let urls: Vec<Retained<objc2_foundation::NSURL>> = links.iter().filter_map(|u| objc2_foundation::NSURL::URLWithString(&objc2_foundation::NSString::from_str(u))).collect();
+        let Some(list) = self.ivars().sidebar_list.borrow().clone() else { return };
+        let Some(window) = list.window() else { return };
+        if urls.is_empty() {
+            return;
+        }
+        let items: Vec<Retained<objc2::runtime::AnyObject>> = urls.into_iter().map(|u| u.into_super().into()).collect();
+        let array = objc2_foundation::NSArray::from_retained_slice(&items);
+        let picker = unsafe { objc2_app_kit::NSSharingServicePicker::initWithItems(<objc2_app_kit::NSSharingServicePicker as objc2::AllocAnyThread>::alloc(), &array) };
+        let at = list.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
+        picker.showRelativeToRect_ofView_preferredEdge(objc2_foundation::NSRect::new(at, objc2_foundation::NSSize::new(1.0, 1.0)), &list, objc2_foundation::NSRectEdge::MaxX);
     }
 
     /// Open in Split View: the picks become one split, shown; the picks end (#386).
@@ -156,5 +224,16 @@ impl AppDelegate {
         self.save();
         self.save_archive();
         self.reload_sidebar();
+    }
+}
+
+/// A page's sound off or on: WebKit's own page mute (no public API on macOS), when it has it.
+pub(crate) fn set_page_muted(page: &objc2_web_kit::WKWebView, muted: bool) {
+    let sel = sel!(_setPageMuted:);
+    let responds: bool = unsafe { objc2::msg_send![page, respondsToSelector: sel] };
+    if responds {
+        // _WKMediaAudioMuted is 1.
+        let state: usize = if muted { 1 } else { 0 };
+        let _: () = unsafe { objc2::msg_send![page, _setPageMuted: state] };
     }
 }

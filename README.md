@@ -232,9 +232,13 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       New Folder with N Items, Archive Tabs (a pinned pick too)
 - [x] With folders on cards the list opens a row's gap where a dragged row would land, in place
       of the line, and closes it as the pointer moves on (Cra's SidebarDragGap, Dia 1.60)
+- [x] The picked tabs' menu in Arc's order (Cra's PickedTabsMenu): Copy Links, Share N Items… (macOS's
+      share menu with their links; Cra's own folder link needs Cra's site), Change Icon… (greyed as
+      in Arc), Mute/Unmute (WebKit's page mute, kept on the tab), Open in Split View, Duplicate,
+      Move to ▸, New Folder, Archive Tabs, Archive Tabs Below (greyed as in Arc)
 - [ ] Drag: a row let go outside every window opening in a new window (Cra's tear-off), a link
-      let go on the page's edge to split. The picked menu has no
-      Share, Mute, Duplicate or Archive Tabs Below yet
+      let go on the page's edge to split. Mute is offered whether or not a pick plays sound, and a
+      muted tab's row has no mark yet
 - [x] Hide Sidebar (⌘S, or its edge dragged under 82 pt) as Cra: the page fills the window, the
       window's buttons go, saved per window in windows.json and taken by new windows; Arc's
       floating sidebar slides out over the page when the pointer rests 0.1 s at the left edge (or

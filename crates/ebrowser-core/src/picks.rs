@@ -140,6 +140,32 @@ impl SidebarDocument {
     }
 }
 
+impl SidebarDocument {
+    /// Duplicate (Cra's duplicateTab): a copy of the tab's page right after it, after its split
+    /// when it is a pane; a favorite's copy goes to the top of `today`. The original stays.
+    pub fn duplicate_tab(&mut self, id: Id, today: Id) -> Option<Id> {
+        let parent = self.item(id)?.parent_id?;
+        if matches!(self.root_container(id), Some(crate::ContainerKind::Favorites { .. })) {
+            return self.copy_tab_to(id, DropTarget::Insert { parent: today, index: 0 });
+        }
+        let (after, parent) = match self.item(parent) {
+            Some(p) if p.is_split() => (p.id, p.parent_id?),
+            _ => (id, parent),
+        };
+        let index = self.item(parent)?.children.iter().position(|c| *c == after)? + 1;
+        self.copy_tab_to(id, DropTarget::Insert { parent, index })
+    }
+
+    /// Mute or unmute each tab.
+    pub fn set_muted(&mut self, ids: &[Id], muted: bool) {
+        for id in ids {
+            if let Some(t) = self.tab_mut(*id) {
+                t.muted = muted;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,6 +211,21 @@ mod tests {
         let s = doc.spaces[0].clone();
         let tabs = (0..n).map(|i| doc.add_tab(s.today_container_id, &format!("https://t{i}.example/"), false).unwrap()).collect();
         (doc, s.pinned_container_id, s.today_container_id, tabs)
+    }
+
+    #[test]
+    fn duplicates_follow_their_tab_and_a_favorites_goes_to_today() {
+        let (mut doc, _pinned, today, t) = doc_with_tabs(3);
+        let copy = doc.duplicate_tab(t[1], today).unwrap();
+        assert_eq!(doc.item(today).unwrap().children, vec![t[0], t[1], copy, t[2]]);
+        assert_eq!(doc.item(copy).unwrap().tab().unwrap().url, "https://t1.example/");
+        let fav = doc.spaces[0].favorites_container_id;
+        let f = doc.add_tab(fav, "https://fav.example/", false).unwrap();
+        let c = doc.duplicate_tab(f, today).unwrap();
+        assert_eq!(doc.item(today).unwrap().children[0], c);
+        assert_eq!(doc.item(fav).unwrap().children, vec![f]);
+        doc.set_muted(&[t[0], f], true);
+        assert!(doc.item(f).unwrap().tab().unwrap().muted && !doc.item(t[2]).unwrap().tab().unwrap().muted);
     }
 
     #[test]

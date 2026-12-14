@@ -721,6 +721,27 @@ define_class!(
             }
         }
 
+        #[unsafe(method(sharePicked:))]
+        fn share_picked(&self, sender: &AnyObject) {
+            if let Some(id) = ui::marked_id(sender) {
+                self.share_picks(id);
+            }
+        }
+
+        #[unsafe(method(mutePicked:))]
+        fn mute_picked(&self, sender: &AnyObject) {
+            if let Some(id) = ui::marked_id(sender) {
+                self.mute_picks(id);
+            }
+        }
+
+        #[unsafe(method(duplicatePicked:))]
+        fn duplicate_picked(&self, sender: &AnyObject) {
+            if let Some(id) = ui::marked_id(sender) {
+                self.duplicate_picks(id);
+            }
+        }
+
         #[unsafe(method(archivePicked:))]
         fn archive_picked(&self, sender: &NSMenuItem) {
             if let Some(id) = ui::marked_id(sender) {
@@ -2622,6 +2643,10 @@ impl AppDelegate {
             && let Some(url) = url {
                 load(&page, &url);
             }
+        // A muted tab's page starts without sound.
+        if self.with_doc(|d| d.item(id).and_then(|i| i.tab()).is_some_and(|t| t.muted)) {
+            picks::set_page_muted(&page, true);
+        }
         self.ivars().pages.borrow_mut().insert(id, page.clone());
         page
     }

@@ -85,8 +85,10 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       auto-archive of idle Today tabs per profile at launch and when the app becomes active
 - [x] App remembers its window frame, focused space and selected tab across launches
 - [ ] `keybindings.json` and the other fixtures
-- [ ] Choosing the tab shown after a close as Cra does (opener, tabs shown before), closed groups
-- [ ] Sidebar width from windows.json is used, but cannot be dragged yet
+- [ ] Choosing the tab shown after a close as Cra does (the tab that opened it, tabs shown before)
+- [x] Sidebar width: kept per window in windows.json, and its edge dragged as Arc's within
+      164–500 pt, pulling to 228 pt (four tiles' width) when moved slowly near it; under 82 pt the
+      sidebar hides, and a double click on the edge gives 228 pt
 - [ ] Arc's own toolbar preference for the toolbar migration
 - [x] Spaces in the sidebar: dock at the bottom, ⌃1–⌃9 and ⌘⌥←/→, New/Rename/Delete Space, each
       space remembers its tab; Cra's ten theme presets and Auto, drawn with Cra's palette and Oklab
@@ -162,7 +164,7 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       DNS rebinding can't get past it; never the Fetch standard's bad ports, on any hop; no
       proxy), Cra's keys and `Favicons/` PNG cache,
       one-gray glyphs (GitHub) drawn in the sidebar's ink; in rows, tiles and the command bar
-- [ ] Custom tab icons, folder icons, favicon colours for tiles and selection tint
+- [ ] Favicon colours for tiles and the selection tint
 - [x] Drag and drop in the sidebar with Cra's rules: rows and tiles reorder (quarters and halves
       of a row), a folder's middle takes a row, the gap between Pinned and Today splits them,
       Favorites take tabs by the tile's half, a space in the dock takes a row to the top of its
@@ -344,7 +346,7 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       Arc's Air Traffic Control routes and profiles
 - [ ] Settings: Cra's Profiles, Shortcuts, Icon, Advanced, Privacy and Extensions panes
 - [ ] Easels, Boosts, ...
-- [ ] App bundle (`.app`), signing
+- [x] App bundle (`.app`), signed with a Developer ID, notarized and stapled (see Building)
 - [ ] Icons are decoded with NSImage in the app process, which has no sandbox; WebKit decodes the
       same formats in its sandboxed web process. A sandboxed decoder (an XPC service) would close
       that gap

@@ -526,7 +526,18 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       profile before the address. Not yet: moving a page to a space on another profile
       keeps its first profile's sign-ins (Cra's LittleProfileChange)
 - [x] Settings ▸ Advanced (the command bar's site colour, its Recent tabs and Results rows, only this space's tabs, Start on a new tab, Export spaces and pinned tabs as a bookmarks file, the version and data folder), Privacy (Always use secure connections with Cra's warning before a public http site; Clear browsing data for the shown space's profile from the last hour to all time; what ebrowser sends) and Icon (your own picture in the Dock, or the default) (Cra's AdvancedPane, PrivacyPane, SidebarExport, BrowsingDataClear)
-- [ ] Settings: content blocking (filter lists, cookie banners, fingerprinting), DNS over HTTPS, Translation, Picture in Picture on leaving a video tab, Keep in the menu bar, Cra's composed icons
+- [x] Settings ▸ Privacy ▸ Block ads and trackers after Cra: the built-in lists (AdAway and Anudeep's
+      Blacklist, in the app, nothing downloaded) as WebKit content-blocker lists, a listed domain
+      and its subdomains blocked when another site loads it, never on its own site; compiled in
+      the background into the data folder's Blocklists/WebKit and kept across launches, so
+      restored pages block from their first load; View ▸ Ad Blocking on This Site pauses a site
+      (Cra's pausedFilterHosts) from its next load (`WebKitContentRules`, `BlocklistRules`,
+      `WebKitContentBlocking`)
+- [ ] Settings: Strict blocking and Advanced… block lists (EasyList, EasyPrivacy and Cra's catalogue
+      are downloaded: not yet decided), Standard's YouTube rules (fetched from uBlock Origin's
+      lists), My filters, cookie banners, fingerprinting protection, the site menu that holds Ad
+      Blocking; DNS over HTTPS, Translation, Picture in Picture on leaving a video tab, Keep in the
+      menu bar, Cra's composed icons
 - [ ] Easels, Boosts, ...
 - [x] App bundle (`.app`), signed with a Developer ID, notarized and stapled (see Building)
 - [x] Icons from the web are decoded in a sandbox: the app starts itself again as a helper

@@ -52,6 +52,7 @@ pub mod tab_switcher;
 pub mod theme;
 pub mod tidy_tabs;
 pub mod toolbar;
+pub mod content_blocking;
 pub mod typed;
 pub mod url;
 pub mod windows;

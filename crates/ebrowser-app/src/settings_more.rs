@@ -106,6 +106,11 @@ impl AppDelegate {
 
         pane.addSubview(&heading(mtm, "Data ebrowser sends", 244.0));
         pane.addSubview(&note(mtm, "None of its own: no usage stats, crash reports or accounts. Search suggestions send what you type in the command bar to your search engine, without cookies; turn them off in Settings ▸ Search. Site icons are fetched from the sites themselves.", 270.0, 52.0));
+
+        // Cra's Content blocking: the built-in lists (AdAway, Anudeep's Blacklist), in the app.
+        pane.addSubview(&heading(mtm, "Content blocking", 340.0));
+        pane.addSubview(&checkbox(mtm, "Block ads and trackers", s.block_ads_and_trackers(), Switch::BlockAdsAndTrackers as isize, target, sel!(settingsToggle:), 368.0));
+        pane.addSubview(&note(mtm, "Requests to known ad and tracker domains are cancelled, unless the domain belongs to the site you’re on. The lists come with ebrowser; nothing is downloaded. To let one site load everything, choose View ▸ Ad Blocking on This Site and reload the page.", 392.0, 52.0));
         pane
     }
 

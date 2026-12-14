@@ -62,10 +62,11 @@ pub enum Switch {
     SplitMorePanes = 23,
     SplitGrid = 24,
     SplitStacks = 25,
+    BlockAdsAndTrackers = 26,
 }
 
 impl Switch {
-    const ALL: [Switch; 25] = [
+    const ALL: [Switch; 26] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -91,6 +92,7 @@ impl Switch {
         Switch::SplitMorePanes,
         Switch::SplitGrid,
         Switch::SplitStacks,
+        Switch::BlockAdsAndTrackers,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -790,6 +792,7 @@ impl AppDelegate {
                 Switch::SplitMorePanes => s.split_more_panes = on,
                 Switch::SplitGrid => s.split_grid = on,
                 Switch::SplitStacks => s.split_stacks = on,
+                Switch::BlockAdsAndTrackers => s.set_block_ads_and_trackers(on),
                 Switch::SidebarOnRight => {
                     s.sidebar_side = if on { ebrowser_core::settings::SidebarSide::Right } else { ebrowser_core::settings::SidebarSide::Left }
                 }
@@ -799,6 +802,10 @@ impl AppDelegate {
         if matches!(switch, Switch::MoreFolderIcons | Switch::ShowLoadedTabsInClosedFolders | Switch::FadePinned | Switch::FadeToday | Switch::TidyTabs) {
             // A folder's emoji and Replace Folder show, or go, at once.
             self.reload_sidebar();
+        }
+        if switch == Switch::BlockAdsAndTrackers {
+            // Open pages block, or stop, from their next load.
+            self.update_content_blocking();
         }
         if matches!(switch, Switch::SplitGrid | Switch::SplitStacks) {
             // The split on screen takes its new shape, and its row's menu its layouts.

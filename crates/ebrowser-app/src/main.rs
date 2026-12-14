@@ -5,6 +5,7 @@
 #![recursion_limit = "256"]
 
 mod air_traffic;
+mod content_blocking;
 mod picks;
 mod shortcuts;
 mod keys;
@@ -227,6 +228,7 @@ struct Ivars {
     /// Each folder row's glyph as last built, to redraw it in place.
     folder_glyph_views: RefCell<std::collections::HashMap<Id, Retained<folder_glyph::FolderGlyph>>>,
     logins: passwords::LoginIvars,
+    blocking: content_blocking::BlockingIvars,
     settings_ui: settings::SettingsIvars,
     /// Links from other apps, and the default browser.
     links: system::LinkIvars,
@@ -250,6 +252,8 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
             self.apply_app_icon();
+            // Before the pages load: the lists the last run compiled, then today's.
+            self.start_content_blocking();
             self.launch();
             self.start_tab_sleep();
             // Links another app opened to start ebrowser come now that there is a window.
@@ -1801,6 +1805,12 @@ define_class!(
             }
         }
 
+        /// View ▸ Ad Blocking on This Site.
+        #[unsafe(method(toggleSiteBlocking:))]
+        fn toggle_site_blocking_action(&self, _sender: Option<&AnyObject>) {
+            self.toggle_site_blocking();
+        }
+
         #[unsafe(method(goBack:))]
         fn go_back(&self, _sender: Option<&AnyObject>) {
             if let Some(page) = self.active_page() {
@@ -2373,6 +2383,11 @@ impl AppDelegate {
         if action == Some(sel!(littleSpacesMenu:)) {
             let spaces = self.with_doc(|d| d.ordered_spaces().len());
             return self.little_menu_is_open() || (self.key_little().is_some() && ebrowser_core::toolbar::move_menu::shows_chevron(spaces));
+        }
+        if action == Some(sel!(toggleSiteBlocking:)) {
+            let state = self.site_blocking_state();
+            item.setState(if state == Some(true) { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+            return state.is_some();
         }
         if action == Some(sel!(toggleToolbar:)) {
             item.setTitle(&NSString::from_str(if self.toolbar_shown() { "Hide Toolbar" } else { "Show Toolbar" }));
@@ -3118,6 +3133,9 @@ impl AppDelegate {
         unsafe { full.setTarget(None) };
         view.addItem(&NSMenuItem::separatorItem(mtm));
         add_item(mtm, &view, "Reload Page", Some(sel!(reloadPage:)), "r", cmd);
+        // Cra's site menu row (Settings ▸ Privacy ▸ Block ads and trackers); a menu item until
+        // ebrowser has the site menu.
+        add_item(mtm, &view, "Ad Blocking on This Site", Some(sel!(toggleSiteBlocking:)), "", NSEventModifierFlags::empty());
         add_item(mtm, &view, "Force Reload Page", Some(sel!(hardReload:)), "r", shift_cmd);
         add_item(mtm, &view, "Stop Loading", Some(sel!(stop:)), ".", cmd);
         add_item(mtm, &view, "Back", Some(sel!(goBack:)), "[", cmd);

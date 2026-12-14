@@ -417,6 +417,11 @@ impl AppDelegate {
         }
     }
 
+    /// The content controller every page shares, once a page was made.
+    pub(crate) fn shared_content_controller(&self) -> Option<Retained<WKUserContentController>> {
+        self.ivars().logins.controller.get().cloned()
+    }
+
     /// Every page's configuration: the login script and its handler, shared by all pages.
     pub(crate) fn page_configuration(&self) -> Retained<WKWebViewConfiguration> {
         let mtm = self.mtm();
@@ -456,6 +461,10 @@ impl AppDelegate {
                     &world,
                     &NSString::from_str(HANDLER),
                 );
+            }
+            // The ad and tracker lists compiled so far (Settings ▸ Privacy).
+            for list in self.ivars().blocking.lists.borrow().iter() {
+                unsafe { controller.addContentRuleList(list) };
             }
             controller
         });

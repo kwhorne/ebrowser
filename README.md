@@ -335,8 +335,12 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       keeps the pill
 - [ ] Peek: an Esc the page keeps (Gmail) holds the Peek with the 1 s pill (Cra's
       PeekEscapePresses); Esc closes it at once
-- [ ] Little Windows: their command bar rows, profile chip, extensions, find bar, auto-archive
-      after hours idle, ⌥⌘N while ebrowser is in the background
+- [x] Little Windows: their own command bar, 500 pt wide in the window, from a click on the
+      address, ⌘L or ⌘T, the address selected and the rows under it; a page picked loads in the
+      Little Window, a tab or the Archive's page in the browser window, which comes forward (Cra's
+      CommandBarOpening, LittleWindowController.handleCommit); the profile chip before the address
+- [ ] Little Windows: extensions, find bar, auto-archive after hours idle, ⌥⌘N while ebrowser is in
+      the background
 - [x] Settings (⌘,): General (search engine, default browser), Tabs (archiving, folders, fading,
       memory), Links (Peek, Little Windows), Passwords
       (the saved logins, to remove) and Import

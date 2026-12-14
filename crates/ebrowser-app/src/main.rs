@@ -919,6 +919,11 @@ define_class!(
         /// ⌘T: the command bar, for a new tab.
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _sender: Option<&AnyObject>) {
+            // In a Little Window, its own bar, as ⌘L (Cra's CommandBarOpening).
+            if let Some(i) = self.key_little() {
+                self.edit_little_address(i);
+                return;
+            }
             self.open_command_bar(BarMode::NewTab);
         }
 
@@ -1253,6 +1258,15 @@ define_class!(
         #[unsafe(method(newLittleWindow:))]
         fn new_little_window(&self, _sender: Option<&AnyObject>) {
             self.open_little_window(None, None);
+        }
+
+        /// A click on a Little Window's address: its own command bar.
+        #[unsafe(method(littleOpenBar:))]
+        fn little_open_bar(&self, sender: &NSButton) {
+            if let Some(i) = sender.window().and_then(|w| self.little_index_of(&w)) {
+                sender.window().inspect(|w| w.makeKeyAndOrderFront(None));
+                self.edit_little_address(i);
+            }
         }
 
         #[unsafe(method(littleAddressEntered:))]

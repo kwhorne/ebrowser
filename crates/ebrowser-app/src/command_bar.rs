@@ -38,6 +38,9 @@ pub enum BarMode {
     Split,
     /// The Peek bar's address: a page opens in the Peek.
     Peek,
+    /// A Little Window's own bar, in that window (Little Arc, Cra's LittleWindowController): a
+    /// page opens in the Little Window; a tab or the Archive's page in the browser window.
+    Little,
 }
 
 #[derive(Default)]
@@ -67,6 +70,8 @@ pub struct BarState {
     pub serial: u64,
     /// The scope's pill, the hint for the scope offered, and the (i): drawn again with each list.
     pub chrome: Vec<Retained<NSView>>,
+    /// The Little Window the bar is open in.
+    pub little: Option<Retained<objc2_app_kit::NSWindow>>,
 }
 
 static BAR_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -138,15 +143,20 @@ impl AppDelegate {
             self.close_command_bar();
         }
         let mtm = self.mtm();
-        let Some(window) = self.ivars().window.borrow().clone() else { return };
+        // A Little Window's bar opens in it, 500 pt wide at most (Cra's LittleMetrics.commandBarWidth).
+        let little = if mode == BarMode::Little { self.key_little().and_then(|i| self.little_window(i)) } else { None };
+        if mode == BarMode::Little && little.is_none() {
+            return;
+        }
+        let Some(window) = little.clone().or_else(|| self.ivars().window.borrow().clone()) else { return };
         let Some(content) = window.contentView() else { return };
         let bounds = content.bounds();
 
         let scrim = ScrimView::new(mtm, bounds);
         scrim.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
-        let width = WIDTH.min(bounds.size.width - 40.0);
+        let width = if little.is_some() { 500f64.min(bounds.size.width - 40.0) } else { WIDTH.min(bounds.size.width - 40.0) };
         let x = ((bounds.size.width - width) / 2.0).max(0.0);
-        let y = (bounds.size.height * 0.16).max(40.0);
+        let y = if little.is_some() { 44.0 } else { (bounds.size.height * 0.16).max(40.0) };
         let panel = FlippedView::new(mtm, rect(x, y, width, FIELD_HEIGHT));
         panel.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMaxXMargin);
         panel.setWantsLayer(true);
@@ -185,13 +195,14 @@ impl AppDelegate {
                 .get()
                 .and_then(|id| self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone()))),
             BarMode::Peek => self.peek_page().and_then(|p| unsafe { p.URL() }).and_then(|u| u.absoluteString()).map(|s| s.to_string()),
+            BarMode::Little => self.key_little().and_then(|i| self.little_page(i)).and_then(|p| unsafe { p.URL() }).and_then(|u| u.absoluteString()).map(|s| s.to_string()),
             _ => None,
         }
         .filter(|u| u != crate::NEW_TAB_URL);
         let mode = if address.is_some() || !matches!(mode, BarMode::CurrentTab | BarMode::Peek) { mode } else { BarMode::NewTab };
         let serial = BAR_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         *self.ivars().bar_state.borrow_mut() =
-            BarState { mode, showing_address: address.is_some(), opened_address: address.clone(), serial, ..Default::default() };
+            BarState { mode, showing_address: address.is_some(), opened_address: address.clone(), serial, little, ..Default::default() };
         *self.ivars().bar.borrow_mut() = Some(scrim);
         *self.ivars().bar_panel.borrow_mut() = Some(panel);
         *self.ivars().bar_field.borrow_mut() = Some(field.clone());
@@ -215,7 +226,13 @@ impl AppDelegate {
         if let Some(scrim) = scrim {
             scrim.removeFromSuperview();
         }
-        // The page takes the keys again.
+        // The page takes the keys again: the Little Window's own, or the tab's.
+        if let Some(little) = self.ivars().bar_state.borrow_mut().little.take() {
+            if let Some(page) = self.little_index_of(&little).and_then(|i| self.little_page(i)) {
+                little.makeFirstResponder(Some(&page));
+            }
+            return;
+        }
         let window = self.ivars().window.borrow().clone();
         if let (Some(window), Some(page)) = (window, self.selected_page()) {
             window.makeFirstResponder(Some(&page));
@@ -730,12 +747,18 @@ impl AppDelegate {
 
     /// Return, or a click on row `index`.
     pub(crate) fn run_bar_row(&self, index: usize) {
-        let (item, typed, mode) = {
+        let (item, typed, mode, little) = {
             let state = self.ivars().bar_state.borrow();
             let Some(item) = state.result.items.get(index).cloned() else { return };
-            (item, state.typed.clone(), state.mode)
+            (item, state.typed.clone(), state.mode, state.little.clone())
         };
         self.close_command_bar();
+        // From a Little Window, what isn't a page for it is the browser window's: it comes forward.
+        if little.is_some() && !matches!(item.kind, SuggestionKind::Navigate | SuggestionKind::Search | SuggestionKind::History | SuggestionKind::TopDomain)
+            && let Some(window) = self.ivars().window.borrow().clone()
+        {
+            window.makeKeyAndOrderFront(None);
+        }
         let now = Timestamp::now();
         // What was typed led here: the next time it ranks first.
         if let Some(url) = item.url.as_ref().filter(|_| !typed.trim().is_empty() && item.id != "typed") {
@@ -755,7 +778,7 @@ impl AppDelegate {
                     self.ivars().history.borrow_mut().record_typed(&url, profile, now);
                     self.save_history();
                 }
-                self.open_url(&url, mode);
+                self.open_url(&url, mode, little.as_deref());
             }
             SuggestionKind::Command(id) => {
                 self.ivars().ranking.borrow_mut().record_command(id);
@@ -782,11 +805,17 @@ impl AppDelegate {
     }
 
     /// A page from the bar: in the tab shown for ⌘L, else in a new tab.
-    fn open_url(&self, url: &str, mode: BarMode) {
+    fn open_url(&self, url: &str, mode: BarMode, little: Option<&objc2_app_kit::NSWindow>) {
         if mode == BarMode::Peek
             && let Some(page) = self.peek_page()
         {
             crate::load(&page, url);
+            return;
+        }
+        if mode == BarMode::Little {
+            if let Some(page) = little.and_then(|w| self.little_index_of(w)).and_then(|i| self.little_page(i)) {
+                crate::load(&page, url);
+            }
             return;
         }
         match (mode, self.ivars().selected.get()) {

@@ -42,6 +42,9 @@ pub struct Little {
     bar: Retained<FlippedView>,
     pill: Retained<objc2_app_kit::NSBox>,
     field: Retained<NSTextField>,
+    /// Over the address while there is a page: a click opens the window's command bar (Cra's
+    /// LittleToolbarView, actions.openCommandBar).
+    cover: Retained<NSButton>,
     /// The profile the page is on, before the address, once there is a profile besides Default
     /// (Arc's shouldShowProfileIndicators, Cra's LittleProfileChip).
     profile_chip: Retained<objc2_app_kit::NSBox>,
@@ -134,6 +137,14 @@ impl AppDelegate {
         self.little_index(&key)
     }
 
+    pub(crate) fn little_index_of(&self, window: &NSWindow) -> Option<usize> {
+        self.little_index(window)
+    }
+
+    pub(crate) fn little_window(&self, index: usize) -> Option<Retained<NSWindow>> {
+        self.ivars().little.windows.borrow().get(index).map(|l| l.window.clone())
+    }
+
     pub(crate) fn little_page(&self, index: usize) -> Option<Retained<WKWebView>> {
         self.ivars().little.windows.borrow().get(index).and_then(|l| l.page.clone())
     }
@@ -200,6 +211,12 @@ impl AppDelegate {
             }
         }
         bar.addSubview(&field);
+        let cover = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(""), Some(self.as_any()), Some(sel!(littleOpenBar:)), mtm) };
+        cover.setTransparent(true);
+        cover.setFrame(field.frame());
+        cover.setHidden(true);
+        cover.setToolTip(Some(&NSString::from_str("Search or Enter URL (⌘L)")));
+        bar.addSubview(&cover);
         let profile_chip = ui::fill_box(mtm, rect(PILL_LEFT + 5.0, 8.0 + (CONTROL_HEIGHT - CHIP_HEIGHT) / 2.0, 60.0, CHIP_HEIGHT), None, CHIP_HEIGHT / 2.0);
         profile_chip.setHidden(true);
         let profile_name = ui::label(mtm, "", &NSFont::systemFontOfSize_weight(11.0, unsafe { objc2_app_kit::NSFontWeightMedium }), &objc2_app_kit::NSColor::labelColor());
@@ -218,7 +235,7 @@ impl AppDelegate {
         bar.addSubview(&chevron);
 
         let target = LittleWindowTarget::new(None, None);
-        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, bar, pill, field: field.clone(), profile_chip, profile_name, open_in, chevron, target, promoted: false, gradient, opened_dark, tracker: Default::default() });
+        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, bar, pill, field: field.clone(), cover, profile_chip, profile_name, open_in, chevron, target, promoted: false, gradient, opened_dark, tracker: Default::default() });
         let index = self.ivars().little.windows.borrow().len() - 1;
         self.refresh_little_bar(index);
         window.makeKeyAndOrderFront(None);
@@ -426,6 +443,8 @@ impl AppDelegate {
         f.size.width = (pill.origin.x + pill.size.width - 10.0 - x).max(40.0);
         f.origin.x = x;
         l.field.setFrame(f);
+        l.cover.setFrame(f);
+        l.cover.setHidden(l.page.is_none());
         if let Some(page) = &l.page {
             let t = unsafe { page.title() }.map(|s| s.to_string()).unwrap_or_default();
             l.window.setTitle(&NSString::from_str(if t.is_empty() { "Little Window" } else { &t }));
@@ -492,6 +511,12 @@ impl AppDelegate {
     /// ⌘L in a Little Window: its whole address, to edit.
     pub(crate) fn edit_little_address(&self, index: usize) {
         let Some((window, field, page)) = self.ivars().little.windows.borrow().get(index).map(|l| (l.window.clone(), l.field.clone(), l.page.clone())) else { return };
+        // With a page, the window's own command bar, its address selected (Little Arc, Cra's
+        // CommandBarOpening: ⌘T opens it as ⌘L does); the empty card keeps its field.
+        if page.is_some() {
+            self.open_command_bar(crate::command_bar::BarMode::Little);
+            return;
+        }
         let url = page.and_then(|p| unsafe { p.URL() }).and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
         field.setStringValue(&NSString::from_str(&url));
         window.makeFirstResponder(Some(&field));

@@ -8,6 +8,7 @@ mod air_traffic;
 mod picks;
 mod shortcuts;
 mod keys;
+mod link_rect;
 mod command_bar;
 mod cookies;
 mod favicons;
@@ -971,7 +972,7 @@ define_class!(
             if self.bar_is_open() {
                 self.close_command_bar();
             } else if self.peek_is_open() {
-                self.close_peek(true);
+                self.try_close_peek(ebrowser_core::peek::close_hold::Attempt::Escape { prefers_confirmation: false });
             } else {
                 self.close_library();
             }
@@ -1295,7 +1296,7 @@ define_class!(
 
         #[unsafe(method(peekClose:))]
         fn peek_close_action(&self, _sender: Option<&AnyObject>) {
-            self.close_peek(true);
+            self.try_close_peek(ebrowser_core::peek::close_hold::Attempt::CloseButton);
         }
 
         #[unsafe(method(peekAddToSplit:))]
@@ -1579,7 +1580,7 @@ define_class!(
                 return;
             }
             if self.peek_is_open() {
-                self.close_peek(true);
+                self.try_close_peek(ebrowser_core::peek::close_hold::Attempt::CloseShortcut);
                 return;
             }
             if let Some(id) = self.ivars().selected.get() {
@@ -2472,10 +2473,7 @@ impl AppDelegate {
         if !self.with_doc(|d| d.item(id).is_some_and(|i| i.tab().is_some())) {
             return;
         }
-        // Another tab: the Peek over this one goes.
-        if self.peek_is_open() && self.ivars().selected.get() != Some(id) {
-            self.close_peek(false);
-        }
+
         // So does the "Save password?" card.
         if self.ivars().selected.get() != Some(id) {
             self.dismiss_save_prompt();
@@ -2514,12 +2512,14 @@ impl AppDelegate {
         let url = self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone())).unwrap_or_default();
         self.show_address(if url == NEW_TAB_URL { "" } else { &url });
         self.reload_sidebar();
+        // A Peek waits behind another tab and is there again with its own.
+        self.peek_follows_tab(Some(id));
     }
 
     /// No tab shown in this space: an empty page and the address field ready.
     fn show_no_tab(&self) {
-        // Nothing left for a Peek or a card to sit over.
-        self.close_peek(false);
+        // A Peek waits for its tab; the card has nothing to sit over.
+        self.peek_follows_tab(None);
         self.dismiss_save_prompt();
         if let Some(old) = self.ivars().selected.get() {
             self.ivars().shown_tabs.borrow_mut().left(old);

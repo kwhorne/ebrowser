@@ -12,6 +12,7 @@ use ebrowser_core::peek::{Rect, layout};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use ebrowser_core::peek::close_hold;
 use objc2_app_kit::{NSApplication, NSAutoresizingMaskOptions, NSEvent, NSView, NSWindowOrderingMode};
 use objc2_foundation::{NSPoint, NSRect, NSTimer};
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
@@ -23,13 +24,29 @@ pub struct PeekIvars {
     state: RefCell<Option<PeekState>>,
     /// The last left click in the window: where and when, for the card to grow from.
     last_click: Cell<Option<(Instant, NSPoint)>>,
+    /// The link last pressed on a page, in the window's content: the card grows from it.
+    last_link: Cell<Option<(Instant, NSRect)>>,
+    /// Arc's two-finger swipe over the page around the card.
+    swipe: Cell<ebrowser_core::peek::swipe::Swipe>,
+    swipe_timer: RefCell<Option<Retained<NSTimer>>>,
 }
 
 impl Default for PeekIvars {
     fn default() -> Self {
-        PeekIvars { state: RefCell::default(), last_click: Cell::new(None) }
+        PeekIvars {
+            state: RefCell::default(),
+            last_click: Cell::new(None),
+            last_link: Cell::new(None),
+            swipe: Cell::new(Default::default()),
+            swipe_timer: RefCell::default(),
+        }
     }
 }
+
+/// Arc's red for a close that waits for a second one (DestructiveButtonFace).
+const HOLD_FILL: ebrowser_core::palette::Rgba = ebrowser_core::palette::Rgba { r: 0.961, g: 0.216, b: 0.078, a: 1.0 };
+/// The pill's width with "Confirm" after the glyph.
+const HOLD_WIDTH: f64 = 104.0;
 
 struct PeekState {
     page: Retained<WKWebView>,
@@ -44,6 +61,15 @@ struct PeekState {
     card_rect: Rect,
     timer: Option<Retained<NSTimer>>,
     closing: bool,
+    /// Hidden with its page alive while another tab shows (Cra's PeekPresence.parked).
+    parked: bool,
+    /// The Close button and its pill, which widen into Arc's red "Confirm".
+    close_pill: Retained<objc2_app_kit::NSBox>,
+    close_button: Retained<objc2_app_kit::NSButton>,
+    /// The button column where it rests.
+    column_rest: Rect,
+    /// A close waits for a second one until then (Arc's Confirm pill).
+    hold: Option<(close_hold::Hold, Instant)>,
 }
 
 fn app_delegate(mtm: MainThreadMarker) -> Option<Retained<AppDelegate>> {
@@ -63,7 +89,15 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {
             if let Some(app) = app_delegate(self.mtm()) {
-                app.close_peek(true);
+                app.try_close_peek(close_hold::Attempt::Background);
+            }
+        }
+
+        /// Two fingers over the page around the card: Arc's swipe to dismiss.
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            if let Some(app) = app_delegate(self.mtm()) {
+                app.peek_swipe(event);
             }
         }
     }
@@ -81,12 +115,61 @@ fn ns(r: Rect) -> NSRect {
 }
 
 impl AppDelegate {
+    /// A Peek on screen: not closing, not waiting behind another tab.
     pub(crate) fn peek_is_open(&self) -> bool {
-        self.ivars().peek.state.borrow().as_ref().is_some_and(|s| !s.closing)
+        self.ivars().peek.state.borrow().as_ref().is_some_and(|s| !s.closing && !s.parked)
     }
 
+    /// The page of the Peek on screen.
     pub(crate) fn peek_page(&self) -> Option<Retained<WKWebView>> {
+        self.ivars().peek.state.borrow().as_ref().filter(|s| !s.parked).map(|s| s.page.clone())
+    }
+
+    /// The Peek's page, on screen or waiting.
+    fn any_peek_page(&self) -> Option<Retained<WKWebView>> {
         self.ivars().peek.state.borrow().as_ref().map(|s| s.page.clone())
+    }
+
+    /// Arc keeps a Peek per tab (Cra's PeekPresence): it waits hidden, page and scroll kept, while
+    /// another tab shows, is there again with its tab, and goes when its tab does. A Peek from no
+    /// tab goes at once.
+    pub(crate) fn peek_follows_tab(&self, shown: Option<Id>) {
+        let (source, parked) = {
+            let state = self.ivars().peek.state.borrow();
+            let Some(s) = state.as_ref().filter(|s| !s.closing) else { return };
+            (s.source_tab, s.parked)
+        };
+        let Some(source) = source else {
+            if shown.is_some() || !parked {
+                self.close_peek(false);
+            }
+            return;
+        };
+        if !self.with_doc(|d| d.item(source).is_some_and(|i| i.is_tab())) {
+            self.close_peek(false);
+            return;
+        }
+        let on_screen = shown.is_some_and(|t| t == source || self.with_doc(|d| d.pane_tabs(t).contains(&source)));
+        if on_screen == !parked {
+            return;
+        }
+        let state = self.ivars().peek.state.borrow_mut().take();
+        let Some(mut s) = state else { return };
+        s.parked = !on_screen;
+        for v in [&s.card, &s.column] {
+            v.setHidden(!on_screen);
+        }
+        s.veil.setHidden(!on_screen);
+        let page = s.page.clone();
+        *self.ivars().peek.state.borrow_mut() = Some(s);
+        if let Some(area) = self.ivars().page_area.borrow().as_ref() {
+            let fills = ebrowser_core::full_screen::page_fills_window(self.full_screen(), self.sidebar_visible());
+            area.setAlphaValue(if on_screen { layout::PAGE_ALPHA } else { 1.0 });
+            scale_page_area(area, if on_screen && !fills { layout::PAGE_SCALE } else { 1.0 });
+        }
+        if on_screen && let Some(window) = self.ivars().window.borrow().as_ref() {
+            window.makeFirstResponder(Some(&page));
+        }
     }
 
     /// A left click somewhere in the window, for the next Peek to grow from.
@@ -94,14 +177,28 @@ impl AppDelegate {
         self.ivars().peek.last_click.set(Some((Instant::now(), at)));
     }
 
-    /// The page area as the Peek sees it: the window's content beside a docked sidebar.
+    /// A link pressed on `page` at its CSS rectangle: kept, in the window's content, for a Peek
+    /// opened in the next second to grow from (Cra's PeekPage.sourceRect).
+    pub(crate) fn note_link_rect(&self, page: &WKWebView, x: f64, y: f64, w: f64, h: f64) {
+        let zoom = unsafe { page.pageZoom() };
+        let bounds = page.bounds();
+        let (x, y, w, h) = (x * zoom, y * zoom, w * zoom, h * zoom);
+        let r = if page.isFlipped() { rect(x, y, w, h) } else { rect(x, bounds.size.height - y - h, w, h) };
+        let Some(content) = self.ivars().window.borrow().as_ref().and_then(|w| w.contentView()) else { return };
+        let in_content = page.convertRect_toView(r, Some(&content));
+        self.ivars().peek.last_link.set(Some((Instant::now(), in_content)));
+    }
+
+    /// The page area as the Peek sees it: the window's content beside a docked sidebar, on
+    /// whichever side it is.
     fn peek_area(&self) -> Option<(Rect, Rect)> {
         let window = self.ivars().window.borrow().clone()?;
         let content = window.contentView()?;
         let b = content.bounds().size;
-        let min_x = if self.sidebar_visible() { self.ivars().sidebar.borrow().as_ref().map_or(0.0, |s| s.frame().size.width) } else { 0.0 };
-        let area = layout::area(b.width, b.height, min_x, None);
-        let dismiss = layout::dismiss_area(Rect::new(0.0, 0.0, b.width, b.height), min_x, None);
+        let side = if self.sidebar_visible() { self.ivars().sidebar.borrow().as_ref().map_or(0.0, |s| s.frame().size.width) } else { 0.0 };
+        let (min_x, max_x) = if self.sidebar_on_right() { (0.0, Some(b.width - side)) } else { (side, None) };
+        let area = layout::area(b.width, b.height, min_x, max_x);
+        let dismiss = layout::dismiss_area(Rect::new(0.0, 0.0, b.width, b.height), min_x, max_x);
         Some((area, dismiss))
     }
 
@@ -119,7 +216,10 @@ impl AppDelegate {
         let since = self.ivars().peek.last_click.get();
         let pointer = since.map(|(_, p)| (p.x, p.y));
         let age = since.map_or(f64::MAX, |(t, _)| t.elapsed().as_secs_f64());
-        let source = layout::click_origin(pointer, age, page_rect).unwrap_or(area);
+        // The link pressed, if it was just now and on the page; else around the click.
+        let link = self.ivars().peek.last_link.take().filter(|(t, _)| t.elapsed().as_secs_f64() < layout::CLICK_RECENCY).map(|(_, r)| Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height));
+        let link = link.filter(|r| r.width > 0.0 && r.height > 0.0 && page_rect.contains(r.x + r.width / 2.0, r.y + r.height / 2.0));
+        let source = link.or_else(|| layout::click_origin(pointer, age, page_rect)).unwrap_or(area);
 
         let page = match configuration {
             Some(config) => unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, config) },
@@ -173,6 +273,7 @@ impl AppDelegate {
             ("arrow.up.left.and.arrow.down.right", "Expand (⌘O)", sel!(expandPeek:)),
             ("square.split.2x1", "Add To Split", sel!(peekAddToSplit:)),
         ];
+        let mut close_parts = None;
         for (b, (symbol, help, action)) in buttons.iter().zip(specs) {
             let button = ui::row_button(mtm, "", Some(symbol), ebrowser_core::palette::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, &objc2_app_kit::NSFont::systemFontOfSize(13.0), self.as_any(), action);
             let frame = rect(b.x - col.x, b.y - col.y, b.width, b.height);
@@ -183,7 +284,11 @@ impl AppDelegate {
             button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
             button.setToolTip(Some(&objc2_foundation::NSString::from_str(help)));
             column.addSubview(&button);
+            if close_parts.is_none() {
+                close_parts = Some((pill.clone(), button.clone()));
+            }
         }
+        let (close_pill, close_button) = close_parts?;
         column.setAlphaValue(0.0);
 
         content.addSubview(&veil);
@@ -195,7 +300,23 @@ impl AppDelegate {
         }
         window.makeFirstResponder(Some(&page));
         *self.ivars().peek.state.borrow_mut() =
-            Some(PeekState { page: page.clone(), card, bar, column, veil, source_tab, source, card_rect, timer: None, closing: false });
+            Some(PeekState {
+                page: page.clone(),
+                card,
+                bar,
+                column,
+                veil,
+                source_tab,
+                source,
+                card_rect,
+                timer: None,
+                closing: false,
+                parked: false,
+                close_pill,
+                close_button,
+                column_rest: col,
+                hold: None,
+            });
         self.refresh_peek_bar();
         self.animate_peek(false);
         Some(page)
@@ -242,9 +363,12 @@ impl AppDelegate {
             if closing && t >= layout::CLOSE_FADE_DELAY {
                 s.card.setAlphaValue(1.0 - ((t - layout::CLOSE_FADE_DELAY) / layout::CLOSE_FADE_DURATION).min(1.0));
             }
-            // The page behind fades to Arc's 28 %.
+            // The page behind fades to Arc's 28 % and draws back to 98.5 % (not when it fills the
+            // window: Cra's PeekLayout.behind).
             if let Some(area) = page_area.as_ref() {
                 area.setAlphaValue(1.0 - (1.0 - layout::PAGE_ALPHA) * veil);
+                let fills = ebrowser_core::full_screen::page_fills_window(self.full_screen(), self.sidebar_visible());
+                scale_page_area(area, if fills { 1.0 } else { 1.0 - (1.0 - layout::PAGE_SCALE) * veil });
             }
             t >= end
         };
@@ -272,11 +396,145 @@ impl AppDelegate {
         s.veil.removeFromSuperview();
         if let Some(area) = self.ivars().page_area.borrow().as_ref() {
             area.setAlphaValue(1.0);
+            scale_page_area(area, 1.0);
         }
         // The page of the tab shown takes the keys again.
         let selected = self.ivars().selected.get().and_then(|id| self.ivars().pages.borrow().get(&id).cloned());
         if let (Some(window), Some(page)) = (self.ivars().window.borrow().as_ref(), selected) {
             window.makeFirstResponder(Some(&page));
+        }
+    }
+
+    /// A close by its button, ⌘W, Esc, a click around it or a swipe, by Arc's rule (Cra's
+    /// PeekCloseHold): during a call the first one turns Close into Arc's red "Confirm" pill for
+    /// 10 s. False when it waits.
+    pub(crate) fn try_close_peek(&self, attempt: close_hold::Attempt) -> bool {
+        let (page, holding) = {
+            let state = self.ivars().peek.state.borrow();
+            let Some(s) = state.as_ref().filter(|s| !s.closing) else { return true };
+            (s.page.clone(), s.hold.filter(|(_, until)| Instant::now() < *until).map(|(h, _)| h))
+        };
+        let capturing = unsafe {
+            page.cameraCaptureState() != objc2_web_kit::WKMediaCaptureState::None
+                || page.microphoneCaptureState() != objc2_web_kit::WKMediaCaptureState::None
+        };
+        let Some(next) = close_hold::after(attempt, holding, capturing) else {
+            self.close_peek(true);
+            return true;
+        };
+        if holding == Some(next) {
+            return false;
+        }
+        self.show_close_hold(Some(next));
+        let block = RcBlock::new(|_: NonNull<NSTimer>| {
+            if let Some(app) = MainThreadMarker::new().and_then(app_delegate) {
+                let over = app.ivars().peek.state.borrow().as_ref().is_some_and(|s| s.hold.is_some_and(|(_, t)| Instant::now() >= t));
+                if over {
+                    app.show_close_hold(None);
+                }
+            }
+        });
+        let _ = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(next.timeout() + 0.05, false, &block) };
+        false
+    }
+
+    /// Close as Arc's red pill, the glyph where it was and "Confirm" after it; or round again.
+    fn show_close_hold(&self, hold: Option<close_hold::Hold>) {
+        let mut state = self.ivars().peek.state.borrow_mut();
+        let Some(s) = state.as_mut() else { return };
+        s.hold = hold.map(|h| (h, Instant::now() + std::time::Duration::from_secs_f64(h.timeout())));
+        let mut f = s.close_pill.frame();
+        f.size.width = if hold.is_some() { HOLD_WIDTH } else { layout::BUTTON_WIDTH };
+        s.close_pill.setFrame(f);
+        s.close_button.setFrame(f);
+        let dark = ebrowser_core::palette::Rgba { r: 0.08, g: 0.08, b: 0.08, a: 0.72 };
+        s.close_pill.setFillColor(&ui::ns_color(if hold.is_some() { HOLD_FILL } else { dark }));
+        let (title, symbol, help) = match hold {
+            Some(h) => ("Confirm", h.symbol(), h.help()),
+            None => ("", "xmark", "Close (⌘W)"),
+        };
+        s.close_button.setTitle(&objc2_foundation::NSString::from_str(title));
+        s.close_button.setImage(objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(&objc2_foundation::NSString::from_str(symbol), None).as_deref());
+        s.close_button.setImagePosition(if hold.is_some() { objc2_app_kit::NSCellImagePosition::ImageLeading } else { objc2_app_kit::NSCellImagePosition::ImageOnly });
+        s.close_button.setToolTip(Some(&objc2_foundation::NSString::from_str(help)));
+        // The column wide enough for the pill.
+        let mut c = s.column.frame();
+        c.size.width = c.size.width.max(f.origin.x + f.size.width);
+        s.column.setFrame(c);
+    }
+
+    /// One scroll event over the page around the card (Cra's PeekSwipe).
+    pub(crate) fn peek_swipe(&self, event: &NSEvent) {
+        use ebrowser_core::peek::swipe;
+        use objc2_app_kit::NSEventPhase;
+        if event.momentumPhase() != NSEventPhase::None || !self.peek_is_open() {
+            return;
+        }
+        let phase = event.phase();
+        let mut sw = self.ivars().peek.swipe.get();
+        if phase.contains(NSEventPhase::MayBegin) || phase.contains(NSEventPhase::Began) {
+            if let Some(t) = self.ivars().peek.swipe_timer.borrow_mut().take() {
+                t.invalidate();
+            }
+            sw.begin();
+        }
+        if (phase.contains(NSEventPhase::Changed) || phase.contains(NSEventPhase::Began))
+            && sw.move_by(event.scrollingDeltaX(), event.scrollingDeltaY(), event.isDirectionInvertedFromDevice())
+        {
+            self.place_swiped_card(sw.progress());
+        }
+        let ended = phase.contains(NSEventPhase::Ended) || phase.contains(NSEventPhase::Cancelled);
+        let progress = sw.progress();
+        let outcome = if ended { sw.end(phase.contains(NSEventPhase::Cancelled)) } else { None };
+        self.ivars().peek.swipe.set(sw);
+        match outcome {
+            Some(swipe::Outcome::Close) => {
+                // It closes from where the swipe left it, unless a call holds it.
+                let rest = {
+                    let mut state = self.ivars().peek.state.borrow_mut();
+                    let Some(s) = state.as_mut() else { return };
+                    let rest = s.card_rect;
+                    let c = s.card.frame();
+                    s.card_rect = Rect::new(c.origin.x, c.origin.y, c.size.width, c.size.height);
+                    rest
+                };
+                if !self.try_close_peek(close_hold::Attempt::Swipe) {
+                    if let Some(s) = self.ivars().peek.state.borrow_mut().as_mut() {
+                        s.card_rect = rest;
+                    }
+                    self.settle_peek_card(progress);
+                }
+            }
+            Some(swipe::Outcome::Settle) => self.settle_peek_card(progress),
+            None => {}
+        }
+    }
+
+    /// The card and the buttons where the swipe has them at `progress`.
+    fn place_swiped_card(&self, progress: f64) {
+        use ebrowser_core::peek::swipe;
+        let state = self.ivars().peek.state.borrow();
+        let Some(s) = state.as_ref() else { return };
+        s.card.setFrame(ns(swipe::card(s.card_rect, progress)));
+        s.column.setFrame(ns(swipe::column(s.column_rest, s.card_rect, progress)));
+    }
+
+    /// The card back to its place in 0.19 s.
+    fn settle_peek_card(&self, from: f64) {
+        use ebrowser_core::peek::swipe;
+        let start = Instant::now();
+        let block = RcBlock::new(move |timer: NonNull<NSTimer>| {
+            let Some(app) = MainThreadMarker::new().and_then(app_delegate) else { return };
+            let t = start.elapsed().as_secs_f64();
+            app.place_swiped_card(swipe::settling(from, t));
+            if t >= swipe::SETTLE_DURATION {
+                unsafe { timer.as_ref() }.invalidate();
+                app.ivars().peek.swipe_timer.borrow_mut().take();
+            }
+        });
+        let timer = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0 / 60.0, true, &block) };
+        if let Some(old) = self.ivars().peek.swipe_timer.borrow_mut().replace(timer) {
+            old.invalidate();
         }
     }
 
@@ -454,7 +712,7 @@ impl AppDelegate {
             if ebrowser_core::peek::trigger::pop_up_peeks(&url, &page, command, false, pinned, &settings) {
                 return self.open_peek(&url, Some(tab), Some(configuration));
             }
-        } else if self.peek_page().is_some_and(|p| &*p == web_view) {
+        } else if self.any_peek_page().is_some_and(|p| &*p == web_view) {
             // A new-tab link in the Peek leaves it for a tab; a Shift-click stays out.
             if !ebrowser_core::peek::trigger::leaves_peek(&url, shift, true) {
                 return None;
@@ -530,7 +788,7 @@ impl AppDelegate {
 
     /// A page closed itself (`window.close()`, as a sign-in pop-up does when it is done).
     pub(crate) fn page_closed_itself(&self, web_view: &WKWebView) {
-        if self.peek_page().is_some_and(|p| &*p == web_view) {
+        if self.any_peek_page().is_some_and(|p| &*p == web_view) {
             self.close_peek(true);
         } else if let Some(i) = self.is_little_page(web_view) {
             let window = self.ivars().little.windows.borrow().get(i).map(|l| l.window.clone());
@@ -553,3 +811,22 @@ impl AppDelegate {
         self.selected_page()
     }
 }
+
+/// The page area drawn at `scale` about its centre, without an animation of its own.
+fn scale_page_area(area: &NSView, scale: f64) {
+    use objc2_quartz_core::{CATransaction, CATransform3D};
+    area.setWantsLayer(true);
+    let Some(layer) = area.layer() else { return };
+    let b = area.bounds().size;
+    let (cx, cy) = (b.width / 2.0, b.height / 2.0);
+    let t = if (scale - 1.0).abs() < 1e-6 {
+        CATransform3D::new_scale(1.0, 1.0, 1.0)
+    } else {
+        CATransform3D::new_translation(cx, cy, 0.0).scale(scale, scale, 1.0).translate(-cx, -cy, 0.0)
+    };
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    layer.setTransform(t);
+    CATransaction::commit();
+}
+

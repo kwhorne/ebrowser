@@ -325,10 +325,18 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       the page to the top of that space's Today; closed, the page goes to the Archive marked as
       from a Little Window; ⌥⌘-clicked links open in one with the setting on; ⌘L, ⌘R, ⌘[ ⌘] and
       ⌘W act on it while it has the keys
-- [ ] Peek: the page scaled to 98.5 % behind it, the link's own rectangle to grow from, a toolbar
-      on the card, swipe to close, a Peek per tab that waits while another tab shows, close
-      confirmation for forms; Little Windows: their command bar rows, profile chip, extensions,
-      find bar, auto-archive after hours idle, ⌥⌘N while ebrowser is in the background
+- [x] Peek: the page behind scaled to 98.5 %, the card growing from the pressed link's own
+      rectangle (a page script reports it), a Peek per tab that waits hidden while another tab
+      shows and goes with its tab (Cra's PeekPresence), Arc's two-finger swipe over the page
+      around the card that shrinks it and closes past 60 pt or settles back in 0.19 s (Cra's
+      PeekSwipe), and Arc's close rule (Cra's PeekCloseHold): while the page uses the camera or
+      microphone, Close, ⌘W, Esc, a click around it or a swipe turns Close into Arc's red
+      "Confirm" pill for 10 s; then Close, ⌘W or Esc closes, and a click around it or a swipe
+      keeps the pill
+- [ ] Peek: an Esc the page keeps (Gmail) holds the Peek with the 1 s pill (Cra's
+      PeekEscapePresses); Esc closes it at once
+- [ ] Little Windows: their command bar rows, profile chip, extensions, find bar, auto-archive
+      after hours idle, ⌥⌘N while ebrowser is in the background
 - [x] Settings (⌘,): General (search engine, default browser), Tabs (archiving, folders, fading,
       memory), Links (Peek, Little Windows), Passwords
       (the saved logins, to remove) and Import

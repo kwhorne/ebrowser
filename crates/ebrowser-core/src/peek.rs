@@ -210,7 +210,7 @@ pub mod layout {
         }
     }
 
-    fn progress(t: f64, delay: f64, duration: f64, curve: Curve) -> f64 {
+    pub fn progress(t: f64, delay: f64, duration: f64, curve: Curve) -> f64 {
         if duration > 0.0 {
             curve.at((t - delay) / duration)
         } else if t >= delay {
@@ -398,10 +398,212 @@ pub fn archive_little_window_page(archive: &mut crate::archive::Archive, url: &s
     archive.truncate(crate::archive::ARCHIVE_KEPT);
 }
 
+/// Why a Peek's close waits for a second one (Arc 1.173.1's DismissConfirmationReason, Cra's
+/// PeekCloseHold): Close widens into Arc's red "Confirm" pill until the second close or a timeout.
+pub mod close_hold {
+    /// What asked the Peek to close (Arc's DismissMechanism).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Attempt {
+        /// Esc; it asks for a confirmation when the page kept it.
+        Escape { prefers_confirmation: bool },
+        CloseButton,
+        /// A click on the page around the card.
+        Background,
+        /// ⌘W, Close Tab or Close Window.
+        CloseShortcut,
+        Swipe,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Hold {
+        Escape,
+        /// The page uses the camera or microphone: closing would hang up its call.
+        MediaInput,
+    }
+
+    /// The next state after `attempt`, or None when the Peek closes now. While a pill is up, Esc,
+    /// Close and ⌘W close; a click outside or a swipe keeps a call's pill and ends an Esc's. With
+    /// no pill up, Esc waits only when it asks to, everything else only during a call.
+    pub fn after(attempt: Attempt, holding: Option<Hold>, capturing_media: bool) -> Option<Hold> {
+        if let Some(holding) = holding {
+            return match attempt {
+                Attempt::Background | Attempt::Swipe => (holding != Hold::Escape).then_some(holding),
+                _ => None,
+            };
+        }
+        match attempt {
+            Attempt::Escape { prefers_confirmation } => prefers_confirmation.then_some(Hold::Escape),
+            _ => capturing_media.then_some(Hold::MediaInput),
+        }
+    }
+
+    impl Hold {
+        /// How long the pill waits (Arc's dismissConfirmationReset).
+        pub fn timeout(self) -> f64 {
+            if self == Hold::MediaInput { 10.0 } else { 1.0 }
+        }
+        pub fn symbol(self) -> &'static str {
+            if self == Hold::MediaInput { "phone.down.fill" } else { "xmark" }
+        }
+        pub fn help(self) -> &'static str {
+            if self == Hold::MediaInput { "Hang up" } else { "Close" }
+        }
+    }
+}
+
+/// Arc's two-finger swipe that dismisses a Peek (Cra's PeekSwipe, GitHub #944): over the page
+/// around the card, fingers moving right take hold of it, shrinking it and sliding it right; back
+/// past where they started it grows a little. Let go far enough right and the Peek closes from
+/// where the swipe left it; anywhere else the card settles back in 0.19 s.
+pub mod swipe {
+    use super::Rect;
+    use super::layout::{Curve, progress};
+
+    /// Finger travel for the whole shrink (progress 1) or grow (−1).
+    pub const FULL_TRAVEL: f64 = 100.0;
+    /// Travel to the right a swipe needs when it ends to close the Peek (Little Arc's 60 pt).
+    pub const CLOSE_TRAVEL: f64 = 60.0;
+    pub const SHRUNK_SCALE: f64 = 0.964;
+    pub const GROWN_SCALE: f64 = 1.036;
+    pub const SHRINK_SHIFT: f64 = 0.91;
+    pub const GROW_SHIFT: f64 = 0.90;
+    pub const COLUMN_SHRINK_SHIFT: f64 = 0.64;
+    pub const COLUMN_GROW_SHIFT: f64 = 0.78;
+    pub const SETTLE_DURATION: f64 = 0.19;
+    const SETTLE_CURVE: Curve = Curve(1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 1.0);
+    /// Travel before the swipe decides whether it is sideways.
+    const SLOP: f64 = 6.0;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+    pub enum State {
+        #[default]
+        Idle,
+        Undecided,
+        Tracking,
+        Ignored,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Outcome {
+        Close,
+        Settle,
+    }
+
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct Swipe {
+        pub state: State,
+        travel_x: f64,
+        travel_y: f64,
+    }
+
+    impl Swipe {
+        /// −1 (grown all the way) … 1 (shrunk all the way).
+        pub fn progress(&self) -> f64 {
+            (self.travel_x / FULL_TRAVEL).clamp(-1.0, 1.0)
+        }
+
+        /// Two fingers touched.
+        pub fn begin(&mut self) {
+            *self = Swipe { state: State::Undecided, ..Default::default() };
+        }
+
+        /// One scroll event; `inverted` is natural scrolling. Whether the card follows now.
+        pub fn move_by(&mut self, dx: f64, dy: f64, inverted: bool) -> bool {
+            if !matches!(self.state, State::Undecided | State::Tracking) {
+                return false;
+            }
+            let sign = if inverted { 1.0 } else { -1.0 };
+            self.travel_x += dx * sign;
+            self.travel_y += dy * sign;
+            if self.state == State::Undecided {
+                if self.travel_x.abs().max(self.travel_y.abs()) <= SLOP {
+                    return false;
+                }
+                self.state = if self.travel_x.abs() > self.travel_y.abs() * 1.2 && self.travel_x > 0.0 { State::Tracking } else { State::Ignored };
+            }
+            self.state == State::Tracking
+        }
+
+        /// The fingers let go; None when the card never followed them.
+        pub fn end(&mut self, cancelled: bool) -> Option<Outcome> {
+            let tracking = self.state == State::Tracking;
+            self.state = State::Idle;
+            tracking.then_some(if !cancelled && self.travel_x >= CLOSE_TRAVEL { Outcome::Close } else { Outcome::Settle })
+        }
+    }
+
+    pub fn scale(progress: f64) -> f64 {
+        let p = progress.clamp(-1.0, 1.0);
+        if p >= 0.0 { 1.0 - (1.0 - SHRUNK_SCALE) * p } else { 1.0 + (GROWN_SCALE - 1.0) * -p }
+    }
+
+    /// Where `card` (its resting frame, y up) is at `progress`.
+    pub fn card(card: Rect, progress: f64) -> Rect {
+        let s = scale(progress);
+        let dw = card.width * (s - 1.0);
+        let shift = -dw * if s < 1.0 { SHRINK_SHIFT } else { GROW_SHIFT };
+        let (w, h) = (card.width * s, card.height * s);
+        Rect::new(card.mid_x() + shift - w / 2.0, card.mid_y() - h / 2.0, w, h)
+    }
+
+    /// Where the button `column` beside `card` is: the same size, against the card sideways, its
+    /// top with the card's top.
+    pub fn column(column: Rect, card_rest: Rect, progress: f64) -> Rect {
+        let moved = card(card_rest, progress);
+        let dw = moved.width - card_rest.width;
+        let dx = dw * if dw < 0.0 { COLUMN_SHRINK_SHIFT } else { COLUMN_GROW_SHIFT };
+        Rect::new(column.x + dx, column.y + (moved.max_y() - card_rest.max_y()), column.width, column.height)
+    }
+
+    /// The progress `t` seconds into settling back from `from`.
+    pub fn settling(from: f64, t: f64) -> f64 {
+        from * (1.0 - progress(t, 0.0, SETTLE_DURATION, SETTLE_CURVE))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::layout::*;
     use super::*;
+
+    #[test]
+    fn a_call_holds_the_close_until_close_or_esc_and_a_click_outside_keeps_it() {
+        use close_hold::{Attempt, Hold, after};
+        assert_eq!(after(Attempt::CloseButton, None, false), None);
+        assert_eq!(after(Attempt::Background, None, true), Some(Hold::MediaInput));
+        assert_eq!(after(Attempt::Background, Some(Hold::MediaInput), true), Some(Hold::MediaInput));
+        assert_eq!(after(Attempt::Swipe, Some(Hold::MediaInput), true), Some(Hold::MediaInput));
+        assert_eq!(after(Attempt::CloseShortcut, Some(Hold::MediaInput), true), None);
+        assert_eq!(after(Attempt::Escape { prefers_confirmation: false }, Some(Hold::MediaInput), true), None);
+        assert_eq!(after(Attempt::Escape { prefers_confirmation: true }, None, false), Some(Hold::Escape));
+        assert_eq!(after(Attempt::Background, Some(Hold::Escape), false), None);
+        assert_eq!(Hold::MediaInput.timeout(), 10.0);
+    }
+
+    #[test]
+    fn a_swipe_right_shrinks_the_card_and_closes_past_60_points() {
+        let mut s = swipe::Swipe::default();
+        s.begin();
+        // Natural scrolling: the event's delta is the fingers' own way.
+        assert!(!s.move_by(4.0, 0.0, true));
+        assert!(s.move_by(40.0, 2.0, true));
+        let card = Rect::new(100.0, 50.0, 1000.0, 800.0);
+        let moved = swipe::card(card, s.progress());
+        assert!(moved.width < card.width && moved.mid_x() > card.mid_x());
+        assert!(s.move_by(20.0, 0.0, true));
+        assert_eq!(s.end(false), Some(swipe::Outcome::Close));
+        // Up first: ignored; to the left first: ignored.
+        s.begin();
+        assert!(!s.move_by(0.0, 20.0, true));
+        assert_eq!(s.end(false), None);
+        s.begin();
+        assert!(!s.move_by(-20.0, 0.0, true));
+        // Short of 60: it settles back.
+        s.begin();
+        s.move_by(30.0, 0.0, true);
+        assert_eq!(s.end(false), Some(swipe::Outcome::Settle));
+        assert!((swipe::settling(0.3, swipe::SETTLE_DURATION)).abs() < 1e-9);
+    }
 
     const PAGE: &str = "http://127.0.0.1:8765/lab.html";
     const OTHER: &str = "http://localhost:8765/other.html";

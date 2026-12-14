@@ -439,6 +439,13 @@ impl AppDelegate {
                 controller.addUserScript(&crate::tab_sleep::typed_script(mtm));
                 // Whether a page kept a shortcut's press (Settings ▸ Shortcuts' priorities).
                 controller.addUserScript(&crate::keys::key_script(mtm));
+                // Where a link was pressed, for a Peek to grow from it.
+                controller.addUserScript(&crate::link_rect::link_script(mtm));
+                controller.addScriptMessageHandler_contentWorld_name(
+                    ProtocolObject::from_ref(&*crate::link_rect::LinkRectReporter::new(mtm)),
+                    &world,
+                    &NSString::from_str(crate::link_rect::HANDLER),
+                );
                 controller.addScriptMessageHandler_contentWorld_name(
                     ProtocolObject::from_ref(&*crate::keys::KeyReporter::new(mtm)),
                     &world,

@@ -7,8 +7,11 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_void};
 
 use ebrowser_core::Id;
-use ebrowser_core::tidy_tabs::{self, ExistingGroup, INSTRUCTIONS, Request, Tab};
+use ebrowser_core::tidy_tabs::{self, ExistingGroup, INSTRUCTIONS, Request, Tab, TidyUndo};
 use objc2::DefinedClass;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSTextView};
+use objc2_web_kit::WKWebView;
 
 use crate::AppDelegate;
 
@@ -82,6 +85,27 @@ pub struct TidyState {
     tidied: RefCell<HashMap<Id, HashSet<Id>>>,
     /// Spaces whose Tidy waits for the model.
     running: RefCell<HashSet<Id>>,
+    /// What ⌘Z takes back: the last tidy, until a tab closes or comes back. In memory only.
+    last: RefCell<Option<TidyUndo>>,
+}
+
+/// True for the active element a page undoes typing in itself; "" is no such element.
+const EDITING_PROBE: &str = r#"(() => {
+  const e = document.activeElement;
+  if (!e) return "";
+  if (e.isContentEditable) return "edit";
+  const t = e.tagName;
+  if (t === "TEXTAREA" || t === "IFRAME" || t === "FRAME") return "edit";
+  if (t === "INPUT") {
+    const k = (e.type || "text").toLowerCase();
+    return ["button", "checkbox", "radio", "submit", "reset", "image", "file", "color", "range", "hidden"].includes(k) ? "" : "edit";
+  }
+  return "";
+})()"#;
+
+fn is_command_z(event: &NSEvent) -> bool {
+    let flags = event.modifierFlags() & NSEventModifierFlags::DeviceIndependentFlagsMask;
+    flags == NSEventModifierFlags::Command && event.charactersIgnoringModifiers().is_some_and(|c| c.to_string() == "z")
 }
 
 /// What the model's callback carries back to the main thread.
@@ -134,6 +158,79 @@ impl AppDelegate {
         let (count, loose) = self.with_doc(|d| (d.today_tab_count(space), d.loose_today_tabs(space)));
         let tidied = self.ivars().tidy.tidied.borrow();
         tidy_tabs::offers(count, &loose, tidied.get(&space)) && ModelStatus::now() == ModelStatus::Available
+    }
+
+    /// ⌘Z on its way into the app (a local monitor): after a tidy it takes the tidy back, unless
+    /// the keys are in a text field or a page's editable element, whose own undo it is (Cra's
+    /// undoClosedTab). Anything else goes on as before.
+    pub(crate) fn watch_undo(&self) {
+        use objc2_app_kit::NSEventMask;
+        let block = block2::RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+            let e = unsafe { event.as_ref() };
+            if is_command_z(e)
+                && let Some(app) = MainThreadMarker::new().and_then(crate::little::app_delegate)
+                && app.undo_arriving(e)
+            {
+                return std::ptr::null_mut();
+            }
+            event.as_ptr()
+        });
+        let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) };
+        // Kept for the app's life.
+        std::mem::forget(monitor);
+    }
+
+    /// True: the press is used up.
+    fn undo_arriving(&self, event: &NSEvent) -> bool {
+        let tidy = &self.ivars().tidy;
+        if tidy.last.borrow().is_none() {
+            return false;
+        }
+        let Some(window) = self.ivars().window.borrow().clone() else { return false };
+        if event.window(self.mtm()).as_deref() != Some(&*window) {
+            return false;
+        }
+        let responder = window.firstResponder();
+        // A text field's editor: its own undo.
+        if responder.as_ref().is_some_and(|r| r.downcast_ref::<NSTextView>().is_some()) {
+            return false;
+        }
+        let page = responder.and_then(|r| r.downcast::<WKWebView>().ok());
+        let Some(page) = page else {
+            self.undo_tidy();
+            return true;
+        };
+        // A page with the keys: its editable element undoes its own typing; else the tidy goes back.
+        let weak = objc2::rc::Weak::from_retained(&page);
+        self.probe(&page, EDITING_PROBE, false, move |not_editing| {
+            let Some(app) = MainThreadMarker::new().and_then(crate::little::app_delegate) else { return };
+            if not_editing {
+                app.undo_tidy();
+            } else if let Some(page) = weak.load() {
+                // The page's undo, as the Edit menu's Undo would send it.
+                let mtm = app.mtm();
+                unsafe { NSApplication::sharedApplication(mtm).sendAction_to_from(objc2::sel!(undo:), None, Some(&page)) };
+            }
+        });
+        true
+    }
+
+    /// ⌘Z after a tidy (Cra's undoTidy): Today as it was, and Tidy offered again.
+    pub(crate) fn undo_tidy(&self) -> bool {
+        let Some(undo) = self.ivars().tidy.last.borrow_mut().take() else { return false };
+        if !self.with_doc(|d| d.undo_tidy(&undo)) {
+            return false;
+        }
+        self.ivars().tidy.tidied.borrow_mut().remove(&undo.space);
+        self.save();
+        self.save_windows();
+        self.reload_sidebar();
+        true
+    }
+
+    /// A tab closed or came back: ⌘Z is for that now, not the tidy before it (Arc's undo stack).
+    pub(crate) fn forget_tidy_undo(&self) {
+        self.ivars().tidy.last.borrow_mut().take();
     }
 
     pub(crate) fn is_tidying(&self, space: Id) -> bool {
@@ -212,7 +309,9 @@ impl AppDelegate {
         let plan = asked.request.plan(&tidy_tabs::proposals(&assignments));
         let tab_ids = asked.request.tab_ids();
         let moved = self.with_doc(|d| {
+            let today_before = d.space(space).and_then(|s| d.item(s.today_container_id)).map(|t| t.children.clone()).unwrap_or_default();
             let moved = if plan.is_empty() { Vec::new() } else { d.apply_tidy(&plan, &tab_ids, space) };
+            *self.ivars().tidy.last.borrow_mut() = (!moved.is_empty()).then(|| TidyUndo { space, today_before, moved: moved.clone() });
             // A group closed keeps the open tab it took in sight, as a closed folder does.
             self.ivars().prefs.borrow_mut().peek_open_tabs(d, &moved);
             // Today's tabs then: Tidy comes back for a tab it hasn't seen.

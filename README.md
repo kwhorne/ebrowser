@@ -120,9 +120,10 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       nothing leaves the Mac) with Arc's request, one group name per tab; the answer becomes named
       groups under Today, Arc's semibold headers, with Cra's rules (names joining Today's groups,
       at most 60 tabs, a model naming each tab leaves them loose, Cra #594). A group's menu has
-      Rename Group and Close Group (its tabs to the Archive); a group left empty goes. The switch
-      and the model's state are in Settings ▸ General. Not ported: ⌘Z after a tidy, the broom's
-      sweep
+      Rename Group and Close Group (its tabs to the Archive); a group left empty goes. ⌘Z right
+      after takes the tidy back (Cra's undoTidy), unless the keys are in a text field or a page's
+      editable element, whose own undo it is; a tab closed or reopened since comes first. The
+      switch and the model's state are in Settings ▸ General. Not ported: the broom's sweep
 - [x] Tab sleeping (Cra's TabSleepPolicy, #136 and #153): Settings ▸ Tabs ▸ Memory's "Free memory
       from unused tabs" closes the page of a tab out of sight past its time (Arc's 4 hours by
       default; 15 minutes to 8 hours), keeping the 10 tabs used last at 4 hours or more, and any

@@ -254,7 +254,7 @@ impl AppDelegate {
 
     /// Runs `js` in the page's main frame, in ebrowser's world or the page's own, and tells `then`
     /// whether it answered a clean "". Anything else (an answer, an error, no string) says no.
-    fn probe(&self, page: &WKWebView, js: &str, page_world: bool, then: impl Fn(bool) + 'static) {
+    pub(crate) fn probe(&self, page: &WKWebView, js: &str, page_world: bool, then: impl Fn(bool) + 'static) {
         let mtm = self.mtm();
         let world = unsafe { if page_world { WKContentWorld::pageWorld(mtm) } else { WKContentWorld::defaultClientWorld(mtm) } };
         let block = block2::RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {

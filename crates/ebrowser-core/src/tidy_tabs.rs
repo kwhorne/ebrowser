@@ -279,7 +279,34 @@ pub fn order<I: Clone + Eq + Hash>(today: &[I], is_group: impl Fn(&I) -> bool, g
     loose.chain(groups).chain(new_groups.iter()).cloned().collect()
 }
 
+/// What ⌘Z takes back right after a tidy (Cra's lastTidy): Today's top level before it, and the
+/// tabs it moved. Until a tab closes or comes back, which ⌘Z takes back first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TidyUndo {
+    pub space: Id,
+    pub today_before: Vec<Id>,
+    pub moved: Vec<Id>,
+}
+
 impl SidebarDocument {
+    /// ⌘Z after a tidy (Cra's undoTidy): the tabs it moved go back to Today, Today's rows in their
+    /// order before it, and its new groups, empty now, go with them.
+    pub fn undo_tidy(&mut self, undo: &TidyUndo) -> bool {
+        let Some(today) = self.space(undo.space).map(|s| s.today_container_id) else { return false };
+        for id in &undo.moved {
+            if self.item(*id).is_some_and(|i| i.parent_id != Some(today)) {
+                self.move_item(*id, today, None, false);
+            }
+        }
+        if let Some(t) = self.item_mut(today) {
+            let old: Vec<Id> = undo.today_before.iter().copied().filter(|c| t.children.contains(c)).collect();
+            t.children.retain(|c| !old.contains(c));
+            t.children.extend(old);
+        }
+        self.prune_empty_tab_groups();
+        true
+    }
+
     /// The tabs right in a space's Today, not in a group or folder.
     pub fn loose_today_tabs(&self, space: Id) -> Vec<Id> {
         let Some(today) = self.space(space).map(|s| s.today_container_id) else { return Vec::new() };
@@ -621,5 +648,33 @@ mod tests {
         assert!(doc.item(bread).is_none() && !doc.item(today).unwrap().children.contains(&bread));
         assert!(doc.item(kept).is_some());
         assert!(!doc.prune_empty_tab_groups());
+    }
+
+    /// Cra's undoTidy: Today as it was, the joined tab back out of its group, the new group gone.
+    #[test]
+    fn undoing_a_tidy_puts_today_back() {
+        let mut doc = SidebarDocument::fresh();
+        let space = doc.spaces[0].id;
+        let today = doc.spaces[0].today_container_id;
+        let tabs: Vec<Id> = (0..6).map(|i| doc.add_tab(today, &format!("https://{i}.example/"), false).unwrap()).collect();
+        let existing = SidebarItem::new_tab_group("Bread", Some(today));
+        let bread = existing.id;
+        doc.push_item(existing);
+        doc.item_mut(today).unwrap().children.push(bread);
+        let keep = doc.add_tab(bread, "https://bread.example/", false).unwrap();
+        let before = doc.item(today).unwrap().children.clone();
+        let loose = doc.loose_today_tabs(space);
+        let at = |t: Id| loose.iter().position(|l| *l == t).unwrap();
+        let plan = Plan {
+            new_groups: vec![Proposal::new("Movies", &[at(tabs[0]), at(tabs[3])])],
+            joins: HashMap::from([(bread, vec![at(tabs[5])])]),
+        };
+        let moved = doc.apply_tidy(&plan, &loose, space);
+        assert_eq!(doc.tab_groups(space).len(), 2);
+        assert!(doc.undo_tidy(&TidyUndo { space, today_before: before.clone(), moved }));
+        assert_eq!(doc.item(today).unwrap().children, before);
+        assert_eq!(doc.tab_groups(space).iter().map(|g| g.id).collect::<Vec<_>>(), vec![bread]);
+        assert_eq!(doc.item(bread).unwrap().children, vec![keep], "the group Today had keeps its own tab");
+        assert!(!doc.undo_tidy(&TidyUndo { space: Id::new(), today_before: vec![], moved: vec![] }));
     }
 }

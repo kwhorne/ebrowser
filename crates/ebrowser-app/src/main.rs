@@ -576,6 +576,7 @@ define_class!(
         #[unsafe(method(deleteRow:))]
         fn delete_row(&self, sender: &NSMenuItem) {
             let Some(id) = ui::marked_id(sender) else { return };
+            self.forget_tidy_undo();
             let gone: Vec<Id> = self.with_doc(|d| d.tabs_under(id).iter().map(|t| t.id).collect());
             {
                 let mut archive = self.ivars().archive.borrow_mut();
@@ -1579,6 +1580,7 @@ impl AppDelegate {
     }
 
     fn reopen_last_closed(&self) {
+        self.forget_tidy_undo();
         let Some(space) = self.ivars().space.get() else { return };
         let newest = self.ivars().archive.borrow().front().map(|a| a.id());
         let Some(id) = newest else { return };
@@ -1822,6 +1824,7 @@ impl AppDelegate {
     /// ⌘W. A Today tab goes to the Archive and the tab below it (else above) is shown. A pinned
     /// tab or favorite stays in the sidebar: its page is unloaded, as in Arc.
     fn close(&self, id: Id) {
+        self.forget_tidy_undo();
         let (parent, pinned) = self.with_doc(|d| (d.item(id).and_then(|i| i.parent_id), d.is_pinned(id)));
         let selected = self.ivars().selected.get();
         let shown = self.ivars().split.shown.borrow().clone();
@@ -2220,6 +2223,7 @@ impl AppDelegate {
         self.watch_pane_clicks();
         self.watch_little_keys();
         self.watch_escape();
+        self.watch_undo();
         // As windows.json left it: hidden, the page fills the window.
         self.apply_sidebar_layout(false);
     }

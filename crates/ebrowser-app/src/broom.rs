@@ -23,6 +23,59 @@ const RAMP: f64 = 0.4;
 /// One sweep: tips 31° from the top of the handle in 0.2 s, holds, swings 7° past upright and
 /// settles, 0.9 s in all.
 const SWEEP: f64 = 0.9;
+/// The wave's flattening, after which the plain line comes back.
+pub(crate) const ENDING: f64 = RAMP;
+/// The broom's settle back upright, and the button's fade.
+const SETTLE: f64 = 0.25;
+const FADE: f64 = 0.15;
+/// The sweep's keyframes: the angle (degrees, clockwise negative) at each fraction of a sweep.
+const KEY_TIMES: [f64; 5] = [0.0, 0.22, 0.39, 0.72, 1.0];
+const KEY_ANGLES: [f64; 5] = [0.0, -31.0, -31.0, 7.0, 0.0];
+
+/// The broom: upright, sweeping since a time (Core Animation's clock), or settling back upright
+/// from where a sweep since the first time stood at the second.
+#[derive(Clone, Copy)]
+pub(crate) enum Sweep {
+    Still,
+    Sweeping(f64),
+    Settling(f64, f64),
+}
+
+/// The squiggle: waving since a time, or flattening from the second time.
+#[derive(Clone, Copy)]
+pub(crate) enum Wave {
+    Running(f64),
+    Flattening(f64, f64),
+}
+
+/// The broom's angle in radians `elapsed` seconds into sweeping, its easing as the sweep's.
+fn sweep_angle(elapsed: f64) -> f64 {
+    let t = (elapsed / SWEEP).rem_euclid(1.0);
+    let i = KEY_TIMES.windows(2).position(|w| t >= w[0] && t <= w[1]).unwrap_or(0);
+    let f = (t - KEY_TIMES[i]) / (KEY_TIMES[i + 1] - KEY_TIMES[i]);
+    let eased = match i {
+        0 => 1.0 - (1.0 - f) * (1.0 - f),
+        1 => f,
+        _ => f * f * (3.0 - 2.0 * f),
+    };
+    (KEY_ANGLES[i] + (KEY_ANGLES[i + 1] - KEY_ANGLES[i]) * eased).to_radians()
+}
+
+/// Fades `view` out from `ended` (Core Animation's clock), as Cra's button goes.
+pub(crate) fn fade_out(view: &NSView, ended: f64) {
+    view.setWantsLayer(true);
+    view.setAlphaValue(0.0);
+    let Some(layer) = view.layer() else { return };
+    let fade = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("opacity")));
+    unsafe {
+        fade.setFromValue(Some(&number(1.0)));
+        fade.setToValue(Some(&number(0.0)));
+    }
+    fade.setDuration(FADE);
+    fade.setBeginTime(ended);
+    layer.addAnimation_forKey(&fade, Some(&NSString::from_str("fade")));
+}
+
 /// The broom's box.
 pub(crate) const BROOM: f64 = 14.0;
 /// Where the broom's box starts in the Tidy button: where AppKit puts a leading image.
@@ -111,7 +164,7 @@ pub(crate) fn room() -> Option<Retained<objc2_app_kit::NSImage>> {
 
 /// The broom in `ink`, a `BROOM` pt box at `origin` (in a flipped list); sweeping since `since`
 /// (Core Animation's clock), keeping its beat when the sidebar is rebuilt.
-pub(crate) fn broom(mtm: MainThreadMarker, origin: (f64, f64), ink: &NSColor, since: Option<f64>) -> Retained<LayerView> {
+pub(crate) fn broom(mtm: MainThreadMarker, origin: (f64, f64), ink: &NSColor, sweep: Sweep) -> Retained<LayerView> {
     let view = LayerView::new(mtm, NSRect::new(NSPoint::new(origin.0, origin.1), objc2_foundation::NSSize::new(BROOM, BROOM)));
     let Some(host) = view.layer() else { return view };
     let layer = CALayer::new();
@@ -133,13 +186,23 @@ pub(crate) fn broom(mtm: MainThreadMarker, origin: (f64, f64), ink: &NSColor, si
     layer.setBackgroundColor(Some(&ink.CGColor()));
     host.addSublayer(&layer);
     CATransaction::commit();
-    if let Some(since) = since {
+    if let Sweep::Settling(since, ended) = sweep {
+        // Back to upright from wherever the sweep was.
+        let settle = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("transform.rotation.z")));
+        unsafe {
+            settle.setFromValue(Some(&number(sweep_angle(ended - since))));
+            settle.setToValue(Some(&number(0.0)));
+        }
+        settle.setDuration(SETTLE);
+        settle.setBeginTime(ended);
+        settle.setTimingFunction(Some(&*unsafe { timing(kCAMediaTimingFunctionEaseOut) }));
+        layer.addAnimation_forKey(&settle, Some(&NSString::from_str("settle")));
+    }
+    if let Sweep::Sweeping(since) = sweep {
         let a = CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str("transform.rotation.z")));
-        let tip = -31.0_f64.to_radians();
-        let past = 7.0_f64.to_radians();
-        let values = NSArray::from_retained_slice(&[number(0.0), number(tip), number(tip), number(past), number(0.0)]);
-        unsafe { a.setValues(Some(&values)) };
-        let times: Vec<Retained<NSNumber>> = [0.0, 0.22, 0.39, 0.72, 1.0].iter().map(|t| NSNumber::new_f64(*t)).collect();
+        let values: Vec<Retained<AnyObject>> = KEY_ANGLES.iter().map(|a| number(a.to_radians())).collect();
+        unsafe { a.setValues(Some(&NSArray::from_retained_slice(&values))) };
+        let times: Vec<Retained<NSNumber>> = KEY_TIMES.iter().map(|t| NSNumber::new_f64(*t)).collect();
         a.setKeyTimes(Some(&NSArray::from_retained_slice(&times)));
         let functions = unsafe {
             [
@@ -158,9 +221,14 @@ pub(crate) fn broom(mtm: MainThreadMarker, origin: (f64, f64), ink: &NSColor, si
     view
 }
 
-/// The divider's line as a wave in `ink`, from `x0` to `x1` about `mid_y` (in a flipped list),
-/// grown in over 0.4 s from `since` (Core Animation's clock) and travelling left in step with it.
-pub(crate) fn squiggle(mtm: MainThreadMarker, x0: f64, x1: f64, mid_y: f64, ink: &NSColor, since: f64) -> Retained<LayerView> {
+/// The divider's line as a wave in `ink`, from `x0` to `x1` about `mid_y` (in a flipped list):
+/// grown in over 0.4 s from when Tidy started (Core Animation's clock) and travelling left in step
+/// with it, or flattening over 0.4 s from when it ended.
+pub(crate) fn squiggle(mtm: MainThreadMarker, x0: f64, x1: f64, mid_y: f64, ink: &NSColor, wave_of: Wave) -> Retained<LayerView> {
+    let (since, ended) = match wave_of {
+        Wave::Running(since) => (since, None),
+        Wave::Flattening(since, ended) => (since, Some(ended)),
+    };
     let h = 2.0 * AMPLITUDE + 4.0;
     let width = (x1 - x0).max(0.0);
     let view = LayerView::new(mtm, NSRect::new(NSPoint::new(x0, mid_y - h / 2.0), objc2_foundation::NSSize::new(width, h)));
@@ -191,18 +259,23 @@ pub(crate) fn squiggle(mtm: MainThreadMarker, x0: f64, x1: f64, mid_y: f64, ink:
     };
     let full = path(AMPLITUDE);
     let flat = path(0.0);
-    wave.setPath(Some(&full));
+    wave.setPath(Some(if ended.is_some() { &flat } else { &full }));
     host.addSublayer(&wave);
     CATransaction::commit();
-    let grow = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("path")));
+    // A CGPath is a Core Foundation object, which an animation takes as an id.
+    let id = |p: &objc2_core_foundation::CFRetained<CGMutablePath>| unsafe { &*(objc2_core_foundation::CFRetained::as_ptr(p).as_ptr() as *const AnyObject) };
+    let (from, to, begin, key) = match ended {
+        None => (&flat, &full, since, "grow"),
+        Some(ended) => (&full, &flat, ended, "flatten"),
+    };
+    let ramp = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("path")));
     unsafe {
-        // A CGPath is a Core Foundation object, which an animation takes as an id.
-        grow.setFromValue(Some(&*(objc2_core_foundation::CFRetained::as_ptr(&flat).as_ptr() as *const AnyObject)));
-        grow.setToValue(Some(&*(objc2_core_foundation::CFRetained::as_ptr(&full).as_ptr() as *const AnyObject)));
+        ramp.setFromValue(Some(id(from)));
+        ramp.setToValue(Some(id(to)));
     }
-    grow.setDuration(RAMP);
-    grow.setBeginTime(since);
-    wave.addAnimation_forKey(&grow, Some(&NSString::from_str("grow")));
+    ramp.setDuration(RAMP);
+    ramp.setBeginTime(begin);
+    wave.addAnimation_forKey(&ramp, Some(&NSString::from_str(key)));
     // Leftward travel: the wave slides one period left, over and over.
     let travel = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("transform.translation.x")));
     unsafe {

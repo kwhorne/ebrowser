@@ -86,6 +86,9 @@ pub struct TidyState {
     /// Spaces whose Tidy waits for the model, with when it started (Core Animation's clock): the
     /// broom and the squiggle keep their beat when the sidebar is rebuilt.
     running: RefCell<HashMap<Id, f64>>,
+    /// Spaces whose Tidy just ended, with when it started and ended: for Cra's ending, the wave
+    /// flattening and the broom settling as the button fades.
+    ending: RefCell<HashMap<Id, (f64, f64)>>,
     /// What ⌘Z takes back: the last tidy, until a tab closes or comes back. In memory only.
     last: RefCell<Option<TidyUndo>>,
 }
@@ -295,6 +298,30 @@ impl AppDelegate {
         self.ivars().tidy.running.borrow().contains_key(&space)
     }
 
+    /// Tidy in `space` is over: the wave flattens and the broom settles, then the plain line comes
+    /// back (Cra's SquiggleLayer onFlat).
+    fn end_tidy(&self, space: Id) {
+        let Some(since) = self.ivars().tidy.running.borrow_mut().remove(&space) else { return };
+        let ended = objc2_quartz_core::CACurrentMediaTime();
+        self.ivars().tidy.ending.borrow_mut().insert(space, (since, ended));
+        crate::ui::after(std::time::Duration::from_secs_f64(crate::broom::ENDING + 0.05), move || {
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            let Some(app) = crate::little::app_delegate(mtm) else { return };
+            let mut ending = app.ivars().tidy.ending.borrow_mut();
+            if ending.get(&space).is_some_and(|e| e.1 == ended) {
+                ending.remove(&space);
+                drop(ending);
+                app.reload_sidebar();
+            }
+        });
+    }
+
+    /// When the Tidy that ended in `space` started and ended, while its ending plays.
+    pub(crate) fn tidy_ending(&self, space: Id) -> Option<(f64, f64)> {
+        let e = self.ivars().tidy.ending.borrow().get(&space).copied()?;
+        (objc2_quartz_core::CACurrentMediaTime() - e.1 < crate::broom::ENDING).then_some(e)
+    }
+
     /// When the Tidy running in `space` started, on Core Animation's clock.
     pub(crate) fn tidying_since(&self, space: Id) -> Option<f64> {
         self.ivars().tidy.running.borrow().get(&space).copied()
@@ -349,7 +376,8 @@ impl AppDelegate {
             return;
         }
         let (Ok(instructions), Ok(prompt)) = (CString::new(INSTRUCTIONS), CString::new(asked.request.prompt())) else {
-            self.ivars().tidy.running.borrow_mut().remove(&asked.space);
+            self.end_tidy(asked.space);
+            self.reload_sidebar();
             return;
         };
         let tokens = i32::try_from(asked.request.response_tokens()).unwrap_or(i32::MAX);
@@ -371,7 +399,7 @@ impl AppDelegate {
             }
             _ => {
                 eprintln!("ebrowser: Tidy Tabs: the model gave no answer");
-                self.ivars().tidy.running.borrow_mut().remove(&space);
+                self.end_tidy(space);
                 self.reload_sidebar();
                 return;
             }
@@ -392,7 +420,7 @@ impl AppDelegate {
             seen.retain(|t| surviving.contains(t));
             moved
         });
-        self.ivars().tidy.running.borrow_mut().remove(&space);
+        self.end_tidy(space);
         if !moved.is_empty() {
             self.save();
             self.save_windows();

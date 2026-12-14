@@ -210,11 +210,27 @@ impl AppDelegate {
         let tidy = tidying || self.offers_tidy(space_id);
         let line_end = if tidy { width - 16.0 - 70.0 } else { width - 16.0 };
         // While Tidy works, Arc's line becomes a wave travelling left and the broom sweeps.
+        // Once it is over, the wave flattens and the broom settles as the button fades (Cra).
         let since = self.tidying_since(space_id);
-        match since {
-            Some(start) => list.addSubview(&crate::broom::squiggle(mtm, 8.0, 8.0 + line_end, y + 6.5, &ns_color(p.separator), start)),
+        let ending = self.tidy_ending(space_id);
+        let wave = match (since, ending) {
+            (Some(start), _) => Some(crate::broom::Wave::Running(start)),
+            (None, Some((start, ended))) => Some(crate::broom::Wave::Flattening(start, ended)),
+            _ => None,
+        };
+        match wave {
+            Some(wave) => list.addSubview(&crate::broom::squiggle(mtm, 8.0, 8.0 + line_end, y + 6.5, &ns_color(p.separator), wave)),
             None => list.addSubview(&fill_box(mtm, rect(8.0, y + 6.0, line_end, 1.0), Some(p.separator), 0.0)),
         }
+        let sweep = match (since, ending) {
+            (Some(start), _) => crate::broom::Sweep::Sweeping(start),
+            (None, Some((start, ended))) => crate::broom::Sweep::Settling(start, ended),
+            _ => crate::broom::Sweep::Still,
+        };
+        // The button that goes once Tidy is done fades out with its broom.
+        let fading = ending.filter(|_| !tidy && since.is_none()).map(|e| e.1);
+        let tidy = tidy || fading.is_some();
+        let tidying = tidying || fading.is_some();
         if tidy {
             let small = NSFont::systemFontOfSize_weight(11.0, unsafe { NSFontWeightSemibold });
             let ink = if tidying { p.text_primary } else { p.text_secondary };
@@ -231,7 +247,12 @@ impl AppDelegate {
             ui::mark_control(&button, &space_id.to_string());
             list.addSubview(&button);
             let at = (frame.origin.x + crate::broom::LEAD, frame.origin.y + (frame.size.height - crate::broom::BROOM) / 2.0);
-            list.addSubview(&crate::broom::broom(mtm, at, &ns_color(ink), since));
+            let broom = crate::broom::broom(mtm, at, &ns_color(ink), sweep);
+            list.addSubview(&broom);
+            if let Some(ended) = fading {
+                crate::broom::fade_out(&button, ended);
+                crate::broom::fade_out(&broom, ended);
+            }
         }
         y += 13.0;
         let font = NSFont::systemFontOfSize(13.0);

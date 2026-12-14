@@ -27,6 +27,7 @@ mod sidebar;
 mod split;
 mod system;
 mod tab_sleep;
+mod tidy;
 mod ui;
 mod work;
 
@@ -112,6 +113,8 @@ struct Ivars {
     pages: RefCell<HashMap<Id, Retained<WKWebView>>>,
     /// Tab sleeping: when pages went out of sight, and the lists of those put to sleep.
     sleep: tab_sleep::SleepState,
+    /// Tidy Tabs: what each space's last run saw, and the runs waiting for the model.
+    tidy: tidy::TidyState,
     /// Pages whose title is observed (attach_page), until retire_page lets them go.
     watched_pages: RefCell<Vec<Retained<WKWebView>>>,
     history: RefCell<History>,
@@ -516,6 +519,29 @@ define_class!(
         fn toggle_pin_row(&self, sender: &NSMenuItem) {
             if let Some(id) = ui::marked_id(sender) {
                 self.toggle_pinned(id);
+            }
+        }
+
+        #[unsafe(method(tidyToday:))]
+        fn tidy_today_action(&self, sender: &AnyObject) {
+            if let Some(space) = ui::marked_id(sender) {
+                self.tidy_space(space);
+            }
+        }
+
+        #[unsafe(method(moveRowToFolder:))]
+        fn move_row_to_folder_action(&self, sender: &NSMenuItem) {
+            let Some(mark) = ui::mark_of(sender) else { return };
+            let mut ids = mark.split(' ').filter_map(|s| s.parse::<Id>().ok());
+            if let (Some(tab), Some(folder)) = (ids.next(), ids.next()) {
+                self.move_row_to_folder(tab, folder);
+            }
+        }
+
+        #[unsafe(method(newFolderWithRow:))]
+        fn new_folder_with_row_action(&self, sender: &NSMenuItem) {
+            if let Some(tab) = ui::marked_id(sender) {
+                self.new_folder_with_row(tab);
             }
         }
 
@@ -1385,7 +1411,8 @@ impl AppDelegate {
 
     fn save(&self) {
         let path = self.ivars().sidebar_path.borrow().clone();
-        if let Some(doc) = self.ivars().doc.borrow().as_ref() {
+        if let Some(doc) = self.ivars().doc.borrow_mut().as_mut() {
+            doc.prune_empty_tab_groups();
             save_file(&path, doc);
         }
     }

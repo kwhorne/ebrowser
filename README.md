@@ -35,6 +35,9 @@ The rule is the same as in Cra: code that decides something without a window or 
 
 Data is stored in `~/Library/Application Support/ebrowser/`.
 
+The build compiles `crates/ebrowser-app/swift/tidy_model.swift` with `xcrun swiftc` (Command Line
+Tools are enough) and links FoundationModels weakly, so the app still opens before macOS 26.
+
 ## The app bundle
 
     scripts/bundle.sh                # target/bundle/ebrowser.app, signed
@@ -108,7 +111,18 @@ Data is stored in `~/Library/Application Support/ebrowser/`.
       (Cra's dropIntoFolder). With Settings ▸ Tabs ▸ "Show loaded tabs in closed folders" on
       (Cra's own, off as in Arc), every tab with a loaded page stays in sight under its closed
       folder too. Closing the tab on screen hands over to the row in sight below
-      it, else above, never to a tab hidden in a closed folder (Cra #105)
+      it, else above, never to a tab hidden in a closed folder (Cra #105). A tab's menu has
+      Cra's "Move to Folder ▸": the space's Pinned folders, the tab's own ticked, and "New
+      Folder" with the tab in it; the open tab moved into a closed folder stays in sight under it
+- [x] Tidy Tabs (Arc Max, Cra's TidyTabs): Today's divider shows Tidy when Today holds six tabs or
+      more with a loose one Tidy hasn't seen, and Apple Intelligence's model is ready. The loose
+      tabs' titles go to the Mac's own model (FoundationModels, through `swift/tidy_model.swift`;
+      nothing leaves the Mac) with Arc's request, one group name per tab; the answer becomes named
+      groups under Today, Arc's semibold headers, with Cra's rules (names joining Today's groups,
+      at most 60 tabs, a model naming each tab leaves them loose, Cra #594). A group's menu has
+      Rename Group and Close Group (its tabs to the Archive); a group left empty goes. The switch
+      and the model's state are in Settings ▸ General. Not ported: ⌘Z after a tidy, the broom's
+      sweep
 - [x] Tab sleeping (Cra's TabSleepPolicy, #136 and #153): Settings ▸ Tabs ▸ Memory's "Free memory
       from unused tabs" closes the page of a tab out of sight past its time (Arc's 4 hours by
       default; 15 minutes to 8 hours), keeping the 10 tabs used last at 4 hours or more, and any

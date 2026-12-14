@@ -48,10 +48,11 @@ pub enum Switch {
     TabSleepOnPressure = 11,
     FadePinned = 12,
     FadeToday = 13,
+    TidyTabs = 14,
 }
 
 impl Switch {
-    const ALL: [Switch; 13] = [
+    const ALL: [Switch; 14] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -65,6 +66,7 @@ impl Switch {
         Switch::TabSleepOnPressure,
         Switch::FadePinned,
         Switch::FadeToday,
+        Switch::TidyTabs,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -304,6 +306,10 @@ impl AppDelegate {
         let default_button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Make Default"), Some(target), Some(sel!(settingsMakeDefault:)), mtm) };
         default_button.setFrame(rect(LEFT - 6.0, 164.0, 220.0, 32.0));
         general.addSubview(&default_button);
+        // Arc Max's Tidy Tabs, with Apple Intelligence on this Mac (Cra's Max pane).
+        general.addSubview(&heading(mtm, "Apple Intelligence", 228.0));
+        general.addSubview(&checkbox(mtm, "Tidy Tabs", settings.tidy_tabs, Switch::TidyTabs as isize, target, sel!(settingsToggle:), 256.0));
+        general.addSubview(&note(mtm, crate::tidy::ModelStatus::now().note(), 280.0, 34.0));
         add_tab(mtm, &tabs, "General", &general);
 
         // Tabs (Cra's own pane)
@@ -495,10 +501,11 @@ impl AppDelegate {
                 Switch::TabSleepOnPressure => s.tab_sleep_on_memory_pressure = on,
                 Switch::FadePinned => s.fade_unloaded_pinned_tabs = on,
                 Switch::FadeToday => s.fade_unloaded_today_tabs = on,
+                Switch::TidyTabs => s.tidy_tabs = on,
             }
         }
         self.save_settings();
-        if matches!(switch, Switch::MoreFolderIcons | Switch::ShowLoadedTabsInClosedFolders | Switch::FadePinned | Switch::FadeToday) {
+        if matches!(switch, Switch::MoreFolderIcons | Switch::ShowLoadedTabsInClosedFolders | Switch::FadePinned | Switch::FadeToday | Switch::TidyTabs) {
             // A folder's emoji and Replace Folder show, or go, at once.
             self.reload_sidebar();
         }

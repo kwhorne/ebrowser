@@ -32,6 +32,7 @@ pub mod split;
 pub mod store;
 pub mod tab_sleep;
 pub mod theme;
+pub mod tidy_tabs;
 pub mod toolbar;
 pub mod typed;
 pub mod url;

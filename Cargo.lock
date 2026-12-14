@@ -333,6 +333,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "chrono",
+ "icu_normalizer",
  "percent-encoding",
  "regex",
  "rusqlite",

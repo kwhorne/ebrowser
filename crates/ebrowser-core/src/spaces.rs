@@ -343,6 +343,54 @@ impl SidebarDocument {
         Some(id)
     }
 
+    /// A tab's right-click menu ▸ Move to Folder (Cra's FolderMoveTarget.menu): the folders of
+    /// `space`'s Pinned section, each nested one right after its parent, with its name and how deep
+    /// it sits (0 at the top). Live folders hold what they fetch and a tab group is Today's, so
+    /// neither is offered.
+    pub fn folder_move_targets(&self, space: Id) -> Vec<(Id, String, usize)> {
+        let mut out = Vec::new();
+        let Some(pinned) = self.space(space).map(|s| s.pinned_container_id) else { return out };
+        let mut seen = std::collections::HashSet::from([pinned]);
+        let mut stack: Vec<(Id, usize)> = self.children(pinned).iter().rev().map(|c| (c.id, 0)).collect();
+        while let Some((id, depth)) = stack.pop() {
+            let Some(item) = self.item(id) else { continue };
+            if !seen.insert(id) || !item.is_folder() || item.is_live_folder() || item.is_tab_group() {
+                continue;
+            }
+            out.push((id, item.display_title(), depth));
+            stack.extend(item.children.iter().rev().map(|c| (*c, depth + 1)));
+        }
+        out
+    }
+
+    /// Move to Folder ▸ a folder (Cra's moveTabToFolder): the tab, or the split it is in, goes last
+    /// into `folder` in its own space. Returns whether it moved.
+    pub fn move_tab_to_folder(&mut self, tab: Id, folder: Id, folder_cards: bool) -> bool {
+        if !self.item(tab).is_some_and(|i| i.is_tab()) {
+            return false;
+        }
+        let Some(f) = self.item(folder) else { return false };
+        if !f.is_folder() || f.is_live_folder() || f.is_tab_group() {
+            return false;
+        }
+        let moving = self.split_containing(tab).map_or(tab, |s| s.id);
+        if self.space_of_item(moving) != self.space_of_item(folder) {
+            return false;
+        }
+        self.move_item(moving, folder, None, folder_cards) && self.item(moving).is_some_and(|i| i.parent_id == Some(folder))
+    }
+
+    /// Move to Folder ▸ New Folder (Cra's createFolder(with:)): a folder named `name` at the top of
+    /// the tab's space's Pinned section, with the tab (or its split) in it.
+    pub fn create_folder_with(&mut self, tab: Id, name: &str, folder_cards: bool) -> Option<Id> {
+        let moving = self.split_containing(tab).map_or(tab, |s| s.id);
+        let space = self.space_of_item(moving)?;
+        let pinned = self.space(space)?.pinned_container_id;
+        let folder = self.create_folder(name, pinned, Some(0))?;
+        self.move_item(moving, folder, None, folder_cards);
+        Some(folder)
+    }
+
     /// Deletes a folder: its tabs go to the Archive, folders inside it go too.
     pub fn delete_folder(&mut self, id: Id, archive: &mut crate::archive::Archive, now: Timestamp) -> bool {
         if !self.item(id).is_some_and(SidebarItem::is_folder) {
@@ -717,6 +765,38 @@ mod tests {
         prefs.set_folder_expanded(&doc, &f, true, None);
         prefs.peek_open_tabs(&doc, &[open]);
         assert!(prefs.peeked_folders.is_empty());
+    }
+
+    /// Cra's FolderMoveTarget.menu and moveTabToFolder: the space's Pinned folders, nested ones
+    /// after their parent; no live folder, no tab group, no other space's folder.
+    #[test]
+    fn move_to_folder_offers_the_spaces_pinned_folders() {
+        let mut doc = SidebarDocument::fresh();
+        let space = doc.spaces[0].id;
+        let pinned = doc.spaces[0].pinned_container_id;
+        let today = doc.spaces[0].today_container_id;
+        let work = doc.create_folder("Work", pinned, None).unwrap();
+        let inner = doc.create_folder("Inner", work, None).unwrap();
+        let home = doc.create_folder("Home", pinned, None).unwrap();
+        doc.create_folder("Today's", today, None).unwrap();
+        let group = SidebarItem::new_tab_group("Group", Some(today));
+        let group_id = group.id;
+        doc.push_item(group);
+        doc.item_mut(today).unwrap().children.push(group_id);
+        let targets = doc.folder_move_targets(space);
+        assert_eq!(
+            targets,
+            vec![(work, "Work".to_string(), 0), (inner, "Inner".to_string(), 1), (home, "Home".to_string(), 0)],
+            "Pinned's folders only, nested after their parent"
+        );
+        let tab = doc.add_tab(today, "https://a.example/", false).unwrap();
+        assert!(doc.move_tab_to_folder(tab, inner, false));
+        assert_eq!(doc.item(tab).unwrap().parent_id, Some(inner));
+        assert!(!doc.move_tab_to_folder(tab, group_id, false), "a tab group isn't a folder to move to");
+        // New Folder: at the top of Pinned, with the tab in it.
+        let fresh = doc.create_folder_with(tab, "New Folder", false).unwrap();
+        assert_eq!(doc.item(pinned).unwrap().children[0], fresh);
+        assert_eq!(doc.item(tab).unwrap().parent_id, Some(fresh));
     }
 
     /// Show loaded tabs in closed folders: the loaded tabs inside stay in sight too, and a close

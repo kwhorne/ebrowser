@@ -204,8 +204,22 @@ impl AppDelegate {
         }
 
         let pinned_bottom = y;
-        // The line between Pinned and Today, then New Tab.
-        list.addSubview(&fill_box(mtm, rect(8.0, y + 6.0, width - 16.0, 1.0), Some(p.separator), 0.0));
+        // The line between Pinned and Today, with Arc's Tidy at its end while Today has loose tabs to
+        // sort (Tidy Tabs), then New Tab.
+        let tidying = self.is_tidying(space_id);
+        let tidy = tidying || self.offers_tidy(space_id);
+        let line_end = if tidy { width - 16.0 - 70.0 } else { width - 16.0 };
+        list.addSubview(&fill_box(mtm, rect(8.0, y + 6.0, line_end, 1.0), Some(p.separator), 0.0));
+        if tidy {
+            let small = NSFont::systemFontOfSize_weight(11.0, unsafe { NSFontWeightSemibold });
+            let icon = if ui::symbol("broom").is_some() { "broom" } else { "wand.and.stars" };
+            let button = row_button(mtm, if tidying { "Tidying…" } else { "Tidy" }, Some(icon), p.text_secondary, &small, self.as_any(), sel!(tidyToday:));
+            button.setFrame(rect(width - 8.0 - 76.0, y - 4.0, 76.0, 20.0));
+            button.setEnabled(!tidying);
+            button.setToolTip(Some(&NSString::from_str("Organize Today Tabs")));
+            ui::mark_control(&button, &space_id.to_string());
+            list.addSubview(&button);
+        }
         y += 13.0;
         let font = NSFont::systemFontOfSize(13.0);
         let today_top = y;
@@ -319,6 +333,19 @@ impl AppDelegate {
             let fill = fill_box(mtm, frame, Some(p.selected_fill), 8.0);
             list.addSubview(&fill);
             views.push(fill.into_super());
+        }
+        // A Tidy Tabs group's header, as Arc draws it: its name, semibold, in the space header's tone.
+        let is_group = matches!(row.kind, RowKind::Folder { .. }) && self.with_doc(|d| d.item(row.id).is_some_and(|i| i.is_tab_group()));
+        if is_group {
+            let semibold = NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold });
+            let name = if title.is_empty() { "Untitled".to_string() } else { title.clone() };
+            let button = drag_button(mtm, &name, None, p.text_secondary, &semibold, self.as_any(), sel!(rowClicked:));
+            button.setFrame(rect(frame.origin.x + 8.0, y, frame.size.width - 16.0, ROW_HEIGHT));
+            ui::mark_control(&button, &RowTarget::Item(row.id).mark());
+            unsafe { button.setMenu(Some(&self.row_menu(row.id))) };
+            list.addSubview(&button);
+            views.push(button.into_super().into_super());
+            return views;
         }
         let icon = match row.kind {
             RowKind::Tab => "globe",
@@ -444,6 +471,65 @@ impl AppDelegate {
     }
 
     /// Right-click on a row or tile.
+    /// Move to Folder ▸ (Cra's moveToFolderItems): the folders of the tab's space, nested ones
+    /// indented under their parent, ✓ on the one it's in, then New Folder with the tab in it.
+    fn move_to_folder_items(&self, menu: &NSMenu, id: Id) {
+        let mtm = self.mtm();
+        let target = self.as_any();
+        let (targets, current) = self.with_doc(|d| {
+            let moving = d.split_containing(id).map_or(id, |s| s.id);
+            let targets = d.space_of_item(moving).map(|s| d.folder_move_targets(s)).unwrap_or_default();
+            (targets, d.item(moving).and_then(|i| i.parent_id))
+        });
+        let sub = ui::submenu(mtm, menu, "Move to Folder");
+        for (folder, name, depth) in &targets {
+            let row = ui::marked_item(mtm, &sub, name, sel!(moveRowToFolder:), target, &format!("{id} {folder}"));
+            row.setIndentationLevel(*depth as isize);
+            if current == Some(*folder) {
+                row.setState(objc2_app_kit::NSControlStateValueOn);
+            }
+        }
+        if !targets.is_empty() {
+            sub.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        ui::marked_item(mtm, &sub, "New Folder", sel!(newFolderWithRow:), target, &id.to_string());
+    }
+
+    /// Move to Folder ▸ a folder: the tab goes last into it; the open tab stays in sight under it
+    /// while it's closed (Cra's moveTabToFolder and peekOpenTabs).
+    pub(crate) fn move_row_to_folder(&self, tab: Id, folder: Id) {
+        let cards = self.ivars().settings.borrow().folder_cards;
+        let moved = self.with_doc(|d| {
+            let moving = d.split_containing(tab).map_or(tab, |s| s.id);
+            let moved = d.move_tab_to_folder(tab, folder, cards);
+            if moved {
+                self.ivars().prefs.borrow_mut().peek_open_tabs(d, &[moving]);
+            }
+            moved
+        });
+        if moved {
+            self.save();
+            self.save_windows();
+            self.reload_sidebar();
+        }
+    }
+
+    /// Move to Folder ▸ New Folder: a folder at the top of Pinned with the tab in it, then its name.
+    pub(crate) fn new_folder_with_row(&self, tab: Id) {
+        let cards = self.ivars().settings.borrow().folder_cards;
+        let folder = self.with_doc(|d| {
+            let moving = d.split_containing(tab).map_or(tab, |s| s.id);
+            let folder = d.create_folder_with(tab, "New Folder", cards)?;
+            self.ivars().prefs.borrow_mut().peek_open_tabs(d, &[moving]);
+            Some(folder)
+        });
+        let Some(folder) = folder else { return };
+        self.save();
+        self.save_windows();
+        self.reload_sidebar();
+        self.rename_folder(folder);
+    }
+
     fn row_menu(&self, id: Id) -> Retained<NSMenu> {
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
@@ -475,10 +561,18 @@ impl AppDelegate {
             } else {
                 item(&menu, "Open in Split View", sel!(openRowInSplit:));
             }
+            if !favorite {
+                self.move_to_folder_items(&menu, id);
+            }
             item(&menu, "Unload Tab", sel!(unloadRow:));
             item(&menu, if pinned { "Close Tab" } else { "Archive Tab" }, sel!(closeRow:));
         }
-        if is_folder {
+        let is_group = self.with_doc(|d| d.item(id).is_some_and(|i| i.is_tab_group()));
+        if is_group {
+            item(&menu, "Rename Group…", sel!(renameRow:));
+            // Arc's ✕ on a Tidy Tabs header: the group's tabs go to the Archive.
+            item(&menu, "Close Group", sel!(deleteRow:));
+        } else if is_folder {
             item(&menu, "Rename Folder…", sel!(renameRow:));
             item(&menu, "Change Icon…", sel!(changeRowIcon:));
             item(&menu, "Delete Folder", sel!(deleteRow:));

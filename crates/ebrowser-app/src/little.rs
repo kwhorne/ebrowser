@@ -31,6 +31,8 @@ const EDGE_INSET: f64 = 1.0;
 const OPEN_BUTTON_WIDTH: f64 = 170.0;
 /// The ⌄ after "Open in", which opens the spaces menu (Arc's LittleBrowserMoveMenu).
 const CHEVRON_WIDTH: f64 = 22.0;
+/// The profile chip's height (Cra's LittleProfileChip).
+const CHIP_HEIGHT: f64 = 22.0;
 
 pub struct Little {
     pub window: Retained<NSWindow>,
@@ -40,6 +42,10 @@ pub struct Little {
     bar: Retained<FlippedView>,
     pill: Retained<objc2_app_kit::NSBox>,
     field: Retained<NSTextField>,
+    /// The profile the page is on, before the address, once there is a profile besides Default
+    /// (Arc's shouldShowProfileIndicators, Cra's LittleProfileChip).
+    profile_chip: Retained<objc2_app_kit::NSBox>,
+    profile_name: Retained<NSTextField>,
     open_in: Retained<NSButton>,
     /// The ⌄ that opens the spaces menu; hidden with one space.
     chevron: Retained<NSButton>,
@@ -194,6 +200,13 @@ impl AppDelegate {
             }
         }
         bar.addSubview(&field);
+        let profile_chip = ui::fill_box(mtm, rect(PILL_LEFT + 5.0, 8.0 + (CONTROL_HEIGHT - CHIP_HEIGHT) / 2.0, 60.0, CHIP_HEIGHT), None, CHIP_HEIGHT / 2.0);
+        profile_chip.setHidden(true);
+        let profile_name = ui::label(mtm, "", &NSFont::systemFontOfSize_weight(11.0, unsafe { objc2_app_kit::NSFontWeightMedium }), &objc2_app_kit::NSColor::labelColor());
+        profile_name.setHidden(true);
+        bar.addSubview(&profile_chip);
+        // Beside the chip, not in it: the strip is flipped, a box's content isn't.
+        bar.addSubview(&profile_name);
         let open_in = ui::row_button(mtm, "Open in Space", Some("arrow.up.forward.app"), self.palette().text_primary, &NSFont::systemFontOfSize(12.0), self.as_any(), sel!(promoteLittleWindow:));
         open_in.setFrame(rect(b.size.width - RIGHT_MARGIN - OPEN_BUTTON_WIDTH, 8.0, OPEN_BUTTON_WIDTH - CHEVRON_WIDTH, CONTROL_HEIGHT));
         open_in.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
@@ -205,7 +218,7 @@ impl AppDelegate {
         bar.addSubview(&chevron);
 
         let target = LittleWindowTarget::new(None, None);
-        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, bar, pill, field: field.clone(), open_in, chevron, target, promoted: false, gradient, opened_dark, tracker: Default::default() });
+        self.ivars().little.windows.borrow_mut().push(Little { window: window.clone(), page: None, bar, pill, field: field.clone(), profile_chip, profile_name, open_in, chevron, target, promoted: false, gradient, opened_dark, tracker: Default::default() });
         let index = self.ivars().little.windows.borrow().len() - 1;
         self.refresh_little_bar(index);
         window.makeKeyAndOrderFront(None);
@@ -230,10 +243,10 @@ impl AppDelegate {
     /// The page for `url` in Little Window `index`, the card grown to a window first.
     fn little_load(&self, index: usize, url: &str, configuration: Option<&WKWebViewConfiguration>) -> Option<Retained<WKWebView>> {
         let mtm = self.mtm();
-        let (window, existing) = {
+        let (window, existing, target) = {
             let windows = self.ivars().little.windows.borrow();
             let l = windows.get(index)?;
-            (l.window.clone(), l.page.clone())
+            (l.window.clone(), l.page.clone(), self.ivars().space.get().map(|s| l.target.space(s)))
         };
         if let Some(page) = existing {
             crate::load(&page, url);
@@ -254,7 +267,11 @@ impl AppDelegate {
         let page = match configuration {
             Some(c) => unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, c) },
             None => {
+                // On the profile of the space it would open in, as Little Arc is (Cra's
+                // LittleWindowState.profileID): its sign-ins are the ones that space has.
                 let c = self.page_configuration();
+                let profile = target.and_then(|s| self.with_doc(|d| d.profile_of_space(s)));
+                unsafe { c.setWebsiteDataStore(&self.data_store(profile)) };
                 unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &c) }
             }
         };
@@ -378,6 +395,37 @@ impl AppDelegate {
         // With one space there is nowhere else to send the page: no ⌄.
         let spaces = self.with_doc(|d| d.ordered_spaces().len());
         l.chevron.setHidden(!ebrowser_core::toolbar::move_menu::shows_chevron(spaces));
+        // The profile chip, and the address after it.
+        let profile = l.page.as_ref().and_then(|p| {
+            let on = self.profile_of_page(p);
+            self.with_doc(|d| (!d.profile_list().is_empty()).then(|| d.profile_name(on)))
+        });
+        let pill = l.pill.frame();
+        let mut x = pill.origin.x + 10.0;
+        match profile {
+            Some(name) => {
+                l.profile_name.setStringValue(&NSString::from_str(&name));
+                l.profile_name.sizeToFit();
+                let text = l.profile_name.frame().size;
+                let w = text.width.min(120.0);
+                let mut f = l.profile_chip.frame();
+                f.size.width = w + 16.0;
+                l.profile_chip.setFrame(f);
+                l.profile_name.setFrame(rect(f.origin.x + 8.0, f.origin.y + (CHIP_HEIGHT - text.height) / 2.0, w, text.height));
+                l.profile_chip.setToolTip(Some(&NSString::from_str(&format!("Profile: {name}"))));
+                l.profile_chip.setHidden(false);
+                l.profile_name.setHidden(false);
+                x = f.origin.x + f.size.width + 6.0;
+            }
+            None => {
+                l.profile_chip.setHidden(true);
+                l.profile_name.setHidden(true);
+            }
+        }
+        let mut f = l.field.frame();
+        f.size.width = (pill.origin.x + pill.size.width - 10.0 - x).max(40.0);
+        f.origin.x = x;
+        l.field.setFrame(f);
         if let Some(page) = &l.page {
             let t = unsafe { page.title() }.map(|s| s.to_string()).unwrap_or_default();
             l.window.setTitle(&NSString::from_str(if t.is_empty() { "Little Window" } else { &t }));
@@ -405,6 +453,10 @@ impl AppDelegate {
         l.window.setBackgroundColor(Some(&ui::ns_color(tones.left)));
         l.pill.setFillColor(&ui::ns_color(tones.pill));
         l.field.setTextColor(Some(&ui::ns_color(tones.text)));
+        // White at 31/255 on a dark strip, as Arc draws it; black on a light one.
+        let chip = if tones.light { ebrowser_core::palette::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.08 } } else { ebrowser_core::palette::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 31.0 / 255.0 } };
+        l.profile_chip.setFillColor(&ui::ns_color(chip));
+        l.profile_name.setTextColor(Some(&ui::ns_color(tones.text)));
         let title = l.open_in.title().to_string();
         let font = NSFont::systemFontOfSize(12.0);
         ui::style_row_button(&l.open_in, &title, Some("arrow.up.forward.app"), tones.text, &font);

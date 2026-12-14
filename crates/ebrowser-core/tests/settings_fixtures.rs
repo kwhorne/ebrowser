@@ -182,3 +182,33 @@ fn strict_ad_blocking_upgrades_once() {
     s.set_filter_list("https://example.com/mine.txt", false);
     assert_eq!(s.custom_filter_addresses(), ["https://example.com/mine.txt"], "a list of one's own is remembered while off");
 }
+
+#[test]
+fn each_profile_has_its_own_search_engine() {
+    use ebrowser_core::Id;
+    let (work, home) = (Id::new(), Id::new());
+    let mut s = AppSettings::default();
+    assert_eq!(s.search_engine_for(Some(work)), SearchEngine::Google, "a profile without a pick follows Settings'");
+    s.set_search_engine_for(work, Some(SearchEngine::Kagi));
+    assert_eq!((s.search_engine_for(Some(work)), s.search_engine_for(None)), (SearchEngine::Kagi, SearchEngine::Google));
+    // Default's pick reaches a profile that follows it, not one with its own.
+    s.search_engine = SearchEngine::Bing;
+    assert_eq!((s.search_engine_for(Some(work)), s.search_engine_for(Some(home))), (SearchEngine::Kagi, SearchEngine::Bing));
+    assert_eq!((s.own_search_engine(work), s.own_search_engine(home)), (Some(SearchEngine::Kagi), None));
+    // Kept in settings.json, and an unknown engine drops only itself.
+    let mut v: Value = serde_json::to_value(&s).unwrap();
+    v["profileSearchEngine"].as_object_mut().unwrap().insert("x".into(), Value::String("altavista".into()));
+    let back: AppSettings = serde_json::from_value(v).unwrap();
+    assert_eq!(back.search_engine_for(Some(work)), SearchEngine::Kagi);
+    assert_eq!(back.profile_search_engine.len(), 1);
+    s.set_search_engine_for(work, None);
+    assert_eq!(s.search_engine_for(Some(work)), SearchEngine::Bing);
+    assert!(serde_json::to_value(&s).unwrap().get("profileSearchEngine").is_none());
+
+    use ebrowser_core::archive::AutoArchiveChoice;
+    assert_eq!(s.own_auto_archive(work), None);
+    s.set_auto_archive_for(AutoArchiveChoice::Never, Some(work), &[]);
+    assert_eq!((s.own_auto_archive(work), s.auto_archive_for(Some(work))), (Some(AutoArchiveChoice::Never), AutoArchiveChoice::Never));
+    s.follow_default_auto_archive(work);
+    assert_eq!(s.auto_archive_for(Some(work)), s.auto_archive_for(None));
+}

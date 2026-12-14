@@ -1054,6 +1054,16 @@ define_class!(
             self.profile_delete(sender.tag());
         }
 
+        #[unsafe(method(profileSearchEngine:))]
+        fn profile_search_engine_action(&self, sender: &objc2_app_kit::NSPopUpButton) {
+            self.profile_search_engine_chosen(sender);
+        }
+
+        #[unsafe(method(profileArchiveAfter:))]
+        fn profile_archive_after_action(&self, sender: &objc2_app_kit::NSPopUpButton) {
+            self.profile_archive_chosen(sender);
+        }
+
         #[unsafe(method(spaceProfileChosen:))]
         fn space_profile_chosen_action(&self, sender: &objc2_app_kit::NSPopUpButton) {
             self.space_profile_chosen(sender.tag(), sender.indexOfSelectedItem());
@@ -1794,7 +1804,8 @@ impl AppDelegate {
     /// The space's own search engine, else Settings'.
     fn search_engine(&self) -> ebrowser_core::typed::SearchEngine {
         let own = self.ivars().space.get().and_then(|s| self.with_doc(|d| d.space(s).and_then(|s| s.search_engine.clone())));
-        own.and_then(|e| serde_json::from_value(serde_json::Value::String(e)).ok()).unwrap_or(self.ivars().settings.borrow().search_engine)
+        // Then the space's profile's, then Settings' (Cra's ProfileSearchEngine).
+        own.and_then(|e| serde_json::from_value(serde_json::Value::String(e)).ok()).unwrap_or_else(|| self.ivars().settings.borrow().search_engine_for(self.current_profile()))
     }
 
     /// A page finished loading: history counts the visit.

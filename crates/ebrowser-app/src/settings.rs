@@ -30,7 +30,7 @@ pub(crate) const HEIGHT: f64 = 720.0;
 pub(crate) const LEFT: f64 = 32.0;
 
 pub const ENGINES: [SearchEngine; 5] = [SearchEngine::Google, SearchEngine::Duckduckgo, SearchEngine::Bing, SearchEngine::Kagi, SearchEngine::Startpage];
-const ARCHIVE_LABELS: [&str; 6] = ["12 hours", "24 hours", "7 days", "30 days", "90 days", "180 days"];
+pub(crate) const ARCHIVE_LABELS: [&str; 6] = ["12 hours", "24 hours", "7 days", "30 days", "90 days", "180 days"];
 const SLEEP_LABELS: [&str; 6] = ["15 minutes", "30 minutes", "1 hour", "2 hours", "4 hours", "8 hours"];
 
 /// The switches, by tag.

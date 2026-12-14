@@ -83,10 +83,10 @@ impl AppDelegate {
         intro.setFrame(rect(LEFT, 44.0, 520.0, 32.0));
         add(&intro);
         let (rows, spaces) = self.with_doc(|d| {
-            let mut rows = vec![(d.profile_name(None), d.spaces_using(None), false)];
+            let mut rows = vec![(d.profile_name(None), d.spaces_using(None), false, None)];
             for p in d.profile_list() {
                 let used = d.spaces_using(Some(p.id));
-                rows.push((p.name.clone(), used, used == 0));
+                rows.push((p.name.clone(), used, used == 0, Some(p.id)));
             }
             let names: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
             let spaces: Vec<(String, usize)> = d
@@ -107,7 +107,8 @@ impl AppDelegate {
         your.setFrame(rect(LEFT, y, 300.0, 18.0));
         add(&your);
         y += 26.0;
-        for (i, (name, used, deletable)) in rows.iter().enumerate() {
+        let settings = self.ivars().settings.borrow().clone();
+        for (i, (name, used, deletable, id)) in rows.iter().enumerate() {
             let n = label(mtm, name, &body, &NSColor::labelColor());
             n.setFrame(rect(LEFT, y + 4.0, 220.0, 18.0));
             add(&n);
@@ -129,6 +130,11 @@ impl AppDelegate {
                 add(&delete);
             }
             y += 30.0;
+            // A profile's own search engine and archive time (Cra's ProfileSearchEngine,
+            // ProfileAutoArchive); Default's are Settings ▸ General's and Tabs'.
+            if let Some(id) = id {
+                y = self.profile_choices(pane, *id, &settings, y);
+            }
         }
         let create = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("New Profile…"), Some(target), Some(sel!(profileCreate:)), mtm) };
         create.setFrame(rect(LEFT - 6.0, y + 4.0, 140.0, 28.0));
@@ -160,6 +166,81 @@ impl AppDelegate {
         let mut f = pane.frame();
         f.size.height = f.size.height.max(y + 20.0);
         pane.setFrame(f);
+    }
+
+    /// A profile's line of choices under its name: "Search with" and "Archive tabs after", each
+    /// with "Same as Default" first. Returns the y below it.
+    fn profile_choices(&self, pane: &FlippedView, id: Id, settings: &ebrowser_core::settings::AppSettings, y: f64) -> f64 {
+        use ebrowser_core::archive::AutoArchiveChoice;
+        use ebrowser_core::settings::AutoArchiveThreshold;
+        let mtm = self.mtm();
+        let target: &AnyObject = self.as_any();
+        let small = NSFont::systemFontOfSize(11.0);
+        let mark = id.to_string();
+        let make = |titles: &[String], chosen: usize, action, x: f64, w: f64| {
+            let popup = NSPopUpButton::new(mtm);
+            popup.setControlSize(objc2_app_kit::NSControlSize::Small);
+            popup.setFont(Some(&small));
+            for t in titles {
+                popup.addItemWithTitle(&NSString::from_str(t));
+            }
+            popup.selectItemAtIndex(chosen as isize);
+            unsafe {
+                popup.setTarget(Some(target));
+                popup.setAction(Some(action));
+            }
+            crate::ui::mark_control(&popup, &mark);
+            popup.setFrame(rect(x, y, w, 22.0));
+            pane.addSubview(&popup);
+        };
+        let search = label(mtm, "Search with", &small, &NSColor::secondaryLabelColor());
+        search.setFrame(rect(LEFT + 12.0, y + 4.0, 76.0, 14.0));
+        pane.addSubview(&search);
+        let default_engine = settings.search_engine.label();
+        let mut engines = vec![format!("Same as Default ({default_engine})")];
+        engines.extend(crate::settings::ENGINES.iter().map(|e| e.label().to_string()));
+        let engine_at = settings.own_search_engine(id).and_then(|e| crate::settings::ENGINES.iter().position(|x| *x == e)).map_or(0, |i| i + 1);
+        make(&engines, engine_at, sel!(profileSearchEngine:), LEFT + 88.0, 186.0);
+        let archive = label(mtm, "Archive after", &small, &NSColor::secondaryLabelColor());
+        archive.setFrame(rect(LEFT + 288.0, y + 4.0, 76.0, 14.0));
+        pane.addSubview(&archive);
+        let mut times = vec!["Same as Default".to_string(), "Never".to_string()];
+        times.extend(crate::settings::ARCHIVE_LABELS.iter().map(|s| s.to_string()));
+        let time_at = match settings.own_auto_archive(id) {
+            None => 0,
+            Some(AutoArchiveChoice::Never) => 1,
+            Some(AutoArchiveChoice::After(t)) => AutoArchiveThreshold::ALL.iter().position(|x| *x == t).map_or(0, |i| i + 2),
+        };
+        make(&times, time_at, sel!(profileArchiveAfter:), LEFT + 364.0, 160.0);
+        y + 32.0
+    }
+
+    /// A profile's "Search with": 0 follows Default.
+    pub(crate) fn profile_search_engine_chosen(&self, sender: &NSPopUpButton) {
+        let Some(id) = crate::ui::marked_id(sender) else { return };
+        let at = sender.indexOfSelectedItem();
+        let engine = usize::try_from(at - 1).ok().and_then(|i| crate::settings::ENGINES.get(i)).copied();
+        self.ivars().settings.borrow_mut().set_search_engine_for(id, engine);
+        self.save_settings();
+    }
+
+    /// A profile's "Archive after": 0 follows Default, 1 is Never.
+    pub(crate) fn profile_archive_chosen(&self, sender: &NSPopUpButton) {
+        use ebrowser_core::archive::AutoArchiveChoice;
+        use ebrowser_core::settings::AutoArchiveThreshold;
+        let Some(id) = crate::ui::marked_id(sender) else { return };
+        {
+            let mut s = self.ivars().settings.borrow_mut();
+            match sender.indexOfSelectedItem() {
+                0 => s.follow_default_auto_archive(id),
+                1 => s.set_auto_archive_for(AutoArchiveChoice::Never, Some(id), &[]),
+                n => {
+                    let Some(t) = usize::try_from(n - 2).ok().and_then(|i| AutoArchiveThreshold::ALL.get(i)) else { return };
+                    s.set_auto_archive_for(AutoArchiveChoice::After(*t), Some(id), &[]);
+                }
+            }
+        }
+        self.save_settings();
     }
 
     pub(crate) fn refresh_profiles_pane(&self) {

@@ -639,6 +639,11 @@ pub struct AppSettings {
     pub download_locations: BTreeMap<String, DownloadLocation>,
     pub new_document_apps: BTreeMap<String, NewDocumentApp>,
     pub profile_auto_archive: BTreeMap<String, String>,
+    /// Each profile's own search engine (Settings ▸ Profiles), by its id; Default's is
+    /// `search_engine`. Cra keeps these in each profile's Chromium Preferences; ebrowser has no
+    /// Chromium, so they are here, left out while there are none.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub profile_search_engine: BTreeMap<String, SearchEngine>,
     pub send_anonymous_data: bool,
     pub share_usage_stats: bool,
     pub crash_reports: CrashReportChoice,
@@ -808,6 +813,7 @@ impl Default for AppSettings {
             download_locations: BTreeMap::new(),
             new_document_apps: BTreeMap::new(),
             profile_auto_archive: BTreeMap::new(),
+            profile_search_engine: BTreeMap::new(),
             send_anonymous_data: true,
             share_usage_stats: false,
             crash_reports: CrashReportChoice::Ask,
@@ -1039,6 +1045,11 @@ impl AppSettings {
             .filter_map(|(key, raw)| NewDocumentApp::ALL.iter().find(|a| a.raw_value() == raw).map(|a| (key, *a)))
             .collect();
         s.profile_auto_archive = lenient!("profileAutoArchive", BTreeMap::new());
+        // One unknown engine drops only itself.
+        s.profile_search_engine = lenient!("profileSearchEngine", BTreeMap::<String, Value>::new())
+            .into_iter()
+            .filter_map(|(k, v)| Some((k, serde_json::from_value(v).ok()?)))
+            .collect();
         s.send_anonymous_data = strict!("sendAnonymousData", true);
         s.share_usage_stats = strict!("shareUsageStats", false);
         s.crash_reports = lenient!("crashReports", CrashReportChoice::Ask);
@@ -1049,6 +1060,30 @@ impl AppSettings {
 
     pub fn auto_archive_days(&self) -> Option<i64> {
         self.auto_archive.longer_than_arc().then(|| self.auto_archive.days())
+    }
+
+    /// The engine profile `profile`'s spaces search with, unless a space has its own: the
+    /// profile's pick, else Settings' (ProfileSearchEngine: a profile without one follows it).
+    pub fn search_engine_for(&self, profile: Option<Id>) -> SearchEngine {
+        profile.and_then(|p| self.profile_search_engine.get(&DownloadLocation::key(Some(p))).copied()).unwrap_or(self.search_engine)
+    }
+
+    /// A profile's own engine, or None to follow Default's (Settings ▸ General).
+    pub fn set_search_engine_for(&mut self, profile: Id, engine: Option<SearchEngine>) {
+        let key = DownloadLocation::key(Some(profile));
+        match engine {
+            Some(e) => {
+                self.profile_search_engine.insert(key, e);
+            }
+            None => {
+                self.profile_search_engine.remove(&key);
+            }
+        }
+    }
+
+    /// The profile's own engine, None while it follows Default's.
+    pub fn own_search_engine(&self, profile: Id) -> Option<SearchEngine> {
+        self.profile_search_engine.get(&DownloadLocation::key(Some(profile))).copied()
     }
 
     pub fn set_auto_archive(&mut self, threshold: AutoArchiveThreshold) {

@@ -429,8 +429,12 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       Settings ▸ Passwords names the profile of any but Default's. Import from Arc puts each
       space on the profile of its Arc profile's name (Local State's), made when there's none,
       and each Arc profile's passwords, history and cookies go there too (the cookies into
-      that profile's WebKit store). Not yet: a profile's own search engine and archive time,
-      Little Windows' profile badge
+      that profile's WebKit store). Under each profile but Default, Settings ▸ Profiles sets
+      its own search engine and archive time, each "Same as Default" until chosen (a space's
+      own engine still comes first). A Little Window's page loads on the profile of the space
+      it would open in, and once there is a profile besides Default its strip names that
+      profile before the address. Not yet: moving a page to a space on another profile
+      keeps its first profile's sign-ins (Cra's LittleProfileChange)
 - [ ] Settings: Cra's Shortcuts, Icon, Advanced, Privacy and Extensions panes
 - [ ] Easels, Boosts, ...
 - [x] App bundle (`.app`), signed with a Developer ID, notarized and stapled (see Building)

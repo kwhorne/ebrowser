@@ -97,6 +97,16 @@ impl AppSettings {
         if self.auto_archive_enabled { AutoArchiveChoice::After(self.auto_archive) } else { AutoArchiveChoice::Never }
     }
 
+    /// The profile's own choice, None while it follows Default's (Settings ▸ Tabs).
+    pub fn own_auto_archive(&self, profile: Id) -> Option<AutoArchiveChoice> {
+        self.profile_auto_archive.get(&DownloadLocation::key(Some(profile))).map(|s| AutoArchiveChoice::from_stored(s))
+    }
+
+    /// Lets profile `profile` follow Default's choice again.
+    pub fn follow_default_auto_archive(&mut self, profile: Id) {
+        self.profile_auto_archive.remove(&DownloadLocation::key(Some(profile)));
+    }
+
     /// Sets a profile's choice. Changing the Default profile's first pins every other profile
     /// without a choice of its own to what it had, so their tabs don't change with it.
     pub fn set_auto_archive_for(&mut self, choice: AutoArchiveChoice, profile_id: Option<Id>, other_profiles: &[Id]) {

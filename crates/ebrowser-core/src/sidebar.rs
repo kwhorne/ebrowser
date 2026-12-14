@@ -1292,15 +1292,6 @@ impl SidebarDocument {
         }
         taken
     }
-
-    /// The row that takes a closed tab's place: the nearest below it that opens a tab (a tab or
-    /// a split, never a folder), else the nearest above (Arc).
-    pub fn close_successor(&self, parent: Id, closing: Id) -> Option<Id> {
-        let siblings = &self.item(parent)?.children;
-        let i = siblings.iter().position(|c| *c == closing)?;
-        let opens = |id: &&Id| self.tab_for_row(**id).is_some();
-        siblings[i + 1..].iter().find(opens).or_else(|| siblings[..i].iter().rev().find(opens)).copied()
-    }
 }
 
 #[cfg(test)]
@@ -1399,8 +1390,6 @@ mod tests {
         let c = doc.add_tab(today, "https://c.example", false).unwrap();
         assert_eq!(doc.item(today).unwrap().children, vec![b, a, c]);
         assert_eq!(doc.item(a).unwrap().parent_id, Some(today));
-        assert_eq!(doc.close_successor(today, a), Some(c));
-        assert_eq!(doc.close_successor(today, c), Some(a));
         let folder = SidebarItem::new_folder("F", Some(today));
         let f = folder.id;
         doc.items.push(folder);
@@ -1417,8 +1406,6 @@ mod tests {
         doc.items.push(folder);
         doc.item_mut(today).unwrap().children.insert(1, g);
         assert_eq!(doc.item(today).unwrap().children, vec![b, g, a, c]);
-        assert_eq!(doc.close_successor(today, b), Some(a));
-        assert_eq!(doc.close_successor(today, c), Some(a));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 pub mod archive;
 pub mod chromium_history;
+pub mod close_successor;
 pub mod codec;
 pub mod default_browser;
 pub mod cookies;

@@ -85,7 +85,14 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       auto-archive of idle Today tabs per profile at launch and when the app becomes active
 - [x] App remembers its window frame, focused space and selected tab across launches
 - [ ] `keybindings.json` and the other fixtures
-- [ ] Choosing the tab shown after a close as Cra does (the tab that opened it, tabs shown before)
+- [x] The tab shown after a close, as Cra's CloseSuccessor (#105, #1443; Arc 1.177, Dia 1.60): a
+      Today tab hands over to the first tab a link in it opened, else to the tab whose link opened
+      it (each only as a Today row in sight with its page), then back through the tabs the window
+      showed before, newest first, to the first with its page in the same space, then to its
+      neighbour among the Today rows in sight, the one above first; a pinned tab or favorite only
+      walks back, else shows nothing. A tab a link opens keeps its opener (Arc's referrerID), and a
+      ⌘-clicked link opens behind the page, unread (⇧⌘ in front). Still not as Cra: a link's tab
+      goes to the top of Today rather than right below its page
 - [x] Sidebar width: kept per window in windows.json, and its edge dragged as Arc's within
       164–500 pt, pulling to 228 pt (four tiles' width) when moved slowly near it; under 82 pt the
       sidebar hides, and a double click on the edge gives 228 pt

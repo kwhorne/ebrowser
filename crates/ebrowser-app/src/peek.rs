@@ -457,16 +457,35 @@ impl AppDelegate {
             }
             self.close_peek(false);
         }
-        self.open_popup_tab(configuration)
+        // ⌘-clicked, the link opens behind the page, as Chromium does in Arc and Cra; ⇧⌘ in front.
+        let behind = clicked && command && !shift;
+        let source = self.tab_of_page(web_view);
+        self.open_popup_tab(configuration, source, behind)
     }
 
-    /// A tab for a page WebKit opens, at the top of the focused space's Today, shown.
-    fn open_popup_tab(&self, configuration: &WKWebViewConfiguration) -> Option<Retained<WKWebView>> {
+    /// A tab for a page WebKit opens, at the top of the focused space's Today: shown, or left
+    /// behind unread. It remembers the tab whose link opened it (Arc's referrerID), so a close
+    /// hands over between the two (Cra's CloseSuccessor).
+    fn open_popup_tab(&self, configuration: &WKWebViewConfiguration, source: Option<Id>, behind: bool) -> Option<Retained<WKWebView>> {
         let mtm = self.mtm();
         let page = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, configuration) };
         unsafe { page.setAllowsBackForwardNavigationGestures(true) };
-        let id = self.adopt_page(page.clone(), None)?;
-        self.select(id);
+        let space = source.and_then(|s| self.with_doc(|d| d.space_of_item(s)));
+        let id = self.adopt_page(page.clone(), space)?;
+        self.with_doc(|d| {
+            if let Some(item) = d.item_mut(id) {
+                item.is_unread = behind;
+                if let Some(tab) = item.tab_mut() {
+                    tab.referrer_id = source;
+                }
+            }
+        });
+        self.save();
+        if behind {
+            self.reload_sidebar();
+        } else {
+            self.select(id);
+        }
         Some(page)
     }
 

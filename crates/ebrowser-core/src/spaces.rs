@@ -557,27 +557,34 @@ impl SidebarDocument {
         }
     }
 
-    /// The tab that takes a closed tab's place among the rows in sight (Cra's shownTabs, #105):
-    /// the nearest below it, else above, among its container's tabs as the sidebar shows them:
-    /// open folders' tabs, a closed folder's tabs kept in sight, a split's focused pane, never a
-    /// tab hidden in a closed folder. None when `closing` isn't among them.
-    pub fn close_successor_in_sight(&self, closing: Id, prefs: &WindowPrefs, loaded: Option<&dyn Fn(Id) -> bool>) -> Option<Id> {
-        let mut root = self.item(closing)?.parent_id?;
+    /// The tabs of `closing`'s container as the sidebar shows them, top to bottom (Cra's
+    /// shownTabs, #105): open folders' tabs, a closed folder's tabs kept in sight, a split's
+    /// focused pane, never a tab hidden in a closed folder; `closing` as itself even when it is a
+    /// split's other pane. Empty when `closing` isn't among them.
+    pub fn tabs_in_sight_around(&self, closing: Id, prefs: &WindowPrefs, loaded: Option<&dyn Fn(Id) -> bool>) -> Vec<Id> {
+        let Some(mut root) = self.item(closing).and_then(|i| i.parent_id) else { return Vec::new() };
         for _ in 0..64 {
-            let item = self.item(root)?;
+            let Some(item) = self.item(root) else { return Vec::new() };
             if item.container().is_some() {
                 break;
             }
-            root = item.parent_id?;
+            let Some(parent) = item.parent_id else { return Vec::new() };
+            root = parent;
         }
-        let shown: Vec<(Id, Id)> = self
+        let shown: Vec<Id> = self
             .rows_showing(root, prefs, loaded)
             .iter()
             .filter(|r| matches!(r.kind, RowKind::Tab | RowKind::Split))
-            .filter_map(|r| self.tab_for_row(r.id).map(|t| (r.id, t)))
+            .filter_map(|r| if r.id == closing { Some(closing) } else { self.tab_for_row(r.id).map(|t| if self.split_containing(closing).is_some_and(|s| s.id == r.id) { closing } else { t }) })
             .collect();
-        let i = shown.iter().position(|(row, tab)| *row == closing || *tab == closing)?;
-        shown.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| shown.get(j))).map(|(_, tab)| *tab)
+        if shown.contains(&closing) { shown } else { Vec::new() }
+    }
+
+    /// The tab that takes a closed tab's place among the rows in sight when nothing else does
+    /// (Cra's CloseSuccessor): the one above, else below.
+    pub fn close_successor_in_sight(&self, closing: Id, prefs: &WindowPrefs, loaded: Option<&dyn Fn(Id) -> bool>) -> Option<Id> {
+        let list = self.tabs_in_sight_around(closing, prefs, loaded);
+        crate::close_successor::next(closing, &[], None, &[], |_| false, &list)
     }
 
     /// The folders around `tab`, from the outermost in, up to its container.
@@ -729,15 +736,16 @@ mod tests {
         // Today: a, F[x, y], c; F closed.
         let mut prefs = WindowPrefs::default();
         assert_eq!(doc.close_successor_in_sight(a, &prefs, None), Some(c), "past the closed folder");
-        assert_eq!(doc.close_successor_in_sight(c, &prefs, None), Some(a));
+        assert_eq!(doc.close_successor_in_sight(c, &prefs, None), Some(a), "the one above first");
         // y in sight under the closed F: its neighbours are the rows around it, not x inside.
         prefs.peek_shown_tab(&doc, y);
-        assert_eq!(doc.close_successor_in_sight(y, &prefs, None), Some(c));
-        assert_ne!(doc.close_successor(folder, y), Some(c), "the folder's siblings would pick x");
+        assert_eq!(doc.tabs_in_sight_around(y, &prefs, None), vec![a, y, c]);
+        assert_eq!(doc.close_successor_in_sight(y, &prefs, None), Some(a));
         // Opened: x is in sight, right above y.
         let f = doc.item(folder).unwrap().clone();
         prefs.set_folder_expanded(&doc, &f, true, Some(y));
-        assert_eq!(doc.close_successor_in_sight(x, &prefs, None), Some(y));
+        assert_eq!(doc.close_successor_in_sight(y, &prefs, None), Some(x));
+        assert_eq!(doc.close_successor_in_sight(x, &prefs, None), Some(a));
         // A tab hidden in a closed folder isn't among the rows: no answer.
         prefs.set_folder_expanded(&doc, &f, false, None);
         assert_eq!(doc.close_successor_in_sight(x, &prefs, None), None);

@@ -119,6 +119,9 @@ struct Ivars {
     /// Folders and groups taken away whole, as they were, for ⇧⌘T and ⌘Z (Cra's closedGroups). In
     /// memory only.
     closed_groups: RefCell<ebrowser_core::reopen_group::Records>,
+    /// The tabs the window showed before the one on screen, newest first: where a close goes back
+    /// to (Cra's ShownTabs, #1443). In memory only.
+    shown_tabs: RefCell<ebrowser_core::close_successor::ShownTabs<Id>>,
     /// The favorite Remove Favorite took off last, for ⌘Z (Cra #806). In memory only.
     removed_favorite: RefCell<Option<ebrowser_core::remove_favorite::RemovedFavorite>>,
     /// Pages whose title is observed (attach_page), until retire_page lets them go.
@@ -1886,7 +1889,7 @@ impl AppDelegate {
     /// tab or favorite stays in the sidebar: its page is unloaded, as in Arc.
     fn close(&self, id: Id) {
         self.forget_tidy_undo();
-        let (parent, pinned) = self.with_doc(|d| (d.item(id).and_then(|i| i.parent_id), d.is_pinned(id)));
+        let pinned = self.with_doc(|d| d.is_pinned(id));
         let selected = self.ivars().selected.get();
         let shown = self.ivars().split.shown.borrow().clone();
         // A tab not on screen (closed from its row's menu) goes without the window moving.
@@ -1904,9 +1907,11 @@ impl AppDelegate {
         }
         // A pane of the split on screen: the split shows on with another of its panes.
         let other_pane = self.with_doc(|d| d.pane_tabs(id).into_iter().find(|t| *t != id));
-        // A pinned split's pane leaves it too (Cra): closing it in place would unload the split.
+        // A pinned tab or favorite goes back to the tab shown before that still has its page, else
+        // to nothing (Cra's CloseSuccessor.afterPinned, #1443).
         let next = if other_pane.is_none() && pinned {
-            self.today_container().and_then(|t| self.with_doc(|d| d.children(t).iter().find_map(|i| d.tab_for_row(i.id))))
+            let shown = self.ivars().shown_tabs.borrow().newest_first().to_vec();
+            ebrowser_core::close_successor::after_pinned(id, false, &shown, |t| self.can_go_back_to(t, id))
         } else if other_pane.is_some() {
             let mut archive = self.ivars().archive.borrow_mut();
             self.with_doc(|d| d.archive_tab(&mut archive, id, ArchiveReason::Manual, Timestamp::now()));
@@ -1914,12 +1919,20 @@ impl AppDelegate {
             self.save_archive();
             other_pane.filter(|t| self.with_doc(|d| d.item(*t).is_some()))
         } else {
-            // A row in sight takes its place, never a tab hidden in a closed folder (Arc).
+            // Cra's CloseSuccessor: the tab a link in it opened, else the one whose link opened it,
+            // then back through the tabs shown before, then a Today row in sight beside it, the one
+            // above first; never a tab hidden in a closed folder (Arc).
             let loaded = self.loaded_tabs_in_sight();
-            let next = self.with_doc(|d| {
-                d.close_successor_in_sight(id, &self.ivars().prefs.borrow(), loaded.as_ref().map(|l| l as &dyn Fn(Id) -> bool))
-                    .or_else(|| parent.and_then(|p| d.close_successor(p, id).and_then(|n| d.tab_for_row(n))))
+            let (list, opened, opened_from) = self.with_doc(|d| {
+                let list = if d.is_in_today(id) {
+                    d.tabs_in_sight_around(id, &self.ivars().prefs.borrow(), loaded.as_ref().map(|l| l as &dyn Fn(Id) -> bool))
+                } else {
+                    Vec::new()
+                };
+                (list, d.tabs_opened_by(id), d.item(id).and_then(|i| i.tab()).and_then(|t| t.referrer_id))
             });
+            let shown = self.ivars().shown_tabs.borrow().newest_first().to_vec();
+            let next = ebrowser_core::close_successor::next(id, &opened, opened_from, &shown, |t| self.can_go_back_to(t, id), &list);
             let mut archive = self.ivars().archive.borrow_mut();
             self.with_doc(|d| d.archive_tab(&mut archive, id, ArchiveReason::Manual, Timestamp::now()));
             drop(archive);
@@ -1933,6 +1946,12 @@ impl AppDelegate {
             Some(next) => self.select(next),
             None => self.show_no_tab(),
         }
+    }
+
+    /// A tab a close of `closing` can go back to: still a tab, in the same space, with its page.
+    fn can_go_back_to(&self, tab: Id, closing: Id) -> bool {
+        self.ivars().pages.borrow().contains_key(&tab)
+            && self.with_doc(|d| d.item(tab).is_some_and(|i| i.is_tab()) && d.space_of_item(tab) == d.space_of_item(closing))
     }
 
     /// Shows tab `id`, bringing its space forward.
@@ -1952,6 +1971,10 @@ impl AppDelegate {
         }
         if let Some(space) = self.with_doc(|d| d.space_of_item(id)) {
             self.ivars().space.set(Some(space));
+        }
+        // The tab left behind is the newest one a close goes back to (a space switch too, as Arc).
+        if let Some(old) = self.ivars().selected.get().filter(|old| *old != id) {
+            self.ivars().shown_tabs.borrow_mut().left(old);
         }
         self.ivars().selected.set(Some(id));
         if let (Some(space), Some(window)) = (self.ivars().space.get(), self.ivars().window_id.get())
@@ -1985,6 +2008,9 @@ impl AppDelegate {
         // Nothing left for a Peek or a card to sit over.
         self.close_peek(false);
         self.dismiss_save_prompt();
+        if let Some(old) = self.ivars().selected.get() {
+            self.ivars().shown_tabs.borrow_mut().left(old);
+        }
         self.ivars().selected.set(None);
         self.clear_panes();
         // A hidden sidebar comes out: with no tab, there is nothing else to show.

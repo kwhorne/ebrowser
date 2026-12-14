@@ -509,7 +509,8 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       it would open in, and once there is a profile besides Default its strip names that
       profile before the address. Not yet: moving a page to a space on another profile
       keeps its first profile's sign-ins (Cra's LittleProfileChange)
-- [ ] Settings: Cra's Icon, Advanced and Privacy panes
+- [x] Settings ▸ Advanced (the command bar's site colour, its Recent tabs and Results rows, only this space's tabs, Start on a new tab, Export spaces and pinned tabs as a bookmarks file, the version and data folder), Privacy (Always use secure connections with Cra's warning before a public http site; Clear browsing data for the shown space's profile from the last hour to all time; what ebrowser sends) and Icon (your own picture in the Dock, or the default) (Cra's AdvancedPane, PrivacyPane, SidebarExport, BrowsingDataClear)
+- [ ] Settings: content blocking (filter lists, cookie banners, fingerprinting), DNS over HTTPS, Translation, Picture in Picture on leaving a video tab, Keep in the menu bar, Cra's composed icons
 - [ ] Easels, Boosts, ...
 - [x] App bundle (`.app`), signed with a Developer ID, notarized and stapled (see Building)
 - [x] Icons from the web are decoded in a sandbox: the app starts itself again as a helper

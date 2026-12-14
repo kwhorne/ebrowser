@@ -181,3 +181,30 @@ mod tests {
         assert!(looks_like_url("LOCALHOST:3000", false));
     }
 }
+
+/// Settings ▸ Privacy ▸ Always use secure connections (Cra's httpsOnly): the https address for a
+/// plain-http one on a public host; None for https, other schemes, and addresses on your own
+/// network (localhost, 192.168…, a .local name, a name with no dot) which load as they are.
+pub fn https_upgrade(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("http://").or_else(|| url.get(..7).filter(|p| p.eq_ignore_ascii_case("http://")).map(|_| &url[7..]))?;
+    let host = crate::url::host(url)?;
+    if crate::favicon::is_local(host) {
+        return None;
+    }
+    Some(format!("https://{rest}"))
+}
+
+#[cfg(test)]
+mod https_tests {
+    use super::https_upgrade;
+
+    #[test]
+    fn public_http_goes_to_https_and_local_addresses_stay() {
+        assert_eq!(https_upgrade("http://example.com/a?b=1").as_deref(), Some("https://example.com/a?b=1"));
+        assert_eq!(https_upgrade("HTTP://Example.com/").as_deref(), Some("https://Example.com/"));
+        assert_eq!(https_upgrade("https://example.com/"), None);
+        for local in ["http://localhost:3000/", "http://127.0.0.1:8767/x", "http://192.168.1.4/", "http://printer.local/", "http://router/", "http://10.0.0.2/"] {
+            assert_eq!(https_upgrade(local), None, "{local}");
+        }
+    }
+}

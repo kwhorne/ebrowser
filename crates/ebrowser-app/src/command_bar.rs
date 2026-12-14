@@ -423,7 +423,7 @@ impl AppDelegate {
             dip.setTimingFunction(Some(&CAMediaTimingFunction::functionWithName(unsafe { objc2_quartz_core::kCAMediaTimingFunctionEaseOut })));
             layer.addAnimation_forKey(&dip, Some(&NSString::from_str("arc_commandBarBounce")));
         }
-        let Some(colour) = colour else { return };
+        let Some(colour) = colour.filter(|_| self.ivars().settings.borrow().command_bar_site_color) else { return };
         // The colour over the bar's ground, under its field and rows, fading out over 1.2 s.
         let mtm = self.mtm();
         let wash = crate::ui::fill_box(mtm, panel.bounds(), Some(ebrowser_core::palette::Rgba::new(colour.r, colour.g, colour.b, 0.45)), 12.0);

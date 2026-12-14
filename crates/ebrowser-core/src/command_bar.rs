@@ -530,6 +530,27 @@ impl History {
         self.trim();
     }
 
+    /// Settings ▸ Privacy ▸ Clear browsing data (Cra's BrowsingDataClear): the pages visited on
+    /// `profile` since `since` leave the history; a page also visited on another profile stays
+    /// there. Entries from before profiles were kept count as every profile's. How many went.
+    pub fn clear_since(&mut self, profile: Option<Id>, since: Timestamp) -> usize {
+        let key = profile_key(profile);
+        let before = self.by_url.len();
+        self.by_url.retain(|_, e| {
+            if e.last_visit < since {
+                return true;
+            }
+            match e.profiles.as_mut() {
+                None => false,
+                Some(p) => {
+                    p.retain(|k| *k != key);
+                    !p.is_empty()
+                }
+            }
+        });
+        before - self.by_url.len()
+    }
+
     /// A page's title came after its visit was recorded.
     pub fn retitle(&mut self, url: &str, title: &str) {
         if let Some(e) = self.by_url.get_mut(url).filter(|_| !title.is_empty()) {
@@ -1357,6 +1378,23 @@ pub fn relative(date: Timestamp, now: Timestamp) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn clearing_a_profiles_history_since_a_time_keeps_older_pages_and_other_profiles() {
+        let mut h = History::default();
+        let t = |m: i64| Timestamp::from(chrono::DateTime::from_timestamp(1_800_000_000 + m * 60, 0).unwrap());
+        let work = Id::new();
+        h.record_visit("https://old.example/", "Old", None, t(0));
+        h.record_visit("https://new.example/", "New", None, t(100));
+        h.record_visit("https://both.example/", "Both", None, t(100));
+        h.record_visit("https://both.example/", "Both", Some(work), t(101));
+        h.record_visit("https://work.example/", "Work", Some(work), t(102));
+        assert_eq!(h.clear_since(None, t(50)), 1);
+        assert!(h.by_url.contains_key("https://old.example/") && !h.by_url.contains_key("https://new.example/"));
+        assert!(h.by_url["https://both.example/"].suggested_on(Some(work)) && !h.by_url["https://both.example/"].suggested_on(None));
+        assert!(h.by_url.contains_key("https://work.example/"));
+    }
+
     use super::score::{Key, fuzzy, score};
     use super::*;
 

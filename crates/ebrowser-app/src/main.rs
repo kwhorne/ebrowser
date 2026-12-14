@@ -9,6 +9,8 @@ mod picks;
 mod shortcuts;
 mod keys;
 mod library_filter;
+mod secure;
+mod settings_more;
 mod link_rect;
 mod command_bar;
 mod cookies;
@@ -171,6 +173,14 @@ struct Ivars {
     /// While a count waits with ebrowser in front: the first key, click, scroll or move there
     /// means someone is back (Cra's autoArchiveReturnMonitor).
     auto_archive_return: RefCell<Option<Retained<AnyObject>>>,
+    /// Always use secure connections: the plain-http address each page was sent to https for,
+    /// while that load is under way, and the hosts let through over http this session.
+    https_pending: RefCell<HashMap<usize, String>>,
+    http_allowed: RefCell<std::collections::HashSet<String>>,
+    /// Settings ▸ Privacy ▸ Clear browsing data's time range, and Settings ▸ Icon's preview and
+    /// default button.
+    clear_range: Cell<usize>,
+    icon_views: RefCell<Option<(Retained<objc2_app_kit::NSImageView>, Retained<NSButton>)>>,
     /// Rows dragged in the sidebar and its edge dragged to resize it.
     drag: drag::DragIvars,
     split: split::SplitIvars,
@@ -214,6 +224,7 @@ define_class!(
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
+            self.apply_app_icon();
             self.launch();
             self.start_tab_sleep();
             // Links another app opened to start ebrowser come now that there is a window.
@@ -489,6 +500,10 @@ define_class!(
                 WKNavigationActionPolicy::Download
             } else if self.link_goes_elsewhere(web_view, action) {
                 WKNavigationActionPolicy::Cancel
+            } else if let Some(secure) = self.secure_upgrade(web_view, action) {
+                // Over https instead (Settings ▸ Privacy ▸ Always use secure connections).
+                crate::load(web_view, &secure);
+                WKNavigationActionPolicy::Cancel
             } else {
                 WKNavigationActionPolicy::Allow
             };
@@ -522,8 +537,15 @@ define_class!(
             self.adopt_download(download);
         }
 
+        /// A page sent to https that wouldn't load over it: Cra's warning before the plain-http site.
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn did_fail_provisional(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>, error: &objc2_foundation::NSError) {
+            self.secure_load_failed(web_view, error);
+        }
+
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            self.ivars().https_pending.borrow_mut().remove(&(web_view as *const WKWebView as usize));
             self.page_changed(web_view);
             if let Some(i) = self.is_little_page(web_view) {
                 self.refresh_little_bar(i);
@@ -1112,6 +1134,41 @@ define_class!(
         #[unsafe(method(settingsArchiveAfter:))]
         fn settings_archive_after_action(&self, sender: &NSPopUpButton) {
             self.settings_archive_after(sender.indexOfSelectedItem());
+        }
+
+        #[unsafe(method(settingsRecentRows:))]
+        fn settings_recent_rows_action(&self, sender: &NSPopUpButton) {
+            self.settings_rows(false, sender.indexOfSelectedItem());
+        }
+
+        #[unsafe(method(settingsResultRows:))]
+        fn settings_result_rows_action(&self, sender: &NSPopUpButton) {
+            self.settings_rows(true, sender.indexOfSelectedItem());
+        }
+
+        #[unsafe(method(settingsClearRange:))]
+        fn settings_clear_range_action(&self, sender: &NSPopUpButton) {
+            self.settings_clear_range(sender.indexOfSelectedItem());
+        }
+
+        #[unsafe(method(settingsClearData:))]
+        fn settings_clear_data_action(&self, _sender: Option<&AnyObject>) {
+            self.settings_clear_data();
+        }
+
+        #[unsafe(method(settingsExportBookmarks:))]
+        fn settings_export_bookmarks_action(&self, _sender: Option<&AnyObject>) {
+            self.settings_export_bookmarks();
+        }
+
+        #[unsafe(method(settingsIconChoose:))]
+        fn settings_icon_choose_action(&self, _sender: Option<&AnyObject>) {
+            self.settings_icon_choose();
+        }
+
+        #[unsafe(method(settingsIconRemove:))]
+        fn settings_icon_remove_action(&self, _sender: Option<&AnyObject>) {
+            self.settings_icon_remove();
         }
 
         #[unsafe(method(settingsSleepAfter:))]
@@ -1940,11 +1997,16 @@ impl AppDelegate {
 
         self.build_menu();
         self.build_window(frame, sidebar_width);
-        match remembered.filter(|t| self.with_doc(|d| d.item(*t).is_some())) {
+        // Settings ▸ Advanced ▸ Start on a new tab (Cra's LaunchStart): no tab shown, and ⌘T's bar.
+        let new_tab_start = self.ivars().settings.borrow().start_on_new_tab;
+        match remembered.filter(|t| !new_tab_start && self.with_doc(|d| d.item(*t).is_some())) {
             Some(id) => self.select(id),
             None => self.show_no_tab(),
         }
         NSApplication::sharedApplication(self.mtm()).activate();
+        if new_tab_start {
+            self.open_command_bar(BarMode::NewTab);
+        }
         self.restore_full_screen(window.full_screen);
         // The pass at launch is announced once the window shows.
         self.note_auto_archived(archived);
@@ -1958,7 +2020,7 @@ impl AppDelegate {
         }
     }
 
-    fn save_history(&self) {
+    pub(crate) fn save_history(&self) {
         save_file(&data_folder().join("history.json"), &self.ivars().history.borrow().entries());
         if self.library_page() == Some(ebrowser_core::library::LibraryPage::History) {
             self.reload_library();

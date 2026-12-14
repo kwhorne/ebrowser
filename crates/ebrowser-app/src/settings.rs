@@ -26,7 +26,7 @@ use objc2_foundation::NSString;
 use crate::ui::{FlippedView, label, rect};
 use crate::{AppDelegate, data_folder, home_directory};
 
-pub(crate) const WIDTH: f64 = 620.0;
+pub(crate) const WIDTH: f64 = 900.0;
 pub(crate) const HEIGHT: f64 = 720.0;
 pub(crate) const LEFT: f64 = 32.0;
 
@@ -54,10 +54,14 @@ pub enum Switch {
     SearchSuggestions = 15,
     BackgroundTabsBelow = 16,
     SidebarOnRight = 17,
+    CommandBarSiteColor = 18,
+    CommandBarCurrentSpaceOnly = 19,
+    StartOnNewTab = 20,
+    HttpsOnly = 21,
 }
 
 impl Switch {
-    const ALL: [Switch; 17] = [
+    const ALL: [Switch; 21] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -75,6 +79,10 @@ impl Switch {
         Switch::TidyTabs,
         Switch::BackgroundTabsBelow,
         Switch::SidebarOnRight,
+        Switch::CommandBarSiteColor,
+        Switch::CommandBarCurrentSpaceOnly,
+        Switch::StartOnNewTab,
+        Switch::HttpsOnly,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -651,6 +659,12 @@ impl AppDelegate {
         import_result.setFrame(rect(LEFT, 386.0, WIDTH - 2.0 * LEFT - 20.0, 90.0));
         imp.addSubview(&import_result);
         add_tab(mtm, &tabs, "Import", &imp);
+        let advanced = self.advanced_pane(target);
+        add_tab(mtm, &tabs, "Advanced", &advanced);
+        let privacy = self.privacy_pane(target);
+        add_tab(mtm, &tabs, "Privacy", &privacy);
+        let icon = self.icon_pane(target);
+        add_tab(mtm, &tabs, "Icon", &icon);
 
         *self.ivars().settings_ui.views.borrow_mut() = Some(SettingsViews {
             window: window.clone(),
@@ -753,6 +767,10 @@ impl AppDelegate {
                 Switch::FadeToday => s.fade_unloaded_today_tabs = on,
                 Switch::TidyTabs => s.tidy_tabs = on,
                 Switch::SearchSuggestions => s.search_suggestions = on,
+                Switch::CommandBarSiteColor => s.command_bar_site_color = on,
+                Switch::CommandBarCurrentSpaceOnly => s.command_bar_current_space_only = on,
+                Switch::StartOnNewTab => s.start_on_new_tab = on,
+                Switch::HttpsOnly => s.https_only = on,
                 Switch::SidebarOnRight => {
                     s.sidebar_side = if on { ebrowser_core::settings::SidebarSide::Right } else { ebrowser_core::settings::SidebarSide::Left }
                 }

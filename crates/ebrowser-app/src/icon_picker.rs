@@ -404,7 +404,7 @@ fn normalized(url: &NSURL) -> Option<Vec<u8>> {
 }
 
 /// `source` drawn into a `side` px square PNG, centred and scaled to fit.
-fn png_of(source: &NSImage, side: f64) -> Option<Vec<u8>> {
+pub(crate) fn png_of(source: &NSImage, side: f64) -> Option<Vec<u8>> {
     let size = source.size();
     if size.width <= 0.0 || size.height <= 0.0 {
         return None;

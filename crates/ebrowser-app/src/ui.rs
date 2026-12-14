@@ -569,7 +569,8 @@ pub fn after(delay: std::time::Duration, f: impl FnOnce() + 'static) {
 
 /// Puts `text` on the general pasteboard.
 pub fn copy_text(text: &str) {
-    let board = objc2_app_kit::NSPasteboard::generalPasteboard();
+    // The test pasteboard in a debug build given one, so a test never writes the person's own.
+    let board = crate::owner::clipboard();
     board.clearContents();
     unsafe { board.setString_forType(&NSString::from_str(text), objc2_app_kit::NSPasteboardTypeString) };
 }

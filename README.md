@@ -100,8 +100,16 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       none, Esc stops; a bare letter isn't taken), a key another command holds is named in red,
       Reset gives back the menu's own. keybindings.json holds only the changes, in Cra's format
       (its per-chord priority is read past), and the menus take them at once
-- [ ] Shortcuts: Cra's priorities over a page's own keys, a second key per command, and keys for
-      commands with no menu item (Next Tab ⌥⌘↓ and the like)
+- [x] Shortcuts' priorities (Arc 1.172, Cra's ShortcutPriority and UseBothPresses): Prefer ebrowser,
+      Use Both ("Press ⌘R again to Reload Page") or Prefer Websites per command, kept on its chords
+      in keybindings.json as Cra writes it; a page script says whether the page kept a press
+- [x] More keys per command (+ in Settings ▸ Shortcuts; Cra's ⇧⌘] and ⇧⌘[ for Next and Previous
+      Tab, ⇧⌘= for Zoom In) and Cra's ids, so Cra's or Arc's keybindings.json fits
+- [x] Cra's keyed commands: Next and Previous Tab (⌥⌘↓ ⌥⌘↑), Next and Previous Recent Tab (⌃⇥ ⌃⇧⇥),
+      ⌘1–⌘8 and ⌘9 for the last tab (favorites, then the rows in sight, a split once), Zoom In,
+      Zoom Out and Actual Size with Chrome's steps and Arc's toast, Stop Loading (⌘.), Force
+      Reload (⇧⌘R), Copy URL as Markdown (⌥⇧⌘C)
+- [ ] Shortcuts: ⌃⇥'s tab switcher panel (here ⌃⇥ goes straight to the tab before), Find (⌘F)
 - [x] The tab shown after a close, as Cra's CloseSuccessor (#105, #1443; Arc 1.177, Dia 1.60): a
       Today tab hands over to the first tab a link in it opened, else to the tab whose link opened
       it (each only as a Today row in sight with its page), then back through the tabs the window

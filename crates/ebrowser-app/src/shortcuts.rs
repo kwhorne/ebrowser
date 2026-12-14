@@ -9,7 +9,7 @@ use objc2::{DefinedClass, MainThreadOnly, sel};
 use objc2_app_kit::{NSButton, NSColor, NSEvent, NSEventModifierFlags, NSFont, NSMenu, NSMenuItem};
 use objc2_foundation::{MainThreadMarker, NSString};
 
-use ebrowser_core::key_bindings::{self as kb, KeyBindings, KeyChord, RecordingStep};
+use ebrowser_core::key_bindings::{self as kb, KeyBindings, KeyChord, RecordingStep, ShortcutPriority};
 
 use crate::AppDelegate;
 use crate::ui::{self, FlippedView, label, rect};
@@ -32,6 +32,8 @@ pub(crate) struct ShortcutState {
     pub bindings: std::cell::RefCell<KeyBindings>,
     /// The action whose key is being recorded.
     pub recording: std::cell::RefCell<Option<String>>,
+    /// The key recorded goes after the action's keys, not in their place.
+    pub adding: std::cell::Cell<bool>,
     pub query: std::cell::RefCell<String>,
 }
 
@@ -80,10 +82,13 @@ fn collect(menu: &NSMenu, section: &str, inner: bool, out: &mut Vec<ShortcutActi
         if name.is_empty() {
             continue;
         }
-        let base = action.name().to_str().unwrap_or_default().trim_end_matches(':').to_string();
-        // Several items on one action (Go to Space 1, 2…) each get their own id.
+        let selector = action.name().to_str().unwrap_or_default().trim_end_matches(':').to_string();
+        // Cra's ids (space3, editURL…); several items on one action still each get their own.
+        let base = kb::action_id(&selector, item.tag());
         let id = if out.iter().any(|a| a.id == base) { format!("{base}.{name}") } else { base };
-        out.push(ShortcutAction { id, name, section: section.to_string(), defaults: chord_of(&item).into_iter().collect(), item: item.clone() });
+        let mut defaults: Vec<KeyChord> = chord_of(&item).into_iter().collect();
+        defaults.extend(crate::keys::second_keys(&id));
+        out.push(ShortcutAction { id, name, section: section.to_string(), defaults, item: item.clone() });
     }
 }
 
@@ -101,6 +106,7 @@ impl AppDelegate {
         *self.ivars().shortcuts.actions.borrow_mut() = actions;
         *self.ivars().shortcuts.bindings.borrow_mut() = bindings;
         self.apply_shortcuts();
+        self.watch_command_keys();
     }
 
     fn apply_shortcuts(&self) {
@@ -123,7 +129,7 @@ impl AppDelegate {
         let (width, height, left) = (crate::settings::WIDTH, crate::settings::HEIGHT, crate::settings::LEFT);
         let pane = FlippedView::new(mtm, rect(0.0, 0.0, width - 40.0, height - 60.0));
         pane.addSubview(&crate::settings::heading(mtm, "Shortcuts", 20.0));
-        pane.addSubview(&crate::settings::note(mtm, "Click a shortcut and press the keys to give it, ⌫ for none, Esc to stop. Kept in keybindings.json.", 46.0, 34.0));
+        pane.addSubview(&crate::settings::note(mtm, "Click a shortcut and press the keys to give it, ⌫ for none, Esc to stop; + adds another key. The menu under it picks who gets the keys when a website wants them too. Kept in keybindings.json.", 46.0, 34.0));
         let search = objc2_app_kit::NSSearchField::initWithFrame(objc2_app_kit::NSSearchField::alloc(mtm), rect(left, 86.0, width - 2.0 * left - 20.0, 26.0));
         search.setPlaceholderString(Some(&NSString::from_str("Type a feature name or shortcut (like “Command E”)")));
         unsafe {
@@ -177,7 +183,7 @@ impl AppDelegate {
             for a in group {
                 let chords = chords_of(a);
                 let name = label(mtm, &a.name, &NSFont::systemFontOfSize(13.0), &NSColor::labelColor());
-                name.setFrame(rect(12.0, y + 3.0, width - 230.0, 17.0));
+                name.setFrame(rect(12.0, y + 3.0, width - 260.0, 17.0));
                 list.addSubview(&name);
                 let clash: Vec<String> = chords
                     .first()
@@ -189,24 +195,49 @@ impl AppDelegate {
                     (format!("Also {}", clash.join(", ")), NSColor::systemRedColor())
                 };
                 let sub = label(mtm, &detail, &NSFont::systemFontOfSize(11.0), &colour);
-                sub.setFrame(rect(12.0, y + 20.0, width - 230.0, 15.0));
+                sub.setFrame(rect(12.0, y + 20.0, width - 260.0, 15.0));
                 list.addSubview(&sub);
+                let adding = self.ivars().shortcuts.adding.get();
+                let shown_keys = if chords.is_empty() { "Record Shortcut".to_string() } else { chords.iter().map(|c| c.display()).collect::<Vec<_>>().join("  ") };
                 let key_title = if recording.as_deref() == Some(a.id.as_str()) {
-                    "Type Shortcut…".to_string()
+                    if adding { format!("{shown_keys}  …") } else { "Type Shortcut…".to_string() }
                 } else {
-                    chords.first().map(|c| c.display()).unwrap_or_else(|| "Record Shortcut".into())
+                    shown_keys
                 };
                 let key = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(&key_title), Some(self.as_any()), Some(sel!(settingsRecordShortcut:)), mtm) };
-                key.setFrame(rect(width - 214.0, y + 5.0, 150.0, 28.0));
+                key.setFrame(rect(width - 244.0, y + 5.0, 150.0, 28.0));
                 ui::mark_control(&key, &a.id);
                 list.addSubview(&key);
+                // + : another key besides these (Cra's defaults give some two, ⌥⌘↓ and ⇧⌘]).
+                let add = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("+"), Some(self.as_any()), Some(sel!(settingsAddShortcut:)), mtm) };
+                add.setFrame(rect(width - 94.0, y + 5.0, 30.0, 28.0));
+                ui::mark_control(&add, &a.id);
+                list.addSubview(&add);
+                // Who gets the keys when the page wants them too (Arc 1.172.2, only with a key).
+                if !chords.is_empty() {
+                    let popup = objc2_app_kit::NSPopUpButton::initWithFrame_pullsDown(objc2_app_kit::NSPopUpButton::alloc(mtm), rect(width - 244.0, y + 36.0, 180.0, 22.0), false);
+                    popup.setControlSize(objc2_app_kit::NSControlSize::Small);
+                    popup.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+                    for p in ShortcutPriority::ALL {
+                        popup.addItemWithTitle(&NSString::from_str(p.title()));
+                    }
+                    let current = bindings.priority(&a.id);
+                    popup.selectItemAtIndex(ShortcutPriority::ALL.iter().position(|p| *p == current).unwrap_or(0) as isize);
+                    popup.setToolTip(Some(&NSString::from_str(current.subtitle())));
+                    unsafe {
+                        popup.setTarget(Some(self.as_any()));
+                        popup.setAction(Some(sel!(settingsShortcutPriority:)));
+                    }
+                    ui::mark_control(&popup, &a.id);
+                    list.addSubview(&popup);
+                }
                 if changed {
                     let reset = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Reset"), Some(self.as_any()), Some(sel!(settingsResetShortcut:)), mtm) };
                     reset.setFrame(rect(width - 64.0, y + 5.0, 58.0, 28.0));
                     ui::mark_control(&reset, &a.id);
                     list.addSubview(&reset);
                 }
-                y += 40.0;
+                y += if chords.is_empty() { 40.0 } else { 64.0 };
             }
             y += 8.0;
         }
@@ -222,12 +253,33 @@ impl AppDelegate {
 
     /// A shortcut's button: the next key pressed in Settings becomes its key.
     pub(crate) fn record_shortcut(&self, sender: &AnyObject) {
+        self.start_recording(sender, false);
+    }
+
+    /// +: the next key pressed is added to the action's keys.
+    pub(crate) fn add_shortcut(&self, sender: &AnyObject) {
+        self.start_recording(sender, true);
+    }
+
+    fn start_recording(&self, sender: &AnyObject, adding: bool) {
         let Some(id) = ui::mark_of(sender) else { return };
         let mut recording = self.ivars().shortcuts.recording.borrow_mut();
-        *recording = if recording.as_deref() == Some(id.as_str()) { None } else { Some(id) };
+        let again = recording.as_deref() == Some(id.as_str()) && self.ivars().shortcuts.adding.get() == adding;
+        *recording = if again { None } else { Some(id) };
         drop(recording);
+        self.ivars().shortcuts.adding.set(adding);
         self.watch_shortcut_keys();
         self.refresh_shortcuts_pane();
+    }
+
+    /// The priority pop-up.
+    pub(crate) fn shortcut_priority(&self, sender: &AnyObject) {
+        let Some(id) = ui::mark_of(sender) else { return };
+        let Some(popup) = sender.downcast_ref::<objc2_app_kit::NSPopUpButton>() else { return };
+        let Some(p) = usize::try_from(popup.indexOfSelectedItem()).ok().and_then(|i| ShortcutPriority::ALL.get(i).copied()) else { return };
+        let defaults = self.ivars().shortcuts.actions.borrow().iter().find(|a| a.id == id).map(|a| a.defaults.clone()).unwrap_or_default();
+        self.ivars().shortcuts.bindings.borrow_mut().set_priority(&id, p, &defaults);
+        self.save_shortcuts();
     }
 
     pub(crate) fn reset_shortcut(&self, sender: &AnyObject) {
@@ -268,7 +320,7 @@ impl AppDelegate {
         let defaults = self.ivars().shortcuts.actions.borrow().iter().find(|a| a.id == id).map(|a| a.defaults.clone()).unwrap_or_default();
         match kb::recording_step(code, mods) {
             RecordingStep::Cancel => {}
-            RecordingStep::Clear => self.ivars().shortcuts.bindings.borrow_mut().set(&id, Vec::new(), &defaults),
+            RecordingStep::Clear => self.ivars().shortcuts.bindings.borrow_mut().set_keeping_priority(&id, Vec::new(), &defaults),
             RecordingStep::Record => {
                 let chars = event.charactersIgnoringModifiers().map(|s| s.to_string()).unwrap_or_default();
                 let key = kb::recorded_key(&chars, code, mods);
@@ -277,7 +329,18 @@ impl AppDelegate {
                     NSBeep();
                     return true;
                 }
-                self.ivars().shortcuts.bindings.borrow_mut().set(&id, vec![KeyChord::new(&key, mods)], &defaults);
+                let chord = KeyChord::new(&key, mods);
+                let mut bindings = self.ivars().shortcuts.bindings.borrow_mut();
+                let chords = if self.ivars().shortcuts.adding.get() {
+                    let mut c = bindings.chords(&id, &defaults).to_vec();
+                    if !c.contains(&chord) {
+                        c.push(chord);
+                    }
+                    c
+                } else {
+                    vec![chord]
+                };
+                bindings.set_keeping_priority(&id, chords, &defaults);
             }
         }
         *self.ivars().shortcuts.recording.borrow_mut() = None;

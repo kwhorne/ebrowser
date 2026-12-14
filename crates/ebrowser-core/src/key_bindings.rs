@@ -210,10 +210,121 @@ fn typed_chord(q: &str) -> Option<KeyChord> {
     (mods != 0).then_some(KeyChord { key: key?, modifiers: mods })
 }
 
-/// keybindings.json: each changed action's chords. Cra's `priority` per chord is read past.
+/// Who gets a shortcut's keys while a page has the keyboard and wants them too: Arc 1.172's choice
+/// per shortcut (Cra's ShortcutPriority, #374). The stored names are Arc's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShortcutPriority {
+    /// ebrowser takes the press before the page sees it.
+    PreferApp,
+    /// The page gets the first press; if it kept it, the next press is ebrowser's.
+    UseBoth,
+    /// The page gets it; ebrowser only what the page leaves.
+    PreferWebsites,
+}
+
+impl ShortcutPriority {
+    pub const ALL: [ShortcutPriority; 3] = [ShortcutPriority::PreferApp, ShortcutPriority::UseBoth, ShortcutPriority::PreferWebsites];
+
+    pub fn stored(self) -> &'static str {
+        match self {
+            ShortcutPriority::PreferApp => "overrideWebView",
+            ShortcutPriority::UseBoth => "promptAfterConsumedByWebView",
+            ShortcutPriority::PreferWebsites => "low",
+        }
+    }
+
+    pub fn from_stored(s: &str) -> Option<ShortcutPriority> {
+        ShortcutPriority::ALL.into_iter().find(|p| p.stored() == s)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            ShortcutPriority::PreferApp => "Prefer ebrowser",
+            ShortcutPriority::UseBoth => "Use Both",
+            ShortcutPriority::PreferWebsites => "Prefer Websites",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            ShortcutPriority::PreferApp => "When shortcuts conflict, ebrowser wins.",
+            ShortcutPriority::UseBoth => "Press this shortcut once to use the website’s shortcut. Press it twice to use ebrowser’s shortcut.",
+            ShortcutPriority::PreferWebsites => "When shortcuts conflict, the website wins.",
+        }
+    }
+
+    /// Does ebrowser take the press before the page sees it? `repeat_offered`: the second press of
+    /// a Use Both shortcut whose first press the page kept.
+    pub fn takes_before_page(self, repeat_offered: bool) -> bool {
+        match self {
+            ShortcutPriority::PreferApp => true,
+            ShortcutPriority::UseBoth => repeat_offered,
+            ShortcutPriority::PreferWebsites => false,
+        }
+    }
+
+    /// Until the user picks one: the browser's own commands (Chrome's reserved ones) prefer
+    /// ebrowser, the rest prefer websites (Cra's preferCraByDefault).
+    pub fn default_for(action: &str) -> ShortcutPriority {
+        const APP: &[&str] = &[
+            "newTab", "newWindow", "closeTab", "closeWindow", "reopenClosedTab", "editURL", "toggleSidebar", "toggleToolbar",
+            "nextTab", "previousTab", "recentTab", "recentTabBackward", "nextSpace", "previousSpace", "viewArchive", "openLibrary",
+            "settings", "clearToday", "newLittleWindow", "promoteLittleWindow", "addSplitView", "closeSplitPane", "copyURL",
+            "copyURLMarkdown", "pasteAndGo",
+        ];
+        let numbered = ["item", "space", "moveTabToSpace"].iter().any(|p| {
+            action.strip_prefix(p).is_some_and(|n| n.len() == 1 && n.chars().all(|c| ('1'..='9').contains(&c)))
+        });
+        if numbered || APP.contains(&action) { ShortcutPriority::PreferApp } else { ShortcutPriority::PreferWebsites }
+    }
+}
+
+/// Use Both's memory between presses (Cra's UseBothPresses): the shortcut a page kept, and until
+/// when its next press is ebrowser's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UseBothPresses {
+    offered: Option<(String, f64)>,
+}
+
+impl UseBothPresses {
+    /// How long a page has to say whether it used a press.
+    pub const ANSWER_TIME: f64 = 0.5;
+    /// How long the offer of the next press stands (the toast's time).
+    pub const OFFER_TIME: f64 = 4.0;
+
+    /// A press of a Use Both `action` before the page sees it: true when ebrowser takes it, the
+    /// next press of a shortcut the page kept while the offer stands. Repeats of a held key go
+    /// where the first went.
+    pub fn before_page(&mut self, action: &str, now: f64, is_repeat: bool) -> bool {
+        if is_repeat {
+            return false;
+        }
+        match self.offered.take() {
+            Some((a, until)) if a == action && now <= until => true,
+            Some(other) if other.1 >= now => {
+                self.offered = Some(other);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// The page kept a press of `action` at `now`: its next press is ebrowser's for a while.
+    pub fn page_kept(&mut self, action: &str, now: f64) {
+        self.offered = Some((action.to_string(), now + Self::OFFER_TIME));
+    }
+
+    pub fn offered(&self) -> Option<&str> {
+        self.offered.as_ref().map(|(a, _)| a.as_str())
+    }
+}
+
+/// keybindings.json: each changed action's chords, and the priority the user picked for it, kept
+/// on each of its chords as Cra writes it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KeyBindings {
     pub shortcuts: BTreeMap<String, Vec<KeyChord>>,
+    pub priorities: BTreeMap<String, ShortcutPriority>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -229,7 +340,10 @@ impl Serialize for KeyBindings {
         let file: BTreeMap<&String, Vec<StoredChord>> = self
             .shortcuts
             .iter()
-            .map(|(id, chords)| (id, chords.iter().map(|c| StoredChord { key: c.key.clone(), modifiers: c.modifiers, priority: None }).collect()))
+            .map(|(id, chords)| {
+                let priority = self.priorities.get(id).map(|p| p.stored().to_string());
+                (id, chords.iter().map(|c| StoredChord { key: c.key.clone(), modifiers: c.modifiers, priority: priority.clone() }).collect())
+            })
             .collect();
         file.serialize(s)
     }
@@ -243,10 +357,18 @@ impl<'de> Deserialize<'de> for KeyBindings {
             .into_iter()
             .filter_map(|(id, v)| {
                 let chords: Vec<StoredChord> = serde_json::from_value(v).ok()?;
-                Some((id, chords.into_iter().map(|c| KeyChord::new(&c.key, c.modifiers)).collect()))
+                Some((id, chords))
             })
-            .collect();
-        Ok(KeyBindings { shortcuts })
+            .collect::<Vec<_>>();
+        let mut b = KeyBindings::default();
+        for (id, chords) in shortcuts {
+            // A value a later version wrote that this one doesn't know: the default.
+            if let Some(p) = chords.iter().find_map(|c| c.priority.as_deref().and_then(ShortcutPriority::from_stored)) {
+                b.priorities.insert(id.clone(), p);
+            }
+            b.shortcuts.insert(id, chords.into_iter().map(|c| KeyChord::new(&c.key, c.modifiers)).collect());
+        }
+        Ok(b)
     }
 }
 
@@ -267,10 +389,69 @@ impl KeyBindings {
 
     pub fn reset(&mut self, id: &str) {
         self.shortcuts.remove(id);
+        self.priorities.remove(id);
     }
 
     pub fn is_changed(&self, id: &str) -> bool {
-        self.shortcuts.contains_key(id)
+        self.shortcuts.contains_key(id) || self.priorities.contains_key(id)
+    }
+
+    /// The action's priority: the user's, else its default.
+    pub fn priority(&self, id: &str) -> ShortcutPriority {
+        self.priorities.get(id).copied().unwrap_or_else(|| ShortcutPriority::default_for(id))
+    }
+
+    /// Picks `priority` for `id` (Cra's setPriority): the default again drops it, and the chords
+    /// too when they are the defaults; otherwise the chords go in the file to carry it. An action
+    /// with no key has none to carry it, and keeps the default.
+    pub fn set_priority(&mut self, id: &str, priority: ShortcutPriority, defaults: &[KeyChord]) {
+        let current = self.chords(id, defaults).to_vec();
+        if priority == ShortcutPriority::default_for(id) || current.is_empty() {
+            self.priorities.remove(id);
+            if current == defaults {
+                self.shortcuts.remove(id);
+            }
+        } else {
+            self.priorities.insert(id.to_string(), priority);
+            self.shortcuts.insert(id.to_string(), current);
+        }
+    }
+
+    /// Gives `id` `chords`; the priority the user picked stays with them.
+    pub fn set_keeping_priority(&mut self, id: &str, chords: Vec<KeyChord>, defaults: &[KeyChord]) {
+        if chords == defaults && !self.priorities.contains_key(id) {
+            self.shortcuts.remove(id);
+        } else {
+            self.shortcuts.insert(id.to_string(), chords);
+        }
+        if self.chords(id, defaults).is_empty() {
+            self.priorities.remove(id);
+        }
+    }
+}
+
+/// The press as a chord: its key as recorded and the four modifiers.
+pub fn press_chord(characters: &str, key_code: u16, modifiers: u64) -> KeyChord {
+    KeyChord::new(&recorded_key(characters, key_code, modifiers), modifiers)
+}
+
+/// The command a menu item runs, by Cra's ids where ebrowser's selector differs, so a
+/// keybindings.json from Cra or Arc fits: `selector` without its colon, `tag` the item's.
+pub fn action_id(selector: &str, tag: isize) -> String {
+    let n = |p: &str| format!("{p}{tag}");
+    match selector {
+        "openLocation" => "editURL".into(),
+        "hideOrShowSidebar" => "toggleSidebar".into(),
+        "showSettings" => "settings".into(),
+        "togglePin" => "pinTab".into(),
+        "addFavorite" => "favoriteTab".into(),
+        "performClose" => "closeWindow".into(),
+        "reloadPage" => "reload".into(),
+        "goToSpace" => n("space"),
+        "selectItem" => n("item"),
+        "splitPane" => n("splitPane"),
+        "terminate" => "quit".into(),
+        s => s.to_string(),
     }
 }
 
@@ -312,6 +493,51 @@ mod tests {
         assert!(search_matches("⌘t", "New Tab", &t));
         assert!(!search_matches("⇧⌘t", "New Tab", &t));
         assert!(!search_matches("t", "Close Window", &[]));
+    }
+
+    #[test]
+    fn priorities_are_kept_on_the_chords_and_default_by_action() {
+        assert_eq!(ShortcutPriority::default_for("closeTab"), ShortcutPriority::PreferApp);
+        assert_eq!(ShortcutPriority::default_for("space3"), ShortcutPriority::PreferApp);
+        assert_eq!(ShortcutPriority::default_for("space10"), ShortcutPriority::PreferWebsites);
+        assert_eq!(ShortcutPriority::default_for("reload"), ShortcutPriority::PreferWebsites);
+        let w = [KeyChord::new("w", COMMAND)];
+        let mut b = KeyBindings::default();
+        b.set_priority("closeTab", ShortcutPriority::UseBoth, &w);
+        assert_eq!(serde_json::to_string(&b).unwrap(), r#"{"closeTab":[{"key":"w","modifiers":1048576,"priority":"promptAfterConsumedByWebView"}]}"#);
+        let back: KeyBindings = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(back.priority("closeTab"), ShortcutPriority::UseBoth);
+        b.set_priority("closeTab", ShortcutPriority::PreferApp, &w);
+        assert!(!b.is_changed("closeTab"));
+        // No key, nothing to carry it.
+        b.set_priority("newFolder", ShortcutPriority::PreferApp, &[]);
+        assert!(!b.is_changed("newFolder"));
+        // A second key keeps the priority picked.
+        b.set_priority("reload", ShortcutPriority::PreferApp, &[KeyChord::new("r", COMMAND)]);
+        b.set_keeping_priority("reload", vec![KeyChord::new("r", COMMAND), KeyChord::new("\u{F708}", 0)], &[KeyChord::new("r", COMMAND)]);
+        assert_eq!(b.priority("reload"), ShortcutPriority::PreferApp);
+        assert_eq!(b.chords("reload", &[]).len(), 2);
+    }
+
+    #[test]
+    fn use_both_takes_the_press_after_one_the_page_kept() {
+        let mut u = UseBothPresses::default();
+        assert!(!u.before_page("closeTab", 1.0, false));
+        u.page_kept("closeTab", 1.5);
+        assert!(!u.before_page("closeTab", 1.6, true), "a held key's repeat");
+        assert!(!u.before_page("reload", 1.7, false), "another shortcut leaves the offer");
+        assert!(u.before_page("closeTab", 2.0, false));
+        assert!(!u.before_page("closeTab", 2.1, false), "taken once");
+        u.page_kept("closeTab", 3.0);
+        assert!(!u.before_page("closeTab", 3.0 + UseBothPresses::OFFER_TIME + 0.1, false), "too late");
+    }
+
+    #[test]
+    fn presses_and_menu_items_become_chords_and_cra_ids() {
+        assert_eq!(press_chord("}", 30, COMMAND | SHIFT), KeyChord::new("]", COMMAND | SHIFT));
+        assert_eq!(action_id("goToSpace", 3), "space3");
+        assert_eq!(action_id("openLocation", 0), "editURL");
+        assert_eq!(action_id("newTab", 0), "newTab");
     }
 
     #[test]

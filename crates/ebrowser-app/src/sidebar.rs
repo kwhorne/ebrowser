@@ -585,6 +585,11 @@ impl AppDelegate {
     }
 
     /// The space's tab rows, in the order the sidebar lists them.
+    /// The tab and split rows in the list, top to bottom.
+    pub(crate) fn listed_rows(&self) -> Vec<Id> {
+        self.ivars().sidebar_rows.borrow().planned.iter().filter(|r| matches!(r.row.kind, RowKind::Tab | RowKind::Split)).map(|r| r.row.id).collect()
+    }
+
     pub(crate) fn listed_tabs(&self) -> Vec<Id> {
         self.ivars().sidebar_rows.borrow().planned.iter().filter(|r| r.row.kind == RowKind::Tab).map(|r| r.row.id).collect()
     }

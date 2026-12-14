@@ -437,6 +437,13 @@ impl AppDelegate {
                 controller.addUserScript(&script);
                 // Typed fields, for tab sleeping to leave such a page awake.
                 controller.addUserScript(&crate::tab_sleep::typed_script(mtm));
+                // Whether a page kept a shortcut's press (Settings ▸ Shortcuts' priorities).
+                controller.addUserScript(&crate::keys::key_script(mtm));
+                controller.addScriptMessageHandler_contentWorld_name(
+                    ProtocolObject::from_ref(&*crate::keys::KeyReporter::new(mtm)),
+                    &world,
+                    &NSString::from_str(crate::keys::HANDLER),
+                );
                 controller.addScriptMessageHandler_contentWorld_name(
                     ProtocolObject::from_ref(&*LoginFiller::new(mtm)),
                     &world,

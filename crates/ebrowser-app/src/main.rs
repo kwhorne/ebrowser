@@ -7,6 +7,7 @@
 mod air_traffic;
 mod picks;
 mod shortcuts;
+mod keys;
 mod command_bar;
 mod cookies;
 mod favicons;
@@ -182,6 +183,7 @@ struct Ivars {
     picks: RefCell<ebrowser_core::picks::Picks>,
     /// Settings ▸ Shortcuts: the menu bar's commands and keybindings.json.
     shortcuts: shortcuts::ShortcutState,
+    keys: keys::KeyState,
     /// Each folder row's glyph as last built, to redraw it in place.
     folder_glyph_views: RefCell<std::collections::HashMap<Id, Retained<folder_glyph::FolderGlyph>>>,
     logins: passwords::LoginIvars,
@@ -672,6 +674,16 @@ define_class!(
         #[unsafe(method(settingsRecordShortcut:))]
         fn settings_record_shortcut(&self, sender: &AnyObject) {
             self.record_shortcut(sender);
+        }
+
+        #[unsafe(method(settingsAddShortcut:))]
+        fn settings_add_shortcut(&self, sender: &AnyObject) {
+            self.add_shortcut(sender);
+        }
+
+        #[unsafe(method(settingsShortcutPriority:))]
+        fn settings_shortcut_priority(&self, sender: &AnyObject) {
+            self.shortcut_priority(sender);
         }
 
         #[unsafe(method(settingsResetShortcut:))]
@@ -1436,6 +1448,65 @@ define_class!(
         #[unsafe(method(sidebarScrolled:))]
         fn sidebar_scrolled(&self, _notification: &NSNotification) {
             self.fill_sidebar_rows();
+        }
+
+        #[unsafe(method(nextTab:))]
+        fn next_tab(&self, _sender: Option<&AnyObject>) {
+            self.cycle_tab(1);
+        }
+
+        #[unsafe(method(previousTab:))]
+        fn previous_tab(&self, _sender: Option<&AnyObject>) {
+            self.cycle_tab(-1);
+        }
+
+        #[unsafe(method(recentTab:))]
+        fn recent_tab_forward(&self, _sender: Option<&AnyObject>) {
+            self.recent_tab(true);
+        }
+
+        #[unsafe(method(recentTabBackward:))]
+        fn recent_tab_backward(&self, _sender: Option<&AnyObject>) {
+            self.recent_tab(false);
+        }
+
+        #[unsafe(method(selectItem:))]
+        fn select_item_n(&self, sender: &NSMenuItem) {
+            self.select_item(sender.tag().max(1) as usize);
+        }
+
+        #[unsafe(method(zoomIn:))]
+        fn zoom_in(&self, _sender: Option<&AnyObject>) {
+            self.zoom_page(Some(true));
+        }
+
+        #[unsafe(method(zoomOut:))]
+        fn zoom_out(&self, _sender: Option<&AnyObject>) {
+            self.zoom_page(Some(false));
+        }
+
+        #[unsafe(method(resetZoom:))]
+        fn reset_zoom(&self, _sender: Option<&AnyObject>) {
+            self.zoom_page(None);
+        }
+
+        #[unsafe(method(stop:))]
+        fn stop_loading(&self, _sender: Option<&AnyObject>) {
+            if let Some(page) = self.front_page() {
+                unsafe { page.stopLoading() };
+            }
+        }
+
+        #[unsafe(method(hardReload:))]
+        fn hard_reload(&self, _sender: Option<&AnyObject>) {
+            if let Some(page) = self.front_page() {
+                unsafe { page.reloadFromOrigin() };
+            }
+        }
+
+        #[unsafe(method(copyURLMarkdown:))]
+        fn copy_url_as_markdown(&self, _sender: Option<&AnyObject>) {
+            self.copy_url_markdown();
         }
 
         #[unsafe(method(copyURL:))]
@@ -2784,8 +2855,14 @@ impl AppDelegate {
         unsafe { full.setTarget(None) };
         view.addItem(&NSMenuItem::separatorItem(mtm));
         add_item(mtm, &view, "Reload Page", Some(sel!(reloadPage:)), "r", cmd);
+        add_item(mtm, &view, "Force Reload Page", Some(sel!(hardReload:)), "r", shift_cmd);
+        add_item(mtm, &view, "Stop Loading", Some(sel!(stop:)), ".", cmd);
         add_item(mtm, &view, "Back", Some(sel!(goBack:)), "[", cmd);
         add_item(mtm, &view, "Forward", Some(sel!(goForward:)), "]", cmd);
+        view.addItem(&NSMenuItem::separatorItem(mtm));
+        add_item(mtm, &view, "Zoom In", Some(sel!(zoomIn:)), "=", cmd);
+        add_item(mtm, &view, "Zoom Out", Some(sel!(zoomOut:)), "-", cmd);
+        add_item(mtm, &view, "Actual Size", Some(sel!(resetZoom:)), "0", cmd);
         view.addItem(&NSMenuItem::separatorItem(mtm));
         // Arc's View menu: Add Split View ⌃⇧=, Close this Split Pane ⌃⇧-, and ⌃⇧1–4 for the panes.
         let ctrl_shift = NSEventModifierFlags::Control | NSEventModifierFlags::Shift;
@@ -2812,6 +2889,22 @@ impl AppDelegate {
         add_item(mtm, &tabs, "Pin/Unpin Tab", Some(sel!(togglePin:)), "d", cmd);
         add_item(mtm, &tabs, "Add to Favorites", Some(sel!(addFavorite:)), "", NSEventModifierFlags::empty());
         add_item(mtm, &tabs, "Copy URL", Some(sel!(copyURL:)), "c", shift_cmd);
+        add_item(mtm, &tabs, "Copy URL as Markdown", Some(sel!(copyURLMarkdown:)), "c", shift_cmd | NSEventModifierFlags::Option);
+        tabs.addItem(&NSMenuItem::separatorItem(mtm));
+        // Cra's keys: ⌥⌘↓ and ⌥⌘↑ (also ⇧⌘] and ⇧⌘[), ⌃⇥ and ⌃⇧⇥, ⌘1–⌘9.
+        let down = char::from_u32(0xF701).map(String::from).unwrap_or_default();
+        let up = char::from_u32(0xF700).map(String::from).unwrap_or_default();
+        add_item(mtm, &tabs, "Next Tab", Some(sel!(nextTab:)), &down, cmd | NSEventModifierFlags::Option);
+        add_item(mtm, &tabs, "Previous Tab", Some(sel!(previousTab:)), &up, cmd | NSEventModifierFlags::Option);
+        add_item(mtm, &tabs, "Next Recent Tab", Some(sel!(recentTab:)), "\t", NSEventModifierFlags::Control);
+        add_item(mtm, &tabs, "Previous Recent Tab", Some(sel!(recentTabBackward:)), "\t", NSEventModifierFlags::Control | NSEventModifierFlags::Shift);
+        let go_to = submenu(mtm, &tabs, "Go to Tab");
+        for n in 1..=9 {
+            let title = if n == 9 { "Last Tab".to_string() } else { format!("Tab {n}") };
+            let item = add_item(mtm, &go_to, &title, Some(sel!(selectItem:)), &n.to_string(), cmd);
+            item.setTag(n);
+        }
+        tabs.addItem(&NSMenuItem::separatorItem(mtm));
         add_item(mtm, &tabs, "Expand Peek", Some(sel!(expandPeek:)), "o", cmd);
         // Arc: Show Little Arc "Open In" Menu ⇧⌘O.
         add_item(mtm, &tabs, "Show \"Open In\" Menu", Some(sel!(littleSpacesMenu:)), "o", shift_cmd);

@@ -4,8 +4,7 @@
 //! history and ranking records the bar learns from.
 //!
 //! Left out until their parts are ported: suggestions fetched from the search engine, Chromium's
-//! own history, site search scopes (`yt cats`), the tab scope (`%`), "Ask ChatGPT", folder rows
-//! and "Pin to <folder>", NFC normalisation of non-ASCII text.
+//! own history and "Ask ChatGPT".
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -29,8 +28,19 @@ pub mod score {
         words: Vec<String>,
     }
 
+    /// `text` in NFC, so "é" typed as one code point or as "e" and an accent match (Cra keeps
+    /// every key's and query's bytes in NFC, `CommandBarScore`). ASCII is already.
+    pub fn nfc(text: &str) -> std::borrow::Cow<'_, str> {
+        if text.is_ascii() {
+            std::borrow::Cow::Borrowed(text)
+        } else {
+            icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(text)
+        }
+    }
+
     impl Key {
         pub fn new(title: &str, url: &str, host: &str) -> Key {
+            let (title, url, host) = (&*nfc(title), &*nfc(url), &*nfc(host));
             Key {
                 title: title.to_string(),
                 url: url.to_string(),
@@ -607,6 +617,10 @@ pub enum SuggestionKind {
     Command(String),
     SwitchSpace(Id),
     MoveToSpace(Id),
+    /// ⌘T's "Show in Sidebar" row for a folder of the space shown (Cra's revealFolder).
+    RevealFolder(Id),
+    /// "Pin to <space> / <folder>": the tab shown goes into the folder (Cra's moveToFolder, #1040).
+    MoveToFolder(Id),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -677,6 +691,8 @@ pub struct Context<'a> {
     pub remote: &'a [crate::site_search::RemoteItem],
     /// The person's engines with a keyword ("yt"), which Tab scopes the bar to.
     pub keywords: &'a [crate::site_search::Keyword],
+    /// ⌘T's space, whose folders the bar offers to show in the sidebar; None for ⌘L.
+    pub folder_space: Option<Id>,
 }
 
 /// How well `q` (lower-cased) names a command: its start, a word's start, one of its other words,
@@ -854,6 +870,85 @@ impl Context<'_> {
         out
     }
 
+    /// Arc's "Pin to <space> / <folder path>" rows (Cra #1040): every pinned folder of every space,
+    /// nested ones too, found by the start of a word of its own name, not its path.
+    fn pin_to_folder_rows(&self, q: &str) -> Vec<Suggestion> {
+        if self.current_tab.is_none() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for space in self.doc.ordered_spaces() {
+            let space_name = if space.title.is_empty() { "Space".to_string() } else { space.title.clone() };
+            let mut stack: Vec<(Id, Vec<String>)> = self.doc.children(space.pinned_container_id).iter().rev().map(|c| (c.id, vec![space_name.clone()])).collect();
+            let mut seen = HashSet::new();
+            while let Some((id, above)) = stack.pop() {
+                let Some(item) = self.doc.item(id) else { continue };
+                if !seen.insert(id) || !item.is_folder() || item.is_live_folder() || item.is_tab_group() {
+                    continue;
+                }
+                let name = item.display_title();
+                let mut path = above;
+                path.push(name.clone());
+                let n = score::nfc(&name.to_lowercase()).into_owned();
+                let m = if n.starts_with(q) {
+                    80.0
+                } else if n.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(q)) {
+                    68.0
+                } else {
+                    0.0
+                };
+                if m > 0.0 {
+                    let kind = if self.settings.folder_cards { "Group" } else { "Folder" };
+                    let mut row = Suggestion::new(format!("folder:{id}"), SuggestionKind::MoveToFolder(id), format!("Pin to {}", path.join(" / ")), None, m - 5.0);
+                    row.subtitle = kind.into();
+                    row.symbol = Some("folder".into());
+                    row.space_id = Some(space.id);
+                    out.push(row);
+                }
+                stack.extend(item.children.iter().rev().map(|c| (*c, path.clone())));
+            }
+        }
+        out
+    }
+
+    /// ⌘T's folder rows for the space shown (Cra's searchableFolders): a folder named as typed
+    /// first, else at most one with a word starting with it, so a letter or two never pushes the
+    /// tabs out. Each says "Show in Sidebar". The second value: one was named exactly.
+    fn folder_rows(&self, q: &str) -> (Vec<Suggestion>, bool) {
+        let Some(space) = self.folder_space.and_then(|s| self.doc.space(s)) else { return (Vec::new(), false) };
+        let kind = if self.settings.folder_cards { "Group" } else { "Folder" };
+        let mut folders = Vec::new();
+        for root in [space.pinned_container_id, space.today_container_id] {
+            let mut stack: Vec<Id> = self.doc.children(root).iter().rev().map(|c| c.id).collect();
+            let mut seen = HashSet::new();
+            while let Some(id) = stack.pop() {
+                let Some(item) = self.doc.item(id) else { continue };
+                if !seen.insert(id) || !item.is_folder() || item.is_tab_group() {
+                    continue;
+                }
+                folders.push(item);
+                stack.extend(item.children.iter().rev().copied());
+            }
+        }
+        let row = |f: &SidebarItem| {
+            let mut s = Suggestion::new(format!("reveal:{}", f.id), SuggestionKind::RevealFolder(f.id), f.display_title(), None, 0.0);
+            s.subtitle = kind.into();
+            s.symbol = Some("folder".into());
+            s.trailing = Some("Show in Sidebar".into());
+            s
+        };
+        let lower = |f: &SidebarItem| score::nfc(&f.display_title().to_lowercase()).into_owned();
+        let named: Vec<Suggestion> = folders.iter().filter(|f| lower(f) == q).map(|f| row(f)).collect();
+        let begins = folders.iter().find(|f| {
+            let t = lower(f);
+            t != q && t.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(q))
+        });
+        let exact = !named.is_empty();
+        let mut out = named;
+        out.extend(begins.map(|f| row(f)));
+        (out, exact)
+    }
+
     /// The keys the bar scores against, for the focused space's profile.
     pub fn index(&self) -> SearchIndex {
         let tabs = self.tabs().into_iter().filter_map(|t| Some((t.id, searchable(&t.display_title(), &t.tab()?.url)))).collect();
@@ -886,7 +981,7 @@ impl Context<'_> {
     /// What the bar lists for `raw`, scored against `index` (from `index()` on this data).
     pub fn suggestions_in(&self, raw: &str, index: &SearchIndex) -> SuggestionResult {
         let query = raw.trim();
-        let q = query.to_lowercase();
+        let q = score::nfc(&query.to_lowercase()).into_owned();
         let mut result = SuggestionResult { query: query.to_string(), ..Default::default() };
         if q.is_empty() {
             result.items = self.recent();
@@ -969,6 +1064,7 @@ impl Context<'_> {
             }
         }
         items.extend(self.command_rows(&q));
+        items.extend(self.pin_to_folder_rows(&q));
 
         // Learned: the person picked this page for this text before.
         if let Some(learned) = self.ranking.queries_to_selected.get(&q) {
@@ -1040,6 +1136,14 @@ impl Context<'_> {
             }
             FirstRow::Command => items.insert(1.min(items.len()), typed),
             FirstRow::Typed => items.insert(0, typed),
+        }
+        let (folders, exact) = self.folder_rows(&q);
+        if !folders.is_empty() {
+            let at = if exact { 0 } else { items.len().min(2) };
+            items.splice(at..at, folders);
+            if exact {
+                completion = None;
+            }
         }
         // The engine's suggestions go before the first loose match, as long as they reach the rows shown.
         if self.settings.search_suggestions {
@@ -1379,7 +1483,54 @@ mod tests {
             now,
             remote: &[],
             keywords: &[],
+            folder_space: None,
         }
+    }
+
+    #[test]
+    fn folders_show_in_the_sidebar_and_take_the_tab_shown() {
+        let now: Timestamp = "2026-12-14T10:00:00Z".parse().unwrap();
+        let mut doc = SidebarDocument::fresh();
+        let s = doc.spaces[0].clone();
+        let trip = doc.create_folder("Trip to Bergen", s.pinned_container_id, None).unwrap();
+        let receipts = doc.create_folder("Receipts", trip, None).unwrap();
+        let tab = doc.add_tab(s.today_container_id, "https://example.com/", true).unwrap();
+        let (history, ranking, settings) = (History::default(), RankingData::default(), AppSettings::default());
+        let mut ctx = context(&doc, &history, &ranking, &settings, &[], now);
+        // ⌘L: no Show in Sidebar rows.
+        assert!(!ctx.suggestions("trip").items.iter().any(|r| matches!(r.kind, SuggestionKind::RevealFolder(_))));
+        ctx.folder_space = Some(s.id);
+        // Named exactly: first, and no inline completion.
+        let named = ctx.suggestions("receipts");
+        assert_eq!(named.items[0].kind, SuggestionKind::RevealFolder(receipts));
+        assert_eq!(named.items[0].trailing.as_deref(), Some("Show in Sidebar"));
+        assert!(named.inline_completion.is_none());
+        // A word's start: one row, third.
+        let begins = ctx.suggestions("berg");
+        let at = begins.items.iter().position(|r| r.kind == SuggestionKind::RevealFolder(trip));
+        assert!(at.is_some_and(|i| i <= 2));
+        // Pin to <space> / <path>, with a tab shown, by the folder's own name.
+        ctx.current_tab = Some(tab);
+        let pin = ctx.suggestions("rece");
+        let row = pin.items.iter().find(|r| r.kind == SuggestionKind::MoveToFolder(receipts)).unwrap();
+        assert_eq!(row.title, format!("Pin to {} / Trip to Bergen / Receipts", s.title));
+        assert!(!pin.items.iter().any(|r| r.kind == SuggestionKind::MoveToFolder(trip)));
+    }
+
+    #[test]
+    fn text_typed_either_way_in_unicode_matches() {
+        let now: Timestamp = "2026-12-14T10:00:00Z".parse().unwrap();
+        let mut doc = SidebarDocument::fresh();
+        let today = doc.spaces[0].today_container_id;
+        let tab = doc.add_tab(today, "https://cafe.example/", true).unwrap();
+        // The title in NFC, "é" as one code point.
+        doc.item_mut(tab).unwrap().note_page_title("Caf\u{e9} Menu", false, false);
+        let (history, ranking, settings) = (History::default(), RankingData::default(), AppSettings::default());
+        let ctx = context(&doc, &history, &ranking, &settings, &[], now);
+        // Typed as "e" and a combining accent.
+        let found = ctx.suggestions("cafe\u{301} m");
+        assert!(found.items.iter().any(|r| r.kind == SuggestionKind::SwitchToTab(tab)));
+        assert_eq!(score::nfc("e\u{301}"), "\u{e9}");
     }
 
     #[test]

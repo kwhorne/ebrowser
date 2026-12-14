@@ -598,6 +598,8 @@ impl AppDelegate {
             now: Timestamp::now(),
             remote: &remote,
             keywords: &engines.keywords,
+            // ⌘T lists the space's folders to show in the sidebar; ⌘L and the others don't.
+            folder_space: (self.ivars().bar_state.borrow().mode == BarMode::NewTab).then_some(space),
         };
         match scope {
             Some(Scope::Site(site)) => return ctx.suggestions_in_site(query, &site),
@@ -762,6 +764,12 @@ impl AppDelegate {
                 }
             }
             SuggestionKind::SwitchSpace(space) => self.focus_space(*space),
+            SuggestionKind::RevealFolder(folder) => self.reveal_folder(*folder),
+            SuggestionKind::MoveToFolder(folder) => {
+                if let Some(tab) = self.ivars().selected.get() {
+                    self.move_row_to_folder(tab, *folder);
+                }
+            }
             SuggestionKind::MoveToSpace(space) => {
                 if let Some(tab) = self.ivars().selected.get()
                     && self.with_doc(|d| d.move_to_space(tab, *space)) {

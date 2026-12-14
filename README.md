@@ -283,7 +283,11 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       Backspace and Esc leave it as they leave a site
 - [x] Command bar: Tab into a scope dips the bar and washes the site's colour through it,
       fading over 1.2 s; Backspace out dips it (Arc's arc_commandBarBounce and SplashView)
-- [ ] Command bar: Ask ChatGPT, folder rows, NFC normalisation
+- [x] Command bar: ⌘T's folder rows ("Show in Sidebar": a folder named as typed first, else one
+      whose word starts so; it opens, with the folders around it, and its row comes into sight),
+      Arc's "Pin to <space> / <folder>" for the tab shown, and NFC for typed text and every key, so
+      "é" typed either way matches (Cra's searchableFolders, FolderMoveTarget, CommandBarScore)
+- [ ] Command bar: Ask ChatGPT (sends the text to chatgpt.com; not ported)
 - [x] Library in the sidebar (⇧⌘L, ⌘Y for History, Esc): Archived Tabs grouped by day with search,
       Cra's filter (how the tab closed, where it was), restore with Cra's "Tab restored…" toast,
       Open in New Tab, Copy Link, Remove, Clear Archive…; History grouped by day (ebrowser's own

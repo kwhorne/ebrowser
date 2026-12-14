@@ -19,6 +19,7 @@ use objc2_app_kit::{
 use objc2_foundation::NSTimer;
 
 use crate::AppDelegate;
+use ebrowser_core::Id;
 use objc2_app_kit::NSAutoresizingMaskOptions;
 use crate::ui::{self, rect};
 
@@ -429,6 +430,43 @@ impl AppDelegate {
         }
         self.reload_sidebar();
         self.scroll_row_into_sight(row);
+    }
+
+    /// ⌘T's "Show in Sidebar" on a folder (Cra's revealFolder): it and the folders around it opened,
+    /// Pinned too, the Library closed, a hidden sidebar out, and its row scrolled into sight.
+    pub(crate) fn reveal_folder(&self, folder: Id) {
+        let Some(space) = self.ivars().space.get() else { return };
+        let (items, pinned) = self.with_doc(|d| {
+            let mut chain = d.folder_chain(folder);
+            chain.push(folder);
+            let pinned = matches!(d.root_container(folder), Some(ebrowser_core::ContainerKind::Pinned { .. }));
+            (chain.iter().filter_map(|f| d.item(*f).cloned()).collect::<Vec<_>>(), pinned && d.space_of_item(folder) == Some(space))
+        });
+        if items.last().map(|f| f.id) != Some(folder) {
+            return;
+        }
+        {
+            let mut prefs = self.ivars().prefs.borrow_mut();
+            for f in &items {
+                prefs.set_expanded(f, true);
+            }
+            if pinned {
+                prefs.collapsed_pinned_spaces.remove(&space);
+            }
+        }
+        self.save_windows();
+        if self.library_page().is_some() {
+            self.close_library();
+        }
+        if !self.sidebar_visible() {
+            self.ivars().float.by_key.set(Some(self.ivars().float.clock.elapsed().as_secs_f64()));
+            if !self.ivars().float.out.get() {
+                self.ivars().float.out.set(true);
+                self.apply_sidebar_layout(true);
+            }
+        }
+        self.reload_sidebar();
+        self.scroll_row_into_sight(folder);
     }
 
     /// The floating ground follows the space's colours.

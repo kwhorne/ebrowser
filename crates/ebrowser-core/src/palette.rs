@@ -196,6 +196,29 @@ pub mod gradient {
         }
     }
 
+    /// The tab switcher's fill behind the picked card (Cra's switcherHighlight): the space's
+    /// accent at a fixed lightness, greys kept grey, anything with a clear hue near Arc's full
+    /// saturation; see-through on the dark switcher.
+    pub fn switcher_highlight(color: Rgba, dark: bool) -> Rgba {
+        let lab = Oklab::from(color);
+        let chroma = (lab.a * lab.a + lab.b * lab.b).sqrt();
+        let hue = lab.b.atan2(lab.a);
+        let l = if dark { 0.60 } else { 0.885 };
+        let target = max_chroma(l, hue) * if dark { 0.87 } else { 0.5 } * (chroma / 0.03).min(1.0);
+        let c = Oklab { l, a: target * hue.cos(), b: target * hue.sin() }.rgb();
+        Rgba::new(c.0, c.1, c.2, if dark { 0.48 } else { 1.0 })
+    }
+
+    /// The most chroma `hue` takes at lightness `l` inside sRGB.
+    fn max_chroma(l: f64, hue: f64) -> f64 {
+        let (mut lo, mut hi) = (0.0, 0.4);
+        for _ in 0..24 {
+            let mid = (lo + hi) / 2.0;
+            if (Oklab { l, a: mid * hue.cos(), b: mid * hue.sin() }).in_gamut() { lo = mid } else { hi = mid }
+        }
+        lo
+    }
+
     pub fn samples(stops: &[Rgba], count: usize) -> Vec<Rgba> {
         let n = count.max(2);
         (0..n).map(|i| color(stops, i as f64 / (n - 1) as f64)).collect()
@@ -225,6 +248,22 @@ pub mod gradient {
     }
 
     impl Oklab {
+        fn linear(&self) -> (f64, f64, f64) {
+            let l = (self.l + 0.3963377774 * self.a + 0.2158037573 * self.b).powi(3);
+            let m = (self.l - 0.1055613458 * self.a - 0.0638541728 * self.b).powi(3);
+            let s = (self.l - 0.0894841775 * self.a - 1.2914855480 * self.b).powi(3);
+            (
+                4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+            )
+        }
+
+        fn in_gamut(&self) -> bool {
+            let (r, g, b) = self.linear();
+            [r, g, b].iter().all(|v| (0.0..=1.0).contains(v))
+        }
+
         fn rgb(&self) -> (f64, f64, f64) {
             let l = (self.l + 0.3963377774 * self.a + 0.2158037573 * self.b).powi(3);
             let m = (self.l - 0.1055613458 * self.a - 0.0638541728 * self.b).powi(3);
@@ -414,6 +453,14 @@ mod tests {
         let back = from_hsb(h, s, v);
         assert!(close(back.r, 1.0) && close(back.g, 0.5) && close(back.b, 0.0));
         assert_eq!(Rgba::new(1.0, 0.5, 0.0, 1.0).hex(), "#FF8000");
+    }
+
+    #[test]
+    fn the_switcher_fill_saturates_a_hue_and_keeps_grey_grey() {
+        let blue = gradient::switcher_highlight(Rgba::new(0.2, 0.3, 0.9, 1.0), true);
+        assert!(blue.b > blue.r && blue.b > blue.g && (blue.a - 0.48).abs() < 1e-9);
+        let grey = gradient::switcher_highlight(Rgba::new(0.5, 0.5, 0.5, 1.0), false);
+        assert!((grey.r - grey.g).abs() < 0.01 && (grey.g - grey.b).abs() < 0.01 && grey.a == 1.0);
     }
 
     #[test]

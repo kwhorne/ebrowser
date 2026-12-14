@@ -188,16 +188,9 @@ impl AppDelegate {
         }
     }
 
-    /// Next Recent Tab (⌃⇥): the tab shown before this one; Previous Recent Tab (⌃⇧⇥): the one
-    /// shown longest ago, still open.
+    /// Next Recent Tab (⌃⇥) and Previous Recent Tab (⌃⇧⇥): Arc's tab switcher.
     pub(crate) fn recent_tab(&self, forward: bool) {
-        let shown = self.ivars().shown_tabs.borrow().newest_first().to_vec();
-        let selected = self.ivars().selected.get();
-        let open: Vec<Id> = self.with_doc(|d| shown.into_iter().filter(|id| Some(*id) != selected && d.item(*id).is_some_and(|i| i.is_tab())).collect());
-        let pick = if forward { open.first() } else { open.last() };
-        if let Some(id) = pick.copied() {
-            self.select(id);
-        }
+        self.cycle_recent_tabs(forward);
     }
 
     /// Zoom In, Zoom Out (Chrome's steps) and Actual Size, with Arc's toast naming the zoom.

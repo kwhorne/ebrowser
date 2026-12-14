@@ -47,6 +47,7 @@ pub mod spaces;
 pub mod split;
 pub mod store;
 pub mod tab_sleep;
+pub mod tab_switcher;
 pub mod theme;
 pub mod tidy_tabs;
 pub mod toolbar;

@@ -10,6 +10,7 @@ mod shortcuts;
 mod keys;
 mod library_filter;
 mod find_bar;
+mod tab_switcher;
 mod secure;
 mod settings_more;
 mod link_rect;
@@ -203,6 +204,7 @@ struct Ivars {
     clear_range: Cell<usize>,
     /// Find in page: each window's bar (⌘F).
     find: find_bar::FindIvars,
+    switcher: tab_switcher::SwitcherIvars,
     icon_views: RefCell<Option<(Retained<objc2_app_kit::NSImageView>, Retained<NSButton>)>>,
     /// Rows dragged in the sidebar and its edge dragged to resize it.
     drag: drag::DragIvars,
@@ -291,6 +293,7 @@ define_class!(
         #[unsafe(method(applicationDidResignActive:))]
         fn did_resign_active(&self, _notification: &NSNotification) {
             self.update_edge_watch();
+            self.switcher_cancel();
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]
@@ -2668,6 +2671,10 @@ impl AppDelegate {
         // The tab left behind is the newest one a close goes back to (a space switch too, as Arc).
         if let Some(old) = self.ivars().selected.get().filter(|old| *old != id) {
             self.ivars().shown_tabs.borrow_mut().left(old);
+            // Its last look, for the tab switcher's card.
+            for pane in self.with_doc(|d| d.pane_tabs(old)) {
+                self.switcher_capture(pane);
+            }
         }
         self.ivars().selected.set(Some(id));
         // Picked again, a favorite ⌘W deselected counts as a tab to go back to.

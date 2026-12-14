@@ -4,6 +4,7 @@
 // The app delegate's define_class! has outgrown the default macro recursion limit.
 #![recursion_limit = "256"]
 
+mod air_traffic;
 mod command_bar;
 mod cookies;
 mod favicons;
@@ -996,6 +997,46 @@ define_class!(
         #[unsafe(method(keepActiveDone:))]
         fn keep_active_done_action(&self, _sender: Option<&AnyObject>) {
             self.keep_active_done();
+        }
+
+        #[unsafe(method(settingsAirTraffic:))]
+        fn settings_air_traffic_action(&self, _sender: Option<&AnyObject>) {
+            self.show_air_traffic_control();
+        }
+
+        #[unsafe(method(routeAdd:))]
+        fn route_add_action(&self, _sender: Option<&AnyObject>) {
+            self.route_add();
+        }
+
+        #[unsafe(method(routeText:))]
+        fn route_text_action(&self, sender: &NSTextField) {
+            self.route_text(sender);
+        }
+
+        #[unsafe(method(routeStyle:))]
+        fn route_style_action(&self, sender: &NSPopUpButton) {
+            self.route_style(sender);
+        }
+
+        #[unsafe(method(routeDestination:))]
+        fn route_destination_action(&self, sender: &NSPopUpButton) {
+            self.route_destination(sender);
+        }
+
+        #[unsafe(method(routeLittleSpace:))]
+        fn route_little_space_action(&self, sender: &NSPopUpButton) {
+            self.route_little_space(sender);
+        }
+
+        #[unsafe(method(routeRemove:))]
+        fn route_remove_action(&self, sender: &AnyObject) {
+            self.route_remove(sender);
+        }
+
+        #[unsafe(method(routesDone:))]
+        fn routes_done_action(&self, _sender: Option<&AnyObject>) {
+            self.routes_done();
         }
 
         #[unsafe(method(profileCreate:))]

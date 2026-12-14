@@ -106,6 +106,8 @@ pub struct SettingsViews {
     /// Settings ▸ Search's list of keywords.
     pub keywords: Retained<FlippedView>,
     pub keywords_scroll: Retained<NSScrollView>,
+    /// Settings ▸ Links ▸ "Links from Other Apps".
+    from_apps: Retained<NSPopUpButton>,
 }
 
 #[derive(Default)]
@@ -113,6 +115,8 @@ pub struct SettingsIvars {
     pub views: RefCell<Option<SettingsViews>>,
     /// "Always keep these sites active", while its sheet is open.
     pub sites: RefCell<Option<crate::keep_active::SitesSheet>>,
+    /// Air Traffic Control, while its sheet is open.
+    pub routes: RefCell<Option<crate::air_traffic::RoutesSheet>>,
     /// Import's checkboxes: spaces, Today, archive, passwords, cookies, history, search engines.
     choices: Cell<[bool; 7]>,
     /// What the last look at Arc's files found; None before the first.
@@ -167,6 +171,10 @@ fn scan_arc_files(dir: &std::path::Path) -> ArcScan {
             }
             if engines > 0 {
                 more.push(format!("{engines} search {}", plural(engines, "engine", "engines")));
+            }
+            let routes = plan.routing.as_ref().map_or(0, |r| r.routes.len());
+            if routes > 0 {
+                more.push(format!("{routes} Air Traffic Control {}", plural(routes, "route", "routes")));
             }
             let extras = match more.split_last() {
                 None => String::new(),
@@ -400,7 +408,12 @@ impl AppDelegate {
         let from_apps = popup(mtm, &default_browser::LINK_CHOICES, default_browser::link_choice(&settings), target, sel!(settingsLinksFromApps:), LEFT + 270.0, 218.0);
         from_apps.setFrame(rect(LEFT + 270.0, 218.0, 220.0, 26.0));
         links.addSubview(&from_apps);
-        links.addSubview(&note(mtm, "As in Arc, links you click in other apps open in a Little Window, where ⌘O moves them into a space. Air Traffic Control routes in settings.json come first.", 252.0, 34.0));
+        links.addSubview(&note(mtm, "As in Arc, links you click in other apps open in a Little Window, where ⌘O moves them into a space. Air Traffic Control's routes come first.", 252.0, 34.0));
+        let routes_button = unsafe {
+            NSButton::buttonWithTitle_target_action(&NSString::from_str("Air Traffic Control…"), Some(target), Some(sel!(settingsAirTraffic:)), mtm)
+        };
+        routes_button.setFrame(rect(WIDTH - 2.0 * LEFT - 170.0, 186.0, 170.0, 28.0));
+        links.addSubview(&routes_button);
         // Cra's own (GitHub #532), off as in Cra.
         links.addSubview(&heading(mtm, "New Tabs", 300.0));
         links.addSubview(&checkbox(mtm, "Open background tabs below the current tab", settings.background_tabs_below_current, Switch::BackgroundTabsBelow as isize, target, sel!(settingsToggle:), 328.0));
@@ -446,7 +459,7 @@ impl AppDelegate {
         imp.addSubview(&import_status);
         let choices = [true, true, true, true, true, true, true];
         self.ivars().settings_ui.choices.set(choices);
-        imp.addSubview(&checkbox(mtm, "Spaces, pinned tabs, folders and favorites", choices[0], IMPORT_SPACES, target, sel!(settingsImportChoice:), 88.0));
+        imp.addSubview(&checkbox(mtm, "Spaces, pinned tabs, folders, favorites and link routes", choices[0], IMPORT_SPACES, target, sel!(settingsImportChoice:), 88.0));
         let today_box = checkbox(mtm, "Today's tabs", choices[1], IMPORT_TODAY, target, sel!(settingsImportChoice:), 114.0);
         today_box.setFrame(rect(LEFT + 20.0, 114.0, WIDTH - 2.0 * LEFT - 20.0, 22.0));
         imp.addSubview(&today_box);
@@ -480,6 +493,7 @@ impl AppDelegate {
             keep_active_detail,
             keywords,
             keywords_scroll,
+            from_apps: from_apps.clone(),
         });
         self.refresh_logins();
         self.refresh_search_pane();
@@ -496,6 +510,14 @@ impl AppDelegate {
         let Some(engine) = usize::try_from(index).ok().and_then(|i| ENGINES.get(i)) else { return };
         self.ivars().settings.borrow_mut().search_engine = *engine;
         self.save_settings();
+    }
+
+    /// The Links pane's "Links from Other Apps" popup, after the default changed elsewhere.
+    pub(crate) fn refresh_links_from_apps(&self) {
+        let choice = default_browser::link_choice(&self.ivars().settings.borrow());
+        if let Some(v) = self.ivars().settings_ui.views.borrow().as_ref() {
+            v.from_apps.selectItemAtIndex(choice as isize);
+        }
     }
 
     /// Settings ▸ Links ▸ "Links from Other Apps".
@@ -671,6 +693,20 @@ impl AppDelegate {
                     let mut arch = self.ivars().archive.borrow_mut();
                     self.with_doc(|d| import::apply(d, &mut arch, &plan, ImportChoice { today: spaces && today, archive }, Timestamp::now()))
                 };
+                // Air Traffic Control comes with the spaces it routes to: Arc's routes replace
+                // these, as in Cra, and a space Arc named goes to the one made for it.
+                if spaces && let Some(routing) = &plan.routing {
+                    let (default, routes) = self.with_doc(|d| routing.resolved(|t| r.space_called(d, t)));
+                    let n = routes.len();
+                    {
+                        let mut s = self.ivars().settings.borrow_mut();
+                        s.default_link_destination = default;
+                        s.link_routes = routes;
+                    }
+                    self.save_settings();
+                    self.refresh_links_from_apps();
+                    lines.push(format!("{n} Air Traffic Control {}.", plural(n, "route", "routes")));
+                }
                 if spaces {
                     lines.push(format!(
                         "{} {} with {} {} and {} {}.",

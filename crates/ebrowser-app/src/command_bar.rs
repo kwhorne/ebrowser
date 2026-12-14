@@ -738,7 +738,18 @@ impl AppDelegate {
         match (mode, self.ivars().selected.get()) {
             (BarMode::CurrentTab, Some(tab)) => self.navigate(tab, url),
             (BarMode::Split, Some(_)) => self.open_in_new_pane(url),
-            _ => self.open_tab(url),
+            _ => {
+                // Air Traffic Control for ⌘T (Arc 1.173): a route to a space opens the new tab
+                // there, and the window goes along.
+                let routed = self.ivars().settings.borrow().space_for_typed_url(url);
+                if let Some(space) = routed
+                    && self.ivars().space.get() != Some(space)
+                    && self.with_doc(|d| d.space(space).is_some())
+                {
+                    self.focus_space(space);
+                }
+                self.open_tab(url)
+            }
         }
     }
 

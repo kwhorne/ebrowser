@@ -5,6 +5,7 @@ use std::cell::RefCell;
 
 use ebrowser_core::palette::{Rgba, gradient};
 use objc2::rc::Retained;
+use objc2_app_kit::NSUserInterfaceItemIdentification;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
@@ -487,6 +488,12 @@ pub fn mark_item(item: &NSMenuItem, mark: &str) {
 }
 
 pub fn mark_control(control: &objc2_app_kit::NSControl, mark: &str) {
+    // A pop-up button's cell hands `representedObject` to the item chosen, so the mark would
+    // follow the choice: it goes on the button itself.
+    if control.downcast_ref::<objc2_app_kit::NSPopUpButton>().is_some() {
+        control.setIdentifier(Some(&NSString::from_str(mark)));
+        return;
+    }
     if let Some(cell) = control.cell() {
         unsafe { cell.setRepresentedObject(Some(&NSString::from_str(mark))) };
     }
@@ -494,6 +501,9 @@ pub fn mark_control(control: &objc2_app_kit::NSControl, mark: &str) {
 
 /// The mark of a menu item or control, as `mark_item` or `mark_control` put it.
 pub fn mark_of(sender: &AnyObject) -> Option<String> {
+    if let Some(popup) = sender.downcast_ref::<objc2_app_kit::NSPopUpButton>() {
+        return popup.identifier().map(|s| s.to_string());
+    }
     let object = if let Some(item) = sender.downcast_ref::<NSMenuItem>() {
         item.representedObject()
     } else if let Some(control) = sender.downcast_ref::<objc2_app_kit::NSControl>() {

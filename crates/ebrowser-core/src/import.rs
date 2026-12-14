@@ -68,6 +68,10 @@ pub struct ImportedArchiveEntry {
 pub struct ImportPlan {
     pub spaces: Vec<ImportedSpace>,
     pub archive: Vec<ImportedArchiveEntry>,
+    /// Arc's Air Traffic Control, when its StorableLinkRouting.json was there.
+    pub routing: Option<crate::link_routing::ImportedRouting>,
+    /// Arc's space ids to their titles, for its routes.
+    pub space_titles: HashMap<String, String>,
 }
 
 /// What a plan holds, for Settings to show before it is applied.
@@ -261,7 +265,9 @@ impl Converter<'_> {
 pub fn arc_plan_from(dir: &Path) -> Result<ImportPlan, ImportError> {
     let sidebar = std::fs::read(dir.join("StorableSidebar.json")).map_err(|_| ImportError::NotFound)?;
     let archive = std::fs::read(dir.join("StorableArchiveItems.json")).ok();
-    arc_plan(&sidebar, archive.as_deref())
+    let mut plan = arc_plan(&sidebar, archive.as_deref())?;
+    plan.routing = std::fs::read(dir.join("StorableLinkRouting.json")).ok().and_then(|j| crate::link_routing::arc_routing(&j, &plan.space_titles));
+    Ok(plan)
 }
 
 /// The plan from a StorableSidebar.json's contents and a StorableArchiveItems.json's.
@@ -302,6 +308,7 @@ pub fn arc_plan(sidebar: &[u8], archive: Option<&[u8]>) -> Result<ImportPlan, Im
     for (sid, space) in pairs(main.get("spaces")) {
         let title = string(space.get("title")).unwrap_or_else(|| "Space".into());
         space_titles.insert(sid.clone(), title.clone());
+        plan.space_titles.insert(sid.clone(), title.clone());
         let icon = space_icon(obj(space.get("customInfo")).and_then(|c| obj(c.get("iconType"))));
         let (mut pinned_id, mut today_id) = (None, None);
         if let Some(ids) = space.get("containerIDs").and_then(Value::as_array) {
@@ -514,12 +521,22 @@ fn theme_variant(v: &Map<String, Value>, appearance: &str, wt: &Map<String, Valu
 
 // MARK: - Applying
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportResult {
     pub spaces: usize,
     pub tabs: usize,
     pub folders: usize,
     pub archived: usize,
+    /// The spaces made, by Arc's title lowercased.
+    pub spaces_by_title: HashMap<String, Id>,
+}
+
+impl ImportResult {
+    /// The space Arc called `title`: the one made for it, else one already called that.
+    pub fn space_called(&self, doc: &SidebarDocument, title: &str) -> Option<Id> {
+        let t = title.to_lowercase();
+        self.spaces_by_title.get(&t).copied().or_else(|| doc.spaces.iter().find(|s| s.title.to_lowercase() == t).map(|s| s.id))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -541,6 +558,7 @@ pub fn apply(doc: &mut SidebarDocument, archive: &mut crate::archive::Archive, p
             s.symbol = sp.symbol.clone();
         }
         imported.entry(sp.title.to_lowercase()).or_insert(space);
+        result.spaces_by_title.entry(sp.title.to_lowercase()).or_insert(space);
         result.spaces += 1;
         let Some(s) = doc.space(space).cloned() else { continue };
         insert(doc, &sp.favorites, s.favorites_container_id, true, now, &mut result);

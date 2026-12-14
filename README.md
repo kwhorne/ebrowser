@@ -392,8 +392,8 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       one space
 - [x] Default browser: the bundle takes http and https links; Settings ▸ General ▸ Make Default
       asks macOS (it confirms with you), as Cra does, and says who opens links now. Links from
-      other apps go where Air Traffic Control says: settings.json's routes, else Settings ▸ Links
-      ▸ "Links from Other Apps" (a Little Window, as in Arc, or a new tab). Links that start the
+      other apps go where Air Traffic Control says: its routes, else Settings ▸ Links ▸ "Links
+      from Other Apps" (a Little Window, as in Arc, or a new tab). Links that start the
       app wait for its window. From outside, only web pages and files of the kinds Info.plist
       lists open: HTML and XHTML pages, and PDFs as an alternative to Preview (as in Cra). A file
       loads with read access to its folder, so what is saved next to it comes too; WebKit still
@@ -410,8 +410,15 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       lists every account saved for it, newest first, the one whose user is typed (else the newest)
       chosen; only the account chosen when Fill is pressed has its password read. (Cra uses
       Chromium's own list under the field; WebKit has none.)
-- [ ] Passwords: passkeys; import from Chrome, Safari, Firefox, Dia; Arc's Air Traffic Control
-      routes and profiles
+- [x] Air Traffic Control (Cra's AirTrafficControlView and LinkRouting): Settings ▸ Links ▸ Air
+      Traffic Control… is Arc's sheet, New Route over the routes ("🔗 URL [Contains | Is equal
+      to] [text] ⊖" and "↳ Open in [Most Recent Space | a space | Little Window]", a Little
+      Window naming its space below) and Default under them; checked in order, the first match
+      wins. A URL typed in ⌘T that a route sends to a space opens there and the window follows
+      (Arc 1.173); a new tab a page's link opens goes to its route's space too (Cra #868, the
+      first address only). Import from Arc brings StorableLinkRouting.json with the spaces, its
+      routes to a space going to the one made for it
+- [ ] Passwords: passkeys; import from Chrome, Safari, Firefox, Dia; Arc's profiles
 - [x] Profiles (Arc's, after Cra's pane and WebKitStores): each profile's pages keep their cookies,
       site storage and cache in a WebKit store of their own (Default keeps WebKit's default one,
       where Arc's cookies went); Settings ▸ Profiles lists them with how many spaces use each,

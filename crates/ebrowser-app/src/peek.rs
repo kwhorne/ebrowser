@@ -464,24 +464,28 @@ impl AppDelegate {
         // ⌘-clicked, the link opens behind the page, as Chromium does in Arc and Cra; ⇧⌘ in front.
         let behind = clicked && command && !shift;
         let source = self.tab_of_page(web_view);
-        self.open_popup_tab(configuration, source, behind)
+        // Air Traffic Control (Cra #868): a link to an address a route sends to another space
+        // opens there, at the top of its Today, and the window follows it unless it opens behind.
+        let current = source.and_then(|s| self.with_doc(|d| d.space_of_item(s))).or(self.ivars().space.get());
+        let routed = settings.space_for_link_url(&url, current, |id| self.with_doc(|d| d.space(id).is_some()));
+        self.open_popup_tab(configuration, source, behind, routed)
     }
 
     /// A tab for a page WebKit opens, at the top of the focused space's Today: shown, or left
     /// behind unread. It remembers the tab whose link opened it (Arc's referrerID), so a close
     /// hands over between the two (Cra's CloseSuccessor).
-    fn open_popup_tab(&self, configuration: &WKWebViewConfiguration, source: Option<Id>, behind: bool) -> Option<Retained<WKWebView>> {
+    fn open_popup_tab(&self, configuration: &WKWebViewConfiguration, source: Option<Id>, behind: bool, routed: Option<Id>) -> Option<Retained<WKWebView>> {
         let mtm = self.mtm();
         let page = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, configuration) };
         unsafe { page.setAllowsBackForwardNavigationGestures(true) };
-        let space = source.and_then(|s| self.with_doc(|d| d.space_of_item(s)));
+        let space = routed.or_else(|| source.and_then(|s| self.with_doc(|d| d.space_of_item(s))));
         // Cra's LinkTabPlacement: in front of the page right below its source, behind it only
         // with "Open background tabs below the current tab" on, else in the source's Tidy Tabs group.
         let (below_current, at_top) = {
             let s = self.ivars().settings.borrow();
             (s.background_tabs_below_current, s.new_tabs_at_top)
         };
-        let slot = source.and_then(|src| {
+        let slot = source.filter(|_| routed.is_none()).and_then(|src| {
             self.with_doc(|d| {
                 let today = space.and_then(|sp| d.spaces.iter().find(|x| x.id == sp)).map(|x| x.today_container_id);
                 let slots = ebrowser_core::link_tab_placement::popup_slots(behind, below_current);
@@ -514,6 +518,11 @@ impl AppDelegate {
         if behind {
             self.reload_sidebar();
         } else {
+            if let Some(space) = routed
+                && self.ivars().space.get() != Some(space)
+            {
+                self.focus_space(space);
+            }
             self.select(id);
         }
         Some(page)

@@ -309,6 +309,7 @@ dependencies = [
  "chrono",
  "core-foundation",
  "ebrowser-core",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",

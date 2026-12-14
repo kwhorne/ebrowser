@@ -388,6 +388,10 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
 - [ ] Settings: Cra's Shortcuts, Icon, Advanced, Privacy and Extensions panes
 - [ ] Easels, Boosts, ...
 - [x] App bundle (`.app`), signed with a Developer ID, notarized and stapled (see Building)
-- [ ] Icons are decoded with NSImage in the app process, which has no sandbox; WebKit decodes the
-      same formats in its sandboxed web process. A sandboxed decoder (an XPC service) would close
-      that gap
+- [x] Icons from the web are decoded in a sandbox: the app starts itself again as a helper
+      (`--icon-decoder`), which decodes one tiny PNG, GIF, ICO, JPEG and SVG so ImageIO has its
+      decoders loaded, then shuts itself into a sandbox that denies everything (no files, no
+      network, no other processes) and turns the bytes it is sent into PNGs. Only a PNG comes
+      back; a helper that dies is replaced, and one stuck on an icon for 5 s is killed and the
+      icon skipped. Pictures you choose yourself for a space or an icon are still decoded in the
+      app

@@ -35,6 +35,7 @@ mod suggest;
 mod page_dialogs;
 mod downloads;
 mod profiles;
+mod icon_sandbox;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -2718,6 +2719,10 @@ fn load(page: &WKWebView, url: &str) {
 }
 
 fn main() {
+    // Started again as the icon decoder: decodes in its sandbox and never comes back.
+    if std::env::args().nth(1).as_deref() == Some(icon_sandbox::FLAG) {
+        icon_sandbox::run_helper();
+    }
     let mtm = MainThreadMarker::new().expect("ebrowser starts on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);

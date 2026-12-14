@@ -24,5 +24,6 @@ security-framework = "3.7.0"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 url = "2"
 zeroize = "1"
+libc = "0.2"
 core-foundation = "0.10"
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAPublicDefines", "LAError"] }

@@ -153,10 +153,31 @@ impl FaviconCache {
     }
 }
 
-/// An image's bytes as a PNG at most `STORED_SIDE` wide, from its largest bitmap (an .ico holds
-/// several), or None when it isn't one AppKit draws. Runs on worker threads: the image and the
-/// bitmap context are its own, which AppKit allows off the main thread.
+/// An icon from the web as a PNG, decoded in the sandboxed helper (icon_sandbox). Tests decode
+/// in their own process.
 pub fn png(data: &[u8]) -> Option<Vec<u8>> {
+    if cfg!(test) { png_in_process(data) } else { crate::icon_sandbox::decode(data) }
+}
+
+/// Whether `data` starts as a PNG does.
+pub fn is_png(data: &[u8]) -> bool {
+    data.starts_with(b"\x89PNG\r\n\x1a\n")
+}
+
+/// One tiny image of each format the helper decodes, so ImageIO loads its decoders before the
+/// sandbox closes: PNG, GIF, ICO, JPEG, SVG.
+pub const WARM_UP: [&[u8]; 5] = [
+    include_bytes!("../warmup/1.png"),
+    include_bytes!("../warmup/1.gif"),
+    include_bytes!("../warmup/1.ico"),
+    include_bytes!("../warmup/1.jpg"),
+    include_bytes!("../warmup/1.svg"),
+];
+
+/// An image's bytes as a PNG at most `STORED_SIDE` wide, from its largest bitmap (an .ico holds
+/// several), or None when it isn't one AppKit draws. Runs in the sandboxed helper, on its own
+/// thread: the image and the bitmap context are its own.
+pub fn png_in_process(data: &[u8]) -> Option<Vec<u8>> {
     let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(data))?;
     let size = image.size();
     if size.width <= 0.0 || size.height <= 0.0 {

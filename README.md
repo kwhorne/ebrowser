@@ -94,7 +94,14 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       from Favorites, which puts it in Pinned;
       auto-archive of idle Today tabs per profile at launch and when the app becomes active
 - [x] App remembers its window frame, focused space and selected tab across launches
-- [ ] `keybindings.json` and the other fixtures
+- [x] Settings ▸ Shortcuts and `keybindings.json` (Cra's KeyBindingRegistry, ShortcutsPane,
+      KeyChord, ShortcutSearch): every menu bar command with its key, searched by name or by a key
+      typed out ("command e", "⇧⌘T"), changed ones first; click a key and press the new one (⌫
+      none, Esc stops; a bare letter isn't taken), a key another command holds is named in red,
+      Reset gives back the menu's own. keybindings.json holds only the changes, in Cra's format
+      (its per-chord priority is read past), and the menus take them at once
+- [ ] Shortcuts: Cra's priorities over a page's own keys, a second key per command, and keys for
+      commands with no menu item (Next Tab ⌥⌘↓ and the like)
 - [x] The tab shown after a close, as Cra's CloseSuccessor (#105, #1443; Arc 1.177, Dia 1.60): a
       Today tab hands over to the first tab a link in it opened, else to the tab whose link opened
       it (each only as a Today row in sight with its page), then back through the tabs the window
@@ -451,7 +458,7 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       it would open in, and once there is a profile besides Default its strip names that
       profile before the address. Not yet: moving a page to a space on another profile
       keeps its first profile's sign-ins (Cra's LittleProfileChange)
-- [ ] Settings: Cra's Shortcuts, Icon, Advanced, Privacy and Extensions panes
+- [ ] Settings: Cra's Icon, Advanced and Privacy panes
 - [ ] Easels, Boosts, ...
 - [x] App bundle (`.app`), signed with a Developer ID, notarized and stapled (see Building)
 - [x] Icons from the web are decoded in a sandbox: the app starts itself again as a helper

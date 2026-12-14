@@ -110,6 +110,9 @@ pub struct SettingsViews {
     pub keep_active_detail: Retained<NSTextField>,
     /// Settings ▸ Search's list of keywords.
     pub keywords: Retained<FlippedView>,
+    /// Settings ▸ Shortcuts' list and its scroll view.
+    pub shortcuts: Retained<FlippedView>,
+    pub shortcuts_scroll: Retained<NSScrollView>,
     pub keywords_scroll: Retained<NSScrollView>,
     /// Settings ▸ Links ▸ "Links from Other Apps".
     from_apps: Retained<NSPopUpButton>,
@@ -583,6 +586,8 @@ impl AppDelegate {
         scroll.setDocumentView(Some(&list));
         pw.addSubview(&scroll);
         add_tab(mtm, &tabs, "Passwords", &pw);
+        let (shortcut_pane, shortcuts, shortcuts_scroll) = self.shortcuts_pane(target);
+        add_tab(mtm, &tabs, "Shortcuts", &shortcut_pane);
 
         // Import (Cra's import sheet: Arc, the Chromium browsers, Firefox, Safari's export, a
         // bookmarks file)
@@ -658,11 +663,14 @@ impl AppDelegate {
             default_button,
             keep_active_detail,
             keywords,
+            shortcuts,
+            shortcuts_scroll,
             keywords_scroll,
             from_apps: from_apps.clone(),
         });
         self.refresh_logins();
         self.refresh_search_pane();
+        self.refresh_shortcuts_pane();
         self.refresh_default_browser();
         self.scan_arc();
         window.makeKeyAndOrderFront(None);

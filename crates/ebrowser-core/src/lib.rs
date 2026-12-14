@@ -19,6 +19,7 @@ pub mod full_screen;
 pub mod icon_picker;
 pub mod import;
 pub mod keep_active;
+pub mod key_bindings;
 pub mod library;
 pub mod link_drop;
 pub mod link_routing;

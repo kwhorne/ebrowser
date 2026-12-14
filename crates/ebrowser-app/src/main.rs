@@ -6,6 +6,7 @@
 
 mod air_traffic;
 mod picks;
+mod shortcuts;
 mod command_bar;
 mod cookies;
 mod favicons;
@@ -179,6 +180,8 @@ struct Ivars {
     folder_glyphs: RefCell<std::collections::HashMap<Id, bool>>,
     /// Tabs picked with ⌘/⇧-click (Cra's multiSelection).
     picks: RefCell<ebrowser_core::picks::Picks>,
+    /// Settings ▸ Shortcuts: the menu bar's commands and keybindings.json.
+    shortcuts: shortcuts::ShortcutState,
     /// Each folder row's glyph as last built, to redraw it in place.
     folder_glyph_views: RefCell<std::collections::HashMap<Id, Retained<folder_glyph::FolderGlyph>>>,
     logins: passwords::LoginIvars,
@@ -659,6 +662,21 @@ define_class!(
                 }
                 None => {}
             }
+        }
+
+        #[unsafe(method(settingsShortcutSearch:))]
+        fn settings_shortcut_search(&self, sender: &objc2_app_kit::NSSearchField) {
+            self.shortcut_search(&sender.stringValue().to_string());
+        }
+
+        #[unsafe(method(settingsRecordShortcut:))]
+        fn settings_record_shortcut(&self, sender: &AnyObject) {
+            self.record_shortcut(sender);
+        }
+
+        #[unsafe(method(settingsResetShortcut:))]
+        fn settings_reset_shortcut(&self, sender: &AnyObject) {
+            self.reset_shortcut(sender);
         }
 
         #[unsafe(method(copyPickedLinks:))]
@@ -2826,6 +2844,7 @@ impl AppDelegate {
 
         let app = NSApplication::sharedApplication(mtm);
         app.setMainMenu(Some(&bar));
+        self.load_shortcuts(&bar);
         app.setWindowsMenu(Some(&window_menu));
     }
 
@@ -2839,7 +2858,7 @@ impl AppDelegate {
 
 /// A data-folder file, or what `fresh` makes when there is none or it can't be read (it is then
 /// set aside, never overwritten). True when it was made fresh.
-fn load_file<T: serde::de::DeserializeOwned>(path: &std::path::Path, fresh: impl FnOnce() -> T) -> (T, bool) {
+pub(crate) fn load_file<T: serde::de::DeserializeOwned>(path: &std::path::Path, fresh: impl FnOnce() -> T) -> (T, bool) {
     match store::load(path, fresh) {
         Ok(Loaded::Read(v)) => (v, false),
         Ok(Loaded::Fresh(v)) => (v, true),

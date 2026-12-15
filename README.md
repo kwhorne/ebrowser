@@ -559,9 +559,16 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
 - [x] Automatic Picture in Picture: a video playing in a tab you leave goes into its own window
       (Settings ▸ Tabs, per site in the site menu; a space switch only with "Also when you switch
       spaces"), and comes home when its tab is shown again
+- [x] My filters (Settings ▸ Privacy ▸ Custom filters): the person's own rules in Adblock syntax,
+      saved with Save Changes and counted under the field, blocking from the pages' next load
+      whether or not the built-in lists are on ("Use my filters"): domains and `||host^` (with
+      `$third-party`/`$first-party`), address patterns and `/regex/`, `@@` exceptions and
+      `@@||site^$document`, `##selector` hiding on named sites (`~site` left out) or everywhere;
+      rules with other options, `#@#`, scriptlets and procedural selectors are left out
+      (`my_filters`)
 - [ ] Settings: Strict blocking and Advanced… block lists (EasyList, EasyPrivacy and Cra's catalogue
       are downloaded: not yet decided), Standard's YouTube rules (fetched from uBlock Origin's
-      lists), My filters, cookie banners, fingerprinting protection; DNS over HTTPS, Translation,
+      lists), cookie banners, fingerprinting protection; DNS over HTTPS, Translation,
       Keep in the menu bar, Cra's composed icons. The site menu's Arc parts: Share, Capture, New
       Boost and extension tiles
 - [ ] Easels, Boosts, ...

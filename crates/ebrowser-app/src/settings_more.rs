@@ -37,6 +37,15 @@ fn text(mtm: objc2::MainThreadMarker, s: &str, x: f64, y: f64, w: f64) -> Retain
     l.into_super().into_super()
 }
 
+/// The line under My filters: how many of its lines work.
+fn rule_count(text: &str) -> String {
+    match ebrowser_core::my_filters::count(text) {
+        0 => "No rules".to_string(),
+        1 => "1 rule".to_string(),
+        n => format!("{n} rules"),
+    }
+}
+
 fn button(mtm: objc2::MainThreadMarker, title: &str, target: &AnyObject, action: objc2::runtime::Sel, x: f64, y: f64, w: f64) -> Retained<NSButton> {
     let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(target), Some(action), mtm) };
     b.setFrame(rect(x, y, w, 32.0));
@@ -111,7 +120,45 @@ impl AppDelegate {
         pane.addSubview(&heading(mtm, "Content blocking", 340.0));
         pane.addSubview(&checkbox(mtm, "Block ads and trackers", s.block_ads_and_trackers(), Switch::BlockAdsAndTrackers as isize, target, sel!(settingsToggle:), 368.0));
         pane.addSubview(&note(mtm, "Requests to known ad and tracker domains are cancelled, unless the domain belongs to the site you’re on. The lists come with ebrowser; nothing is downloaded. To let one site load everything, choose View ▸ Ad Blocking on This Site and reload the page.", 392.0, 52.0));
+
+        // Cra's Custom filters: the person's own rules (ebrowser_core::my_filters).
+        pane.addSubview(&heading(mtm, "Custom filters", 456.0));
+        pane.addSubview(&checkbox(mtm, "Use my filters", s.personal_filters_enabled, Switch::PersonalFilters as isize, target, sel!(settingsToggle:), 484.0));
+        pane.addSubview(&note(mtm, "One domain, network rule, exception or element filter per line. To allow network requests on a site, enter @@||example.org^$document.", 506.0, 34.0));
+        let scroll = objc2_app_kit::NSScrollView::initWithFrame(objc2_app_kit::NSScrollView::alloc(mtm), rect(LEFT, 544.0, WIDTH - 40.0 - 2.0 * LEFT, 72.0));
+        scroll.setHasVerticalScroller(true);
+        scroll.setBorderType(objc2_app_kit::NSBorderType::BezelBorder);
+        let size = scroll.contentSize();
+        let editor = objc2_app_kit::NSTextView::initWithFrame(objc2_app_kit::NSTextView::alloc(mtm), rect(0.0, 0.0, size.width, size.height));
+        editor.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(12.0, 0.0)));
+        editor.setRichText(false);
+        editor.setAutomaticQuoteSubstitutionEnabled(false);
+        editor.setAutomaticDashSubstitutionEnabled(false);
+        editor.setAutomaticTextReplacementEnabled(false);
+        editor.setAutomaticSpellingCorrectionEnabled(false);
+        editor.setString(&NSString::from_str(s.personal_block_filters.as_deref().unwrap_or("")));
+        objc2_app_kit::NSAccessibility::setAccessibilityLabel(&*editor, Some(&NSString::from_str("Custom filters")));
+        editor.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable);
+        scroll.setDocumentView(Some(&editor));
+        pane.addSubview(&scroll);
+        let count = label(mtm, &rule_count(s.personal_block_filters.as_deref().unwrap_or("")), &NSFont::systemFontOfSize(12.0), &NSColor::secondaryLabelColor());
+        count.setFrame(rect(LEFT, 628.0, 300.0, 18.0));
+        pane.addSubview(&count);
+        pane.addSubview(&button(mtm, "Save Changes", target, sel!(settingsSaveFilters:), WIDTH - 40.0 - LEFT - 140.0, 620.0, 140.0));
+        *self.ivars().filter_views.borrow_mut() = Some((editor, count));
         pane
+    }
+
+    /// My filters' Save Changes: the text kept (nothing for only blank lines), the count shown
+    /// again, and the pages block with it from their next load.
+    pub(crate) fn settings_save_filters(&self) {
+        let Some((editor, count)) = self.ivars().filter_views.borrow().clone() else { return };
+        let text = editor.string().to_string();
+        let kept = if text.trim().is_empty() { None } else { Some(text) };
+        count.setStringValue(&NSString::from_str(&rule_count(kept.as_deref().unwrap_or(""))));
+        self.ivars().settings.borrow_mut().personal_block_filters = kept;
+        self.save_settings();
+        self.update_content_blocking();
     }
 
     pub(crate) fn icon_pane(&self, target: &AnyObject) -> Retained<FlippedView> {

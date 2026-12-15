@@ -86,10 +86,19 @@ fn escape(text: &str) -> String {
 /// reads as the page's own host), and a tab's own page and a pop-up's page always load. A big
 /// selection is split so each list stays under `max_rules`; none when there is nothing to block.
 pub fn lists(domains: &[String], paused: &[String], max_rules: usize) -> Vec<String> {
-    if domains.is_empty() {
+    lists_with(domains, &[], paused, max_rules)
+}
+
+/// `lists`, with My filters: their blocks join the domains' (and are split with them), their
+/// exceptions and hidden elements come after every block, before the paused sites and page loads.
+pub fn lists_with(domains: &[String], own: &[crate::my_filters::Rule], paused: &[String], max_rules: usize) -> Vec<String> {
+    use crate::my_filters::Rule;
+    let own_blocks: Vec<serde_json::Value> = own.iter().filter(|r| matches!(r, Rule::Block(_))).map(|r| r.json().clone()).collect();
+    let own_after: Vec<serde_json::Value> = own.iter().filter(|r| !matches!(r, Rule::Block(_))).map(|r| r.json().clone()).collect();
+    if domains.is_empty() && own.is_empty() {
         return Vec::new();
     }
-    let mut after: Vec<serde_json::Value> = Vec::new();
+    let mut after: Vec<serde_json::Value> = own_after;
     if !paused.is_empty() {
         after.push(serde_json::json!({
             "trigger": {"url-filter": ".*", "if-domain": paused},
@@ -105,18 +114,24 @@ pub fn lists(domains: &[String], paused: &[String], max_rules: usize) -> Vec<Str
         "action": {"type": "ignore-previous-rules"},
     }));
     let room = max_rules.saturating_sub(after.len()).max(1);
-    domains
+    let blocks: Vec<serde_json::Value> = domains
+        .iter()
+        .map(|d| {
+            serde_json::json!({
+                "trigger": {"url-filter": host_pattern(d), "load-type": ["third-party"]},
+                "action": {"type": "block"},
+            })
+        })
+        .chain(own_blocks)
+        .collect();
+    if blocks.is_empty() {
+        // Only exceptions and hidden elements: one list.
+        return vec![serde_json::Value::Array(after).to_string()];
+    }
+    blocks
         .chunks(room)
         .map(|chunk| {
-            let mut rules: Vec<serde_json::Value> = chunk
-                .iter()
-                .map(|d| {
-                    serde_json::json!({
-                        "trigger": {"url-filter": host_pattern(d), "load-type": ["third-party"]},
-                        "action": {"type": "block"},
-                    })
-                })
-                .collect();
+            let mut rules = chunk.to_vec();
             rules.extend(after.iter().cloned());
             serde_json::Value::Array(rules).to_string()
         })
@@ -174,6 +189,19 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn my_filters_join_the_lists_blocks_first_then_exceptions_and_hiding() {
+        let own = crate::my_filters::rules("own.test\n@@||ok.test^\n##.ad\n");
+        let json = lists_with(&["ads.test".to_string()], &own, &[], 100);
+        assert_eq!(json.len(), 1);
+        let v: serde_json::Value = serde_json::from_str(&json[0]).unwrap();
+        let kinds: Vec<&str> = v.as_array().unwrap().iter().map(|r| r["action"]["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["block", "block", "ignore-previous-rules", "css-display-none", "ignore-previous-rules", "ignore-previous-rules"]);
+        // Own filters alone make a list; nothing at all makes none.
+        assert_eq!(lists_with(&[], &crate::my_filters::rules("##.ad"), &[], 100).len(), 1);
+        assert!(lists_with(&[], &[], &[], 100).is_empty());
+    }
+
     use super::*;
 
     #[test]

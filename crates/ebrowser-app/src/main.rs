@@ -214,6 +214,8 @@ struct Ivars {
     find: find_bar::FindIvars,
     switcher: tab_switcher::SwitcherIvars,
     icon_views: RefCell<Option<(Retained<objc2_app_kit::NSImageView>, Retained<NSButton>)>>,
+    /// Settings ▸ Privacy's My filters: the text and the line that counts its rules.
+    filter_views: RefCell<Option<(Retained<NSTextView>, Retained<NSTextField>)>>,
     /// Rows dragged in the sidebar and its edge dragged to resize it.
     drag: drag::DragIvars,
     split: split::SplitIvars,
@@ -1250,6 +1252,12 @@ define_class!(
         #[unsafe(method(settingsExportBookmarks:))]
         fn settings_export_bookmarks_action(&self, _sender: Option<&AnyObject>) {
             self.settings_export_bookmarks();
+        }
+
+        /// Settings ▸ Privacy ▸ My filters' Save Changes.
+        #[unsafe(method(settingsSaveFilters:))]
+        fn settings_save_filters_action(&self, _sender: Option<&AnyObject>) {
+            self.settings_save_filters();
         }
 
         #[unsafe(method(settingsIconChoose:))]

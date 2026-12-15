@@ -64,10 +64,11 @@ pub enum Switch {
     SplitStacks = 25,
     BlockAdsAndTrackers = 26,
     LittleShortcutEverywhere = 27,
+    PersonalFilters = 28,
 }
 
 impl Switch {
-    const ALL: [Switch; 27] = [
+    const ALL: [Switch; 28] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -95,6 +96,7 @@ impl Switch {
         Switch::SplitStacks,
         Switch::BlockAdsAndTrackers,
         Switch::LittleShortcutEverywhere,
+        Switch::PersonalFilters,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -811,6 +813,7 @@ impl AppDelegate {
                 Switch::SplitStacks => s.split_stacks = on,
                 Switch::BlockAdsAndTrackers => s.set_block_ads_and_trackers(on),
                 Switch::LittleShortcutEverywhere => s.little_window_shortcut_everywhere = on,
+                Switch::PersonalFilters => s.personal_filters_enabled = on,
                 Switch::SidebarOnRight => {
                     s.sidebar_side = if on { ebrowser_core::settings::SidebarSide::Right } else { ebrowser_core::settings::SidebarSide::Left }
                 }
@@ -824,7 +827,7 @@ impl AppDelegate {
         if switch == Switch::LittleShortcutEverywhere {
             crate::global_hotkey::set(on);
         }
-        if switch == Switch::BlockAdsAndTrackers {
+        if matches!(switch, Switch::BlockAdsAndTrackers | Switch::PersonalFilters) {
             // Open pages block, or stop, from their next load.
             self.update_content_blocking();
         }

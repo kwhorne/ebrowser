@@ -61,11 +61,12 @@ impl AppDelegate {
     pub(crate) fn update_content_blocking(&self) {
         let generation = self.ivars().blocking.generation.get() + 1;
         self.ivars().blocking.generation.set(generation);
-        let (on, paused) = {
+        let (on, paused, own) = {
             let s = self.ivars().settings.borrow();
-            (s.built_in_lists(), s.paused_hosts())
+            let own = if s.personal_filters_enabled { s.personal_block_filters.clone().unwrap_or_default() } else { String::new() };
+            (s.built_in_lists(), s.paused_hosts(), own)
         };
-        if on.is_empty() {
+        if on.is_empty() && ebrowser_core::my_filters::count(&own) == 0 {
             self.ivars().blocking.ids.borrow_mut().clear();
             self.install_rule_lists(Vec::new());
             self.keep_rule_lists(&[]);
@@ -78,8 +79,10 @@ impl AppDelegate {
                 lists.push(extra.split(',').map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect());
             }
             let domains = content_blocking::merged(&lists);
-            let json = content_blocking::lists(&domains, &paused, MAX_RULES_PER_LIST);
-            let count = domains.len();
+            // My filters, after the lists' domains (Settings ▸ Privacy ▸ Custom filters).
+            let own = ebrowser_core::my_filters::rules(&own);
+            let json = content_blocking::lists_with(&domains, &own, &paused, MAX_RULES_PER_LIST);
+            let count = domains.len() + own.len();
             work::on_main(move |app| app.rule_lists_written(generation, json, count));
         });
     }
@@ -93,7 +96,7 @@ impl AppDelegate {
         if *self.ivars().blocking.ids.borrow() == ids && !self.ivars().blocking.lists.borrow().is_empty() {
             return;
         }
-        eprintln!("ebrowser: content blocking: {domains} domains in {} list(s)", ids.len());
+        eprintln!("ebrowser: content blocking: {domains} rules in {} list(s)", ids.len());
         *self.ivars().blocking.ids.borrow_mut() = ids;
         self.load_rule_lists(generation, items, 0, Vec::new());
     }

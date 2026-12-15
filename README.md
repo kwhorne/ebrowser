@@ -44,7 +44,7 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
     EBROWSER_NOTARY_PROFILE=<profile> scripts/bundle.sh --notarize
                                      # also notarized, stapled, and zipped for sharing
 
-- A release build for Apple silicon (no Intel), macOS 14 or later, bundle id `no.gets.ebrowser`.
+- A release build for Apple silicon (no Intel), macOS 14 or later, bundle id `no.wirelabs.ebrowser`.
 - Signed with the Developer ID in `scripts/bundle.sh` (override with `EBROWSER_SIGN_IDENTITY`;
   `-` signs ad hoc for this Mac only), with the hardened runtime and a timestamp.
 - Entitlements (`packaging/ebrowser.entitlements`): camera, microphone and location only, so web
@@ -526,7 +526,9 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       (Arc 1.173); a new tab a page's link opens goes to its route's space too (Cra #868, the
       first address only). Import from Arc brings StorableLinkRouting.json with the spaces, its
       routes to a space going to the one made for it
-- [ ] Passwords: passkeys; import from Dia
+- [ ] Passwords: passkeys (WKWebView needs Apple's managed entitlement
+      `com.apple.developer.web-browser.public-key-credential` and a Developer ID provisioning
+      profile for `no.wirelabs.ebrowser`: requested, waiting for Apple); import from Dia
 - [x] Profiles (Arc's, after Cra's pane and WebKitStores): each profile's pages keep their cookies,
       site storage and cache in a WebKit store of their own (Default keeps WebKit's default one,
       where Arc's cookies went); Settings ▸ Profiles lists them with how many spaces use each,

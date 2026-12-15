@@ -9,7 +9,7 @@
 #   EBROWSER_SIGN_IDENTITY   the signing identity (default below); "-" signs ad hoc, for this Mac only
 #   EBROWSER_NOTARY_PROFILE  a notarytool Keychain profile, made once with
 #                            xcrun notarytool store-credentials <name> --apple-id <id> --team-id <team>
-#   EBROWSER_BUNDLE_ID       default no.gets.ebrowser: changing it later makes macOS ask for the
+#   EBROWSER_BUNDLE_ID       default no.wirelabs.ebrowser: changing it later makes macOS ask for the
 #                            Keychain again and forget the app's privacy choices
 set -euo pipefail
 
@@ -17,7 +17,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 IDENTITY="${EBROWSER_SIGN_IDENTITY:-Developer ID Application: Knut Horne (52AT44QFCM)}"
-BUNDLE_ID="${EBROWSER_BUNDLE_ID:-no.gets.ebrowser}"
+BUNDLE_ID="${EBROWSER_BUNDLE_ID:-no.wirelabs.ebrowser}"
 MIN_MACOS=14.0
 NOTARIZE=0
 for arg in "$@"; do

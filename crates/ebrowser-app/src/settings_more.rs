@@ -77,22 +77,24 @@ impl AppDelegate {
         pane.addSubview(&checkbox(mtm, "Only this space’s tabs", s.command_bar_current_space_only, Switch::CommandBarCurrentSpaceOnly as isize, target, sel!(settingsToggle:), 192.0));
         pane.addSubview(&note(mtm, "The command bar finds open tabs in the space you’re in, not in all your spaces on its profile.", 216.0, 20.0));
 
-        pane.addSubview(&heading(mtm, "Opening", 260.0));
+        pane.addSubview(&heading(mtm, "Opening and quitting", 260.0));
         pane.addSubview(&checkbox(mtm, "Start on a new tab", s.start_on_new_tab, Switch::StartOnNewTab as isize, target, sel!(settingsToggle:), 288.0));
         pane.addSubview(&note(mtm, "When ebrowser opens, it starts on a new tab instead of the tab you used last.", 312.0, 20.0));
+        pane.addSubview(&checkbox(mtm, "Keep ebrowser in the menu bar", s.keep_in_menu_bar, Switch::KeepInMenuBar as isize, target, sel!(settingsToggle:), 340.0));
+        pane.addSubview(&note(mtm, "⌘Q closes ebrowser’s windows but leaves it running in the menu bar, so a Little Window opens at once. Quit it from the menu bar.", 364.0, 34.0));
 
-        pane.addSubview(&heading(mtm, "Your data", 356.0));
-        pane.addSubview(&text(mtm, "Export spaces and pinned tabs", LEFT, 386.0, full - 140.0));
-        pane.addSubview(&button(mtm, "Export…", target, sel!(settingsExportBookmarks:), WIDTH - LEFT - 150.0, 380.0, 110.0));
-        pane.addSubview(&note(mtm, "Every space’s favorites, pinned tabs and folders as a bookmarks file that Chrome, Safari, Firefox and other browsers can import.", 410.0, 34.0));
+        pane.addSubview(&heading(mtm, "Your data", 412.0));
+        pane.addSubview(&text(mtm, "Export spaces and pinned tabs", LEFT, 442.0, full - 140.0));
+        pane.addSubview(&button(mtm, "Export…", target, sel!(settingsExportBookmarks:), WIDTH - LEFT - 150.0, 436.0, 110.0));
+        pane.addSubview(&note(mtm, "Every space’s favorites, pinned tabs and folders as a bookmarks file that Chrome, Safari, Firefox and other browsers can import.", 466.0, 34.0));
 
-        pane.addSubview(&heading(mtm, "About", 464.0));
+        pane.addSubview(&heading(mtm, "About", 520.0));
         let version = label(mtm, &format!("ebrowser {}", env!("CARGO_PKG_VERSION")), &NSFont::boldSystemFontOfSize(14.0), &NSColor::labelColor());
-        version.setFrame(rect(LEFT, 492.0, full, 20.0));
+        version.setFrame(rect(LEFT, 548.0, full, 20.0));
         pane.addSubview(&version);
         let folder = label(mtm, &data_folder().display().to_string(), &NSFont::systemFontOfSize(11.0), &NSColor::secondaryLabelColor());
         folder.setSelectable(true);
-        folder.setFrame(rect(LEFT, 514.0, full, 18.0));
+        folder.setFrame(rect(LEFT, 570.0, full, 18.0));
         pane.addSubview(&folder);
         pane
     }

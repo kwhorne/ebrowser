@@ -65,10 +65,11 @@ pub enum Switch {
     BlockAdsAndTrackers = 26,
     LittleShortcutEverywhere = 27,
     PersonalFilters = 28,
+    KeepInMenuBar = 29,
 }
 
 impl Switch {
-    const ALL: [Switch; 28] = [
+    const ALL: [Switch; 29] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -97,6 +98,7 @@ impl Switch {
         Switch::BlockAdsAndTrackers,
         Switch::LittleShortcutEverywhere,
         Switch::PersonalFilters,
+        Switch::KeepInMenuBar,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -814,6 +816,7 @@ impl AppDelegate {
                 Switch::BlockAdsAndTrackers => s.set_block_ads_and_trackers(on),
                 Switch::LittleShortcutEverywhere => s.little_window_shortcut_everywhere = on,
                 Switch::PersonalFilters => s.personal_filters_enabled = on,
+                Switch::KeepInMenuBar => s.keep_in_menu_bar = on,
                 Switch::SidebarOnRight => {
                     s.sidebar_side = if on { ebrowser_core::settings::SidebarSide::Right } else { ebrowser_core::settings::SidebarSide::Left }
                 }
@@ -823,6 +826,9 @@ impl AppDelegate {
         if matches!(switch, Switch::MoreFolderIcons | Switch::ShowLoadedTabsInClosedFolders | Switch::FadePinned | Switch::FadeToday | Switch::TidyTabs) {
             // A folder's emoji and Replace Folder show, or go, at once.
             self.reload_sidebar();
+        }
+        if switch == Switch::KeepInMenuBar {
+            self.update_menu_bar_item();
         }
         if switch == Switch::LittleShortcutEverywhere {
             crate::global_hotkey::set(on);

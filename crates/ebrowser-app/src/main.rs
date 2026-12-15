@@ -53,6 +53,7 @@ mod profiles;
 mod icon_sandbox;
 mod search_keywords;
 mod site_menu;
+mod menu_bar;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -216,6 +217,8 @@ struct Ivars {
     icon_views: RefCell<Option<(Retained<objc2_app_kit::NSImageView>, Retained<NSButton>)>>,
     /// Settings ▸ Privacy's My filters: the text and the line that counts its rules.
     filter_views: RefCell<Option<(Retained<NSTextView>, Retained<NSTextField>)>>,
+    /// Settings ▸ Advanced ▸ Keep ebrowser in the menu bar.
+    menu_bar: menu_bar::MenuBarState,
     /// Rows dragged in the sidebar and its edge dragged to resize it.
     drag: drag::DragIvars,
     split: split::SplitIvars,
@@ -266,6 +269,8 @@ define_class!(
             self.start_content_blocking();
             self.launch();
             self.start_tab_sleep();
+            // Settings ▸ Advanced ▸ Keep ebrowser in the menu bar.
+            self.update_menu_bar_item();
             // Links another app opened to start ebrowser come now that there is a window.
             self.ready_for_links();
         }
@@ -279,8 +284,21 @@ define_class!(
 
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
         fn should_terminate_after_last_window_closed(&self, _app: &NSApplication) -> bool {
-            true
+            // In the menu bar, closing the window leaves ebrowser there.
+            !self.ivars().settings.borrow().keep_in_menu_bar
         }
+
+        /// ⌘Q with Keep ebrowser in the menu bar on: the windows go away, ebrowser stays.
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _app: &NSApplication) -> objc2_app_kit::NSApplicationTerminateReply {
+            if self.quit_outcome() == ebrowser_core::menu_bar::QuitOutcome::StayInMenuBar {
+                self.stay_in_menu_bar();
+                objc2_app_kit::NSApplicationTerminateReply::TerminateCancel
+            } else {
+                objc2_app_kit::NSApplicationTerminateReply::TerminateNow
+            }
+        }
+
 
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
@@ -1252,6 +1270,12 @@ define_class!(
         #[unsafe(method(settingsExportBookmarks:))]
         fn settings_export_bookmarks_action(&self, _sender: Option<&AnyObject>) {
             self.settings_export_bookmarks();
+        }
+
+        /// The menu bar item's Quit.
+        #[unsafe(method(quitFromMenuBar:))]
+        fn quit_from_menu_bar_action(&self, _sender: Option<&AnyObject>) {
+            self.quit_from_menu_bar();
         }
 
         /// Settings ▸ Privacy ▸ My filters' Save Changes.
@@ -3329,6 +3353,7 @@ impl AppDelegate {
 
     /// The browser window, back on screen after it was closed.
     fn show_main_window(&self) {
+        self.come_back_from_menu_bar();
         let Some(window) = self.ivars().window.borrow().clone() else { return };
         window.makeKeyAndOrderFront(None);
         self.update_edge_watch();

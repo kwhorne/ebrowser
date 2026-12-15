@@ -107,6 +107,7 @@ impl AppDelegate {
         *self.ivars().shortcuts.bindings.borrow_mut() = bindings;
         self.apply_shortcuts();
         self.watch_command_keys();
+        self.watch_space_swipes();
     }
 
     fn apply_shortcuts(&self) {

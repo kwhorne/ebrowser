@@ -46,6 +46,7 @@ pub mod sidebar_header;
 pub mod spaces;
 pub mod split;
 pub mod split_layouts;
+pub mod space_swipe;
 pub mod store;
 pub mod tab_sleep;
 pub mod tab_switcher;

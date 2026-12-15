@@ -100,6 +100,14 @@ impl SidebarDocument {
         (n > 1).then(|| order[((i + offset) % n + n) as usize % n as usize])
     }
 
+    /// The space `offset` places from `current` in the sidebar's order, without wrapping: a
+    /// swipe stops at the first and the last.
+    pub fn space_beside(&self, current: Id, offset: isize) -> Option<Id> {
+        let order: Vec<Id> = self.ordered_spaces().iter().map(|s| s.id).collect();
+        let i = order.iter().position(|s| *s == current)? as isize + offset;
+        usize::try_from(i).ok().and_then(|i| order.get(i).copied())
+    }
+
     /// The `n`th space, counted from 1 (⌃1–⌃9).
     pub fn space_number(&self, n: usize) -> Option<Id> {
         n.checked_sub(1).and_then(|i| self.ordered_spaces().get(i).map(|s| s.id))
@@ -661,6 +669,11 @@ mod tests {
         assert_eq!(doc.space(work).unwrap().theme, SpaceTheme::presets()[1].1, "the next preset");
         assert_eq!(doc.space_at_offset(first, 1), Some(work));
         assert_eq!(doc.space_at_offset(first, -1), Some(play));
+        // A swipe's neighbours stop at the ends.
+        assert_eq!(doc.space_beside(first, 1), Some(work));
+        assert_eq!(doc.space_beside(first, -1), None);
+        assert_eq!(doc.space_beside(play, 1), None);
+        assert_eq!(doc.space_beside(play, -2), Some(first));
         assert_eq!(doc.space_number(3), Some(play));
         assert_eq!(doc.space_number(0), None);
 

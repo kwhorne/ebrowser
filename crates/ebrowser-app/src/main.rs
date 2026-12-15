@@ -14,6 +14,7 @@ mod keys;
 mod library_filter;
 mod find_bar;
 mod page_view;
+mod space_swipe;
 mod tab_switcher;
 mod secure;
 mod settings_more;
@@ -2795,7 +2796,7 @@ impl AppDelegate {
     }
 
     /// Switches the window to `space`, showing the tab it showed there last.
-    fn focus_space(&self, space: Id) {
+    pub(crate) fn focus_space(&self, space: Id) {
         if self.ivars().space.get() == Some(space) {
             return;
         }
@@ -3040,10 +3041,7 @@ impl AppDelegate {
         self.build_sidebar_header(&sidebar);
 
         let list_top = TITLEBAR_INSET + ADDRESS_ROW;
-        let scroll = NSScrollView::initWithFrame(
-            NSScrollView::alloc(mtm),
-            rect(8.0, list_top, sw - 16.0, h - list_top - DOCK_HEIGHT - 12.0),
-        );
+        let scroll = space_swipe::ListScrollView::make(mtm, rect(8.0, list_top, sw - 16.0, h - list_top - DOCK_HEIGHT - 12.0));
         scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
         scroll.setDrawsBackground(false);
         scroll.setHasVerticalScroller(true);

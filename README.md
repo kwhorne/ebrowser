@@ -240,8 +240,9 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       in Arc), Mute/Unmute (WebKit's page mute, kept on the tab), Open in Split View, Duplicate,
       Move to ▸, New Folder, Archive Tabs, Archive Tabs Below (greyed as in Arc); a muted tab's row
       shows a speaker before its title, and a click on it unmutes the tab
-- [ ] Drag: a row let go outside every window opening in a new window (Cra's tear-off), a link
-      let go on the page's edge to split. Mute is offered whether or not a pick plays sound
+- [ ] Drag: a row let go outside every window opening in a new window (Cra's tear-off: it needs
+      more than one main window, which ebrowser doesn't have yet). Mute is offered whether or not
+      a pick plays sound
 - [x] Hide Sidebar (⌘S, or its edge dragged under 82 pt) as Cra: the page fills the window, the
       window's buttons go, saved per window in windows.json and taken by new windows; Arc's
       floating sidebar slides out over the page when the pointer rests 0.1 s at the left edge (or
@@ -314,8 +315,14 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       pageMenu); the "Auto archived N tabs" toast waiting until someone is at ebrowser: active
       with input in the last minute, just come to the front, or the first key, click, scroll or
       move in it (Cra's AutoArchiveNotice)
-- [ ] Library: Media, Easels, Spaces and Boosts pages; two-finger swipes between spaces and into
-      the Library (Cra's NewSpaceSwipe, LibrarySwipe); the toast's waiting count kept over a quit
+- [x] Two fingers sideways over the sidebar (Settings ▸ "Swipe between spaces"): the list follows
+      them and settles on the next or previous space (past halfway, or a flick over 0.8 widths a
+      second), past the first space into the Library, past the last on Arc's rubber band where a
+      ring fills and, held full 0.1 s, a lift asks for a new space; a tick as a space settles or
+      the ring fills (Settings' haptic feedback); a gesture goes one way, decided on its first move
+- [ ] Library: Media, Easels, Spaces and Boosts pages; the swipe showing the next space's list
+      beside the current one, and the Library following the fingers in (it opens when let go); the
+      toast's waiting count kept over a quit
 - [x] Split View after Cra: panes side by side or stacked, 10 pt apart, 220 pt minimum
       (`SplitPaneLayout`, Cra's tests measured on Arc), the focused pane ringed, dividers dragged
       with an even snap, 4 panes (8 with "More panes"); a tab resting 0.2 s on a tab's middle

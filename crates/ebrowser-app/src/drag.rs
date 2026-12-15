@@ -73,7 +73,6 @@ struct Dragging {
     moved: Vec<(Retained<NSView>, f64)>,
     /// Over the page: what letting go there does (Cra's SplitDropProposal), and its mark.
     page: Option<ebrowser_core::split_layouts::DropTarget>,
-    page_mark: Option<Retained<NSView>>,
 }
 
 /// A drag of the sidebar's edge.
@@ -97,10 +96,17 @@ pub struct DragIvars {
     pub handle: RefCell<Option<Retained<ResizeHandle>>>,
     /// A link dragged in from outside: where it would open, and the marks drawn for it.
     link: RefCell<Option<LinkDrag>>,
+    /// The page drop shown: its target and its region (or ring) over the panes.
+    page_preview: RefCell<Option<(PageTarget, Retained<NSView>)>>,
+    /// Counts the page drag's updates: an exit takes the region away only if none came after it.
+    page_turn: std::cell::Cell<u64>,
 }
 
 /// Where a link dragged in would open, and the marks drawn for it.
 type LinkDrag = (Option<DropTarget>, Vec<Retained<NSView>>);
+
+/// Where a drop on the page goes among the panes.
+pub(crate) type PageTarget = ebrowser_core::split_layouts::DropTarget;
 
 /// The pasteboard types a link dragged in comes as.
 const URL_TYPE: &str = "public.url";
@@ -445,7 +451,6 @@ impl AppDelegate {
                 gap: None,
                 moved: Vec::new(),
                 page: None,
-                page_mark: None,
         });
         self.dim_dragged_row();
         true
@@ -485,28 +490,31 @@ impl AppDelegate {
     /// a pane where the tab is let go, or the tab takes a pane's place; with Links ▸ "Stack panes
     /// in a split" on, a pane's top or bottom stacks it with that pane (Cra's SplitDropProposal).
     fn update_page_drop(&self, point: NSPoint) {
-        use ebrowser_core::split_layouts::{drop_label, drop_mark, propose};
-        let old = self.ivars().drag.dragging.borrow_mut().as_mut().and_then(|d| {
-            d.page = None;
-            d.page_mark.take()
-        });
-        if let Some(mark) = old {
-            mark.removeFromSuperview();
-        }
         let Some(item) = self.ivars().drag.dragging.borrow().as_ref().map(|d| d.item) else { return };
-        let Some(area) = self.ivars().page_area.borrow().clone() else { return };
+        let target = if self.with_doc(|d| d.item(item).is_some_and(|i| i.is_tab())) { self.page_drop_target(point, false, Some(item)) } else { None };
+        if let Some(d) = self.ivars().drag.dragging.borrow_mut().as_mut() {
+            d.page = target;
+        }
+        self.set_page_preview(target, true);
+    }
+
+    /// Where a tab (or, with `link`, a link) let go at `point` (window coordinates) would go in
+    /// the panes on screen; None when the page keeps it.
+    pub(crate) fn page_drop_target(&self, point: NSPoint, link: bool, item: Option<Id>) -> Option<PageTarget> {
+        use ebrowser_core::split_layouts::propose;
+        let area = self.ivars().page_area.borrow().clone()?;
         let shown = self.ivars().split.shown.borrow().clone();
-        if shown.is_empty() || shown.contains(&item) || !self.with_doc(|d| d.item(item).is_some_and(|i| i.is_tab())) {
-            return;
+        if shown.is_empty() || item.is_some_and(|i| shown.contains(&i)) {
+            return None;
         }
         // Over the floating sidebar the drag is still the sidebar's.
         if self.ivars().sidebar.borrow().as_ref().is_some_and(|s| {
             let p = s.convertPoint_fromView(point, None);
             !s.isHidden() && s.bounds().size.width > 0.0 && p.x >= 0.0 && p.y >= 0.0 && p.x <= s.bounds().size.width && p.y <= s.bounds().size.height
         }) {
-            return;
+            return None;
         }
-        let Some((shape, _)) = self.pane_shape() else { return };
+        let (shape, _) = self.pane_shape()?;
         let arranged = shape.arranged();
         let p = area.convertPoint_fromView(point, None);
         let size = area.bounds().size;
@@ -518,18 +526,75 @@ impl AppDelegate {
             _ => None,
         };
         let docked_left = self.sidebar_visible() && !self.sidebar_on_right();
-        let Some(target) = propose((p.x, p.y), &shown, &arranged.layout.frames, orientation, &whole, docked_left, false, self.pane_limit(), stacking && !grid, lines.as_deref())
-        else {
+        propose((p.x, p.y), &shown, &arranged.layout.frames, orientation, &whole, docked_left, link, self.pane_limit(), stacking && !grid, lines.as_deref())
+    }
+
+    /// The page drop's look, changed only when its target does: a new pane's place opened among the
+    /// panes, which move aside for it (Cra's drop region), or the ring on a pane a drop would take
+    /// or stack with. None takes it away; `restore` sends the panes back (not when a drop is about
+    /// to lay them out anew).
+    pub(crate) fn set_page_preview(&self, target: Option<PageTarget>, restore: bool) {
+        use ebrowser_core::split_layouts::{drop_label, drop_mark, opened_frames};
+        if self.ivars().drag.page_preview.borrow().as_ref().map(|(t, _)| *t) == target {
             return;
+        }
+        let old = self.ivars().drag.page_preview.borrow_mut().take();
+        if let Some((old, mark)) = old {
+            mark.removeFromSuperview();
+            if restore && matches!(old, PageTarget::Insert { .. }) {
+                self.slide_panes(None);
+            }
+        }
+        let Some(target) = target else { return };
+        let Some(area) = self.ivars().page_area.borrow().clone() else { return };
+        let shown = self.ivars().split.shown.borrow().clone();
+        let Some((shape, _)) = self.pane_shape() else { return };
+        let arranged = shape.arranged();
+        let size = area.bounds().size;
+        let whole = ebrowser_core::split::Rect { x: 0.0, y: 0.0, width: size.width, height: size.height };
+        let orientation = self.with_doc(|d| d.split_containing(shown[0]).and_then(|s| s.split()).map(|s| s.orientation)).unwrap_or_default();
+        let stacking = self.ivars().settings.borrow().split_stacks;
+        let r = match opened_frames(target, &shown, &arranged.layout.frames, &whole, ebrowser_core::split::PaneLayout::GAP) {
+            Some((moved, region)) => {
+                self.slide_panes(Some(&moved));
+                region
+            }
+            None => match drop_mark(target, &shown, &arranged.layout.frames, &whole) {
+                Some(r) => r,
+                None => return,
+            },
         };
-        let Some(r) = drop_mark(target, &shown, &arranged.layout.frames, &whole) else { return };
         // Arc's region says nothing; with stacking on it says where the page goes, as Cra's does.
         let mark = self.drop_region(rect(r.x, r.y, r.width, r.height), stacking.then(|| drop_label(target, shown.len(), orientation)));
         area.addSubview_positioned_relativeTo(&mark, objc2_app_kit::NSWindowOrderingMode::Above, None);
-        if let Some(d) = self.ivars().drag.dragging.borrow_mut().as_mut() {
-            d.page = Some(target);
-            d.page_mark = Some(mark.into_super());
-        }
+        *self.ivars().drag.page_preview.borrow_mut() = Some((target, mark.into_super()));
+    }
+
+    /// The panes slide to `frames` (making room), or back to their places; the dividers and the
+    /// focus ring hide while they are moved.
+    fn slide_panes(&self, frames: Option<&std::collections::BTreeMap<Id, ebrowser_core::split::Rect>>) {
+        let Some(frames) = frames else {
+            self.hide_split_chrome(false);
+            self.layout_panes();
+            return;
+        };
+        self.hide_split_chrome(true);
+        let radius = ebrowser_core::full_screen::page_corner_radius(self.full_screen(), self.sidebar_visible(), frames.len(), crate::split::CORNER);
+        let moves: Vec<(Retained<NSView>, objc2_foundation::NSRect)> = frames
+            .iter()
+            .filter_map(|(id, f)| {
+                let page = self.ivars().pages.borrow().get(id).cloned()?;
+                let to = self.place_toolbar(*id, rect(f.x, f.y, f.width, f.height), radius);
+                Some((page.into_super(), to))
+            })
+            .collect();
+        let block = block2::RcBlock::new(move |ctx: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
+            unsafe { ctx.as_ref() }.setDuration(0.2);
+            for (v, to) in &moves {
+                objc2_app_kit::NSAnimatablePropertyContainer::animator(&**v).setFrame(*to);
+            }
+        });
+        objc2_app_kit::NSAnimationContext::runAnimationGroup(&block);
     }
 
     /// Scrolls the list while the pointer is near its top or bottom.
@@ -772,11 +837,9 @@ impl AppDelegate {
         }
         self.clear_drag_marks();
         NSCursor::arrowCursor().set();
-        let Some(mut d) = self.ivars().drag.dragging.borrow_mut().take() else { return };
-        if let Some(mark) = d.page_mark.take() {
-            mark.removeFromSuperview();
-        }
-        // Let go over the page: a split where it was let go.
+        let Some(d) = self.ivars().drag.dragging.borrow_mut().take() else { return };
+        // Let go over the page: a split where it was let go (the panes laid out anew for it).
+        self.set_page_preview(None, cancelled || d.page.is_none());
         if !cancelled && let Some(target) = d.page {
             let shown = self.ivars().split.shown.borrow().clone();
             let (stacking, limit) = (self.ivars().settings.borrow().split_stacks, self.pane_limit());
@@ -789,6 +852,7 @@ impl AppDelegate {
                 self.save_windows();
                 return;
             }
+            self.slide_panes(None);
             self.reload_sidebar();
             return;
         }
@@ -952,6 +1016,52 @@ impl AppDelegate {
         self.save();
         self.save_windows();
         self.reload_sidebar();
+        true
+    }
+
+    /// A drag over `page` (a pane in the window): Copy while a link at its point would open as a
+    /// pane there, its place shown; None to leave the drag to the page.
+    pub(crate) fn page_drag_updated(&self, view: &NSView, info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> Option<objc2_app_kit::NSDragOperation> {
+        let area = self.ivars().page_area.borrow().clone()?;
+        // A pane, or the area itself.
+        let here = *view == *area || unsafe { view.superview() }.is_some_and(|s| *s == *area);
+        self.ivars().drag.page_turn.set(self.ivars().drag.page_turn.get().wrapping_add(1));
+        let target = if here && !self.is_dragging_row() && self.dragged_link(info).is_some() { self.page_drop_target(info.draggingLocation(), true, None) } else { None };
+        self.set_page_preview(target, true);
+        target.map(|_| objc2_app_kit::NSDragOperation::Copy)
+    }
+
+    /// The link drag left the panes' edges, or ended there without a drop. The region waits a
+    /// turn of the run loop before it goes: the drag may only have crossed from a page onto the
+    /// region or a gap, which take it on (Cra's).
+    pub(crate) fn page_drag_exited(&self) {
+        let turn = self.ivars().drag.page_turn.get();
+        crate::work::on_main(move |app| {
+            if app.ivars().drag.page_turn.get() == turn {
+                app.set_page_preview(None, true);
+            }
+        });
+    }
+
+    /// The link let go at a pane's edge: a new tab for it, a pane where its place was.
+    pub(crate) fn page_drag_perform(&self, info: &ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> bool {
+        let target = self.ivars().drag.page_preview.borrow().as_ref().map(|(t, _)| *t);
+        self.ivars().drag.page_turn.set(self.ivars().drag.page_turn.get().wrapping_add(1));
+        self.set_page_preview(None, false);
+        let (Some(target), Some(link), Some(today)) = (target, self.dragged_link(info), self.today_container()) else {
+            self.slide_panes(None);
+            return false;
+        };
+        let shown = self.ivars().split.shown.borrow().clone();
+        let (stacking, limit) = (self.ivars().settings.borrow().split_stacks, self.pane_limit());
+        let Some(tab) = self.with_doc(|d| d.drop_link_on_page(&link.url, &link.title, today, &shown, target, stacking, limit, Timestamp::now())) else {
+            self.slide_panes(None);
+            return false;
+        };
+        self.save();
+        self.ivars().split.shown.borrow_mut().clear();
+        self.select(tab);
+        self.save_windows();
         true
     }
 

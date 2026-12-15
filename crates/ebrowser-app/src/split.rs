@@ -22,7 +22,7 @@ use crate::AppDelegate;
 use crate::ui::{self, rect};
 
 /// Arc's pane corners.
-const CORNER: f64 = 10.0;
+pub(crate) const CORNER: f64 = 10.0;
 
 /// How a split's panes sit: one row or column, stacks, or a grid.
 #[derive(Clone)]
@@ -108,6 +108,35 @@ define_class!(
             if let Some(next) = unsafe { self.nextResponder() } {
                 let _ = unsafe { next.tryToPerform_with(objc2::sel!(cancelOperation:), sender) };
             }
+        }
+
+        // A link dragged over the area itself (the drop region, the gaps, a pane's bar) goes where
+        // one over a page goes (Cra's ShellView).
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
+            app_delegate(self.mtm()).and_then(|app| app.page_drag_updated(self, info)).unwrap_or(objc2_app_kit::NSDragOperation::None)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> objc2_app_kit::NSDragOperation {
+            app_delegate(self.mtm()).and_then(|app| app.page_drag_updated(self, info)).unwrap_or(objc2_app_kit::NSDragOperation::None)
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _info: Option<&objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>>) {
+            if let Some(app) = app_delegate(self.mtm()) {
+                app.page_drag_exited();
+            }
+        }
+
+        #[unsafe(method(prepareForDragOperation:))]
+        fn prepare_for_drag(&self, _info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> bool {
+            true
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>) -> bool {
+            app_delegate(self.mtm()).is_some_and(|app| app.page_drag_perform(info))
         }
 
         #[unsafe(method(resizeSubviewsWithOldSize:))]
@@ -220,6 +249,17 @@ impl AppDelegate {
         self.refresh_toolbars();
         self.round_panes();
         self.layout_panes();
+    }
+
+    /// The dividers and the focus ring hidden while the panes move aside for a drop, or back
+    /// (the ring then shows again as the panes are laid out).
+    pub(crate) fn hide_split_chrome(&self, hidden: bool) {
+        for d in self.ivars().split.dividers.borrow().iter() {
+            d.setHidden(hidden);
+        }
+        if hidden && let Some(ring) = self.ivars().split.ring.borrow().as_ref() {
+            ring.setHidden(true);
+        }
     }
 
     /// The pages' corners: square for one page filling the screen in full screen.

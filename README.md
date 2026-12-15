@@ -339,8 +339,10 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       `SplitDropProposal`, `LinkSplitClick`)
 - [x] Split View: the pane bar's own menu (a button beside Close in a split: Layout, Separate Tab
       from Split, Swap With, Flip Split View Orientation, Copy Link, Close this Split Pane)
-- [ ] Split View: the drop region opening with the panes moving aside (it is drawn over them), a
-      link dragged from a page to a pane's edge, full-screen video in a pane checked in the app
+- [x] Split View: a tab or a link dragged over the page opens the new pane's place, the panes
+      sliding aside for it (Cra's drop region); a link dragged from a page within 60 pt of a
+      pane's edge opens there as a pane, elsewhere the page keeps the drag
+- [ ] Split View: full-screen video in a pane checked in the app
 - [x] Peek after Cra: a pinned tab's link to another host, a Shift-click, or a pinned tab's pop-up
       opens on a card over the page (80 % wide, 12 pt from top and bottom, Cra's PeekLayout
       measured on Arc), growing from the click with Arc's timings while the page behind fades to

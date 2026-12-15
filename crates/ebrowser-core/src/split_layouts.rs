@@ -724,6 +724,47 @@ pub fn drop_mark(target: DropTarget, ids: &[Id], frames: &BTreeMap<Id, Rect>, ar
     }
 }
 
+/// A new pane's place opened among the panes, as Cra's region opens (the panes move aside, each
+/// keeping its share of what is left): the panes' frames while it is open, and the region's.
+/// Only an insert opens one; `gap` is kept between the region and the pane after it.
+pub fn opened_frames(target: DropTarget, ids: &[Id], frames: &BTreeMap<Id, Rect>, area: &Rect, gap: f64) -> Option<(BTreeMap<Id, Rect>, Rect)> {
+    let DropTarget::Insert { index, orientation } = target else { return None };
+    let horizontal = orientation == SplitOrientation::Horizontal;
+    let (start, len) = if horizontal { (area.x, area.width) } else { (area.y, area.height) };
+    if ids.is_empty() || len <= 0.0 {
+        return None;
+    }
+    let share = len / (ids.len() + 1) as f64;
+    let keep = (len - share) / len;
+    // Where the region goes in the panes as they are: an end, or the leading edge of the pane at `index`.
+    let boundary = if index == 0 {
+        start
+    } else if index >= ids.len() {
+        start + len
+    } else {
+        let f = frames.get(&ids[index])?;
+        if horizontal { f.x } else { f.y }
+    };
+    let squeeze = |at: f64, after: bool| start + (at - start) * keep + if after { share } else { 0.0 };
+    let mut moved = BTreeMap::new();
+    for id in ids {
+        let f = frames.get(id)?;
+        let (a, l) = if horizontal { (f.x, f.width) } else { (f.y, f.height) };
+        let after = a >= boundary - 0.5;
+        let (a2, e2) = (squeeze(a, after), squeeze(a + l, after));
+        moved.insert(*id, if horizontal { Rect { x: a2, width: e2 - a2, ..*f } } else { Rect { y: a2, height: e2 - a2, ..*f } });
+    }
+    let at = squeeze(boundary, false);
+    // Beside the pane after it a gap, as between panes; at the far end the gap is before it.
+    let (from, to) = if index >= ids.len() { (at + gap, at + share) } else { (at, at + share - gap) };
+    let region = if horizontal {
+        Rect { x: from, y: area.y, width: (to - from).max(0.0), height: area.height }
+    } else {
+        Rect { x: area.x, y: from, width: area.width, height: (to - from).max(0.0) }
+    };
+    Some((moved, region))
+}
+
 /// Option-click (⌥ alone or ⌘⌥) on a link opens it in Split View, as in Arc; web addresses only.
 pub fn link_opens_split(url: &str, shift: bool, control: bool, option: bool, command: bool) -> bool {
     let _ = command;
@@ -742,6 +783,23 @@ fn web(url: &str) -> bool {
 }
 
 impl SidebarDocument {
+    /// A link let go on the page showing `shown` with `target`: a new tab for it (made in
+    /// `today`, the space's Today, and moved into the split) opens as a pane there (Cra's own,
+    /// #419; Arc takes no link). Returns the new tab; nothing is left behind when it can't go.
+    #[allow(clippy::too_many_arguments)]
+    pub fn drop_link_on_page(&mut self, url: &str, title: &str, today: Id, shown: &[Id], target: DropTarget, stacking: bool, limit: usize, now: crate::codec::Timestamp) -> Option<Id> {
+        let tab = self.add_tab(today, url, false)?;
+        if !title.is_empty()
+            && let Some(t) = self.item_mut(tab).and_then(|i| i.tab_mut()) {
+                t.saved_title = title.to_string();
+            }
+        if self.drop_on_page(tab, shown, target, stacking, limit, now).is_none() {
+            self.remove_item(tab);
+            return None;
+        }
+        Some(tab)
+    }
+
     /// Lets `tab` go on the page showing `shown` (a lone tab's page or a split's panes) with
     /// `target`. Returns the split it ends in.
     pub fn drop_on_page(&mut self, tab: Id, shown: &[Id], target: DropTarget, stacking: bool, limit: usize, now: crate::codec::Timestamp) -> Option<Id> {
@@ -1033,5 +1091,52 @@ mod tests {
         assert_eq!(d.item(split).unwrap().children, vec![c, a, b]);
         d.apply_split_preset(split, LayoutPreset::Columns, None);
         assert!(d.item(split).unwrap().split().unwrap().stacks.is_none());
+    }
+
+    #[test]
+    fn an_insert_opens_room_and_the_panes_move_aside() {
+        let (a, b) = (Id::new(), Id::new());
+        let area = Rect { x: 0.0, y: 0.0, width: 1210.0, height: 800.0 };
+        let mut frames = BTreeMap::new();
+        frames.insert(a, Rect { x: 0.0, y: 0.0, width: 600.0, height: 800.0 });
+        frames.insert(b, Rect { x: 610.0, y: 0.0, width: 600.0, height: 800.0 });
+        let ids = [a, b];
+        let h = SplitOrientation::Horizontal;
+        // Between the two: a third of the width opens where the second pane began.
+        let (moved, region) = opened_frames(DropTarget::Insert { index: 1, orientation: h }, &ids, &frames, &area, 10.0).unwrap();
+        let third = 1210.0 / 3.0;
+        assert!((moved[&a].x - 0.0).abs() < 0.01 && (moved[&a].width - 600.0 * 2.0 / 3.0).abs() < 0.01);
+        assert!((moved[&b].x - (610.0 * 2.0 / 3.0 + third)).abs() < 0.01);
+        assert!((moved[&b].x + moved[&b].width - 1210.0).abs() < 0.01);
+        assert!((region.x - 610.0 * 2.0 / 3.0).abs() < 0.01 && (region.width - (third - 10.0)).abs() < 0.01);
+        // At the start the region leads; at the end it follows, a gap before it.
+        let (moved, region) = opened_frames(DropTarget::Insert { index: 0, orientation: h }, &ids, &frames, &area, 10.0).unwrap();
+        assert_eq!(region.x, 0.0);
+        assert!((moved[&a].x - third).abs() < 0.01);
+        let (moved, region) = opened_frames(DropTarget::Insert { index: 2, orientation: h }, &ids, &frames, &area, 10.0).unwrap();
+        assert!((moved[&b].x + moved[&b].width - (1210.0 - third)).abs() < 0.01);
+        assert!((region.x - (1210.0 - third + 10.0)).abs() < 0.01 && (region.x + region.width - 1210.0).abs() < 0.01);
+        // Stacked: the same along the height.
+        let v = SplitOrientation::Vertical;
+        let (_, region) = opened_frames(DropTarget::Insert { index: 0, orientation: v }, &[a], &frames, &area, 10.0).unwrap();
+        assert_eq!((region.y, region.height, region.width), (0.0, 390.0, 1210.0));
+        // A replace or a stack opens nothing.
+        assert!(opened_frames(DropTarget::Replace { index: 0 }, &ids, &frames, &area, 10.0).is_none());
+    }
+
+    #[test]
+    fn a_link_let_go_on_the_page_opens_as_a_pane() {
+        let mut d = SidebarDocument::fresh();
+        let today = d.spaces[0].today_container_id;
+        let page = d.add_tab(today, "https://a.example/", true).unwrap();
+        let h = SplitOrientation::Horizontal;
+        let tab = d.drop_link_on_page("https://b.example/", "B", today, &[page], DropTarget::Insert { index: 1, orientation: h }, false, 4, crate::codec::Timestamp::now()).unwrap();
+        let split = d.split_containing(page).unwrap().id;
+        assert_eq!(d.item(split).unwrap().children, vec![page, tab]);
+        assert_eq!(d.item(tab).and_then(|i| i.tab()).map(|t| (t.saved_url.as_str(), t.saved_title.as_str())), Some(("https://b.example/", "B")));
+        // A full split takes no more: nothing is left behind.
+        let before = d.items.len();
+        assert!(d.drop_link_on_page("https://c.example/", "", today, &[page, tab], DropTarget::Insert { index: 2, orientation: h }, false, 2, crate::codec::Timestamp::now()).is_none());
+        assert_eq!(d.items.len(), before);
     }
 }

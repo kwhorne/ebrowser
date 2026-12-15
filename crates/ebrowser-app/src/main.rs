@@ -13,6 +13,7 @@ mod shortcuts;
 mod keys;
 mod library_filter;
 mod find_bar;
+mod page_view;
 mod tab_switcher;
 mod secure;
 mod settings_more;
@@ -75,7 +76,7 @@ use objc2_app_kit::{NSPopoverDelegate, NSSegmentedControl, NSPopUpButton,
     NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2::Message;
-use objc2_foundation::{NSArray, NSObjectNSKeyValueObserverRegistration, NSKeyValueObservingOptions, NSNotification, NSRect, NSString, NSURL, NSURLRequest};
+use objc2_foundation::{NSArray, NSObjectNSKeyValueObserverRegistration, NSKeyValueObservingOptions, NSNotification, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
     WKDownloadDelegate, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
@@ -2913,7 +2914,7 @@ impl AppDelegate {
         let config = self.page_configuration();
         // The space's profile keeps its own cookies and site data.
         unsafe { config.setWebsiteDataStore(&self.data_store(self.profile_of_tab(id))) };
-        let page = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &config) };
+        let page = crate::page_view::PageView::make(mtm, &config);
         page.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         self.attach_page(&page);
         unsafe { page.setAllowsBackForwardNavigationGestures(true) };
@@ -3071,6 +3072,8 @@ impl AppDelegate {
         // Each pane has the corners: a split shows the colour between its panes.
         let page_area = split::SplitArea::new(mtm, rect(sw, PAGE_INSET, (w - sw - PAGE_INSET).max(0.0), (h - 2.0 * PAGE_INSET).max(0.0)));
         page_area.setAutoresizingMask(fill);
+        // A link over the drop region, a gap or a pane's bar goes where one over a page goes.
+        drag::accept_links(&page_area);
         content.addSubview(&page_area);
 
         window.makeKeyAndOrderFront(None);

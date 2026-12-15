@@ -54,6 +54,7 @@ mod icon_sandbox;
 mod search_keywords;
 mod site_menu;
 mod menu_bar;
+mod app_icon;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -215,6 +216,10 @@ struct Ivars {
     find: find_bar::FindIvars,
     switcher: tab_switcher::SwitcherIvars,
     icon_views: RefCell<Option<(Retained<objc2_app_kit::NSImageView>, Retained<NSButton>)>>,
+    /// Settings ▸ Icon's Mark and Background.
+    icon_popups: RefCell<Option<(Retained<NSPopUpButton>, Retained<NSPopUpButton>)>>,
+    /// The icon set last, None for the app's own.
+    icon_shown: RefCell<Option<Retained<objc2_app_kit::NSImage>>>,
     /// Settings ▸ Privacy's My filters: the text and the line that counts its rules.
     filter_views: RefCell<Option<(Retained<NSTextView>, Retained<NSTextField>)>>,
     /// Settings ▸ Advanced ▸ Keep ebrowser in the menu bar.
@@ -1284,6 +1289,17 @@ define_class!(
             self.settings_save_filters();
         }
 
+        /// Settings ▸ Icon's Mark and Background.
+        #[unsafe(method(settingsIconMark:))]
+        fn settings_icon_mark_action(&self, sender: &NSPopUpButton) {
+            self.settings_icon_compose(Some(sender.indexOfSelectedItem()), None);
+        }
+
+        #[unsafe(method(settingsIconBackground:))]
+        fn settings_icon_background_action(&self, sender: &NSPopUpButton) {
+            self.settings_icon_compose(None, Some(sender.indexOfSelectedItem()));
+        }
+
         #[unsafe(method(settingsIconChoose:))]
         fn settings_icon_choose_action(&self, _sender: Option<&AnyObject>) {
             self.settings_icon_choose();
@@ -2119,6 +2135,11 @@ define_class!(
         fn appearance_changed(&self, _sender: Option<&AnyObject>) {
             if self.ivars().sidebar_list.borrow().is_some() {
                 self.reload_sidebar();
+            }
+            // An Auto icon: sand in Light, midnight in Dark.
+            if app_icon::saved_pick().is_some_and(|p| p.ends_with("-auto")) {
+                self.apply_app_icon();
+                self.refresh_icon_pane();
             }
         }
     }

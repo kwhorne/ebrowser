@@ -559,6 +559,11 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
 - [x] Automatic Picture in Picture: a video playing in a tab you leave goes into its own window
       (Settings ▸ Tabs, per site in the site menu; a space switch only with "Also when you switch
       spaces"), and comes home when its tab is shown again
+- [x] Composed app icons (Settings ▸ Icon ▸ Mark and background, after Cra's AppIconComposition):
+      ebrowser's own "e" in White, Ink, Violet or Gold on Classic, Auto (sand in Light, midnight
+      in Dark, drawn again when the appearance changes), Sand, Silver, Midnight, Blue, Violet,
+      Forest, Amber or Coral; drawn in the app for the Dock and the app switcher (Finder keeps the
+      app's icon), a picture of one's own taking its place (`app_icon`)
 - [x] Keep ebrowser in the menu bar (Settings ▸ Advanced, Cra's, not in Arc): an item in the menu
       bar with Open ebrowser, New Little Window, Settings… and Quit; ⌘Q then closes the Little
       Windows and Settings, puts the window away and leaves the Dock, and closing the window
@@ -573,8 +578,7 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       (`my_filters`)
 - [ ] Settings: Strict blocking and Advanced… block lists (EasyList, EasyPrivacy and Cra's catalogue
       are downloaded: not yet decided), Standard's YouTube rules (fetched from uBlock Origin's
-      lists), cookie banners, fingerprinting protection; DNS over HTTPS, Translation,
-      Cra's composed icons. The site menu's Arc parts: Share, Capture, New
+      lists), cookie banners, fingerprinting protection; DNS over HTTPS, Translation. The site menu's Arc parts: Share, Capture, New
       Boost and extension tiles
 - [ ] Easels, Boosts, ...
 - [x] App bundle (`.app`), signed with a Developer ID, notarized and stapled (see Building)

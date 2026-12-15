@@ -174,24 +174,79 @@ impl AppDelegate {
         let remove = button(mtm, "Use the Default Icon", target, sel!(settingsIconRemove:), LEFT + 150.0, 108.0, 190.0);
         pane.addSubview(&remove);
         pane.addSubview(&note(mtm, "Your own picture for ebrowser in the Dock and the app switcher. A PNG, JPEG, HEIC or PDF; square pictures look best.", 190.0, 34.0));
+
+        // Cra's composed icons, with ebrowser's own "e": every mark goes with every background.
+        use ebrowser_core::app_icon::{BACKGROUNDS, DEFAULT, MARKS, parse};
+        pane.addSubview(&heading(mtm, "Mark and background", 244.0));
+        let (mark, background) = parse(&crate::app_icon::saved_pick().unwrap_or_else(|| DEFAULT.to_string())).unwrap_or(("white", "classic"));
+        pane.addSubview(&text(mtm, "Mark", LEFT, 278.0, 110.0));
+        let names: Vec<String> = MARKS.iter().map(|m| m.name.to_string()).collect();
+        let marks = popup(mtm, &names, MARKS.iter().position(|m| m.id == mark).unwrap_or(0), target, sel!(settingsIconMark:), rect(LEFT + 110.0, 274.0, 160.0, 26.0));
+        pane.addSubview(&marks);
+        pane.addSubview(&text(mtm, "Background", LEFT, 312.0, 110.0));
+        let names: Vec<String> = BACKGROUNDS.iter().map(|b| b.name.to_string()).collect();
+        let backgrounds = popup(mtm, &names, BACKGROUNDS.iter().position(|b| b.id == background).unwrap_or(0), target, sel!(settingsIconBackground:), rect(LEFT + 110.0, 308.0, 160.0, 26.0));
+        pane.addSubview(&backgrounds);
+        pane.addSubview(&note(mtm, "ebrowser’s “e” in one of four colours on one of ten backgrounds. Auto follows your Mac: sand in Light, midnight in Dark. The Dock and the app switcher show it; Finder keeps the icon in the app.", 344.0, 52.0));
+        *self.ivars().icon_popups.borrow_mut() = Some((marks, backgrounds));
         *self.ivars().icon_views.borrow_mut() = Some((preview, remove));
         self.refresh_icon_pane();
         pane
     }
 
-    fn refresh_icon_pane(&self) {
+    pub(crate) fn refresh_icon_pane(&self) {
         let Some((preview, remove)) = self.ivars().icon_views.borrow().clone() else { return };
         let app = NSApplication::sharedApplication(self.mtm());
-        preview.setImage(app.applicationIconImage().as_deref());
-        remove.setEnabled(icon_file().exists());
+        let shown = self.ivars().icon_shown.borrow().clone();
+        preview.setImage(shown.or_else(|| app.applicationIconImage()).as_deref());
+        let pick = crate::app_icon::saved_pick();
+        remove.setEnabled(icon_file().exists() || pick.is_some());
+        if let Some((marks, backgrounds)) = self.ivars().icon_popups.borrow().as_ref() {
+            use ebrowser_core::app_icon::{BACKGROUNDS, DEFAULT, MARKS, parse};
+            let (mark, background) = parse(pick.as_deref().unwrap_or(DEFAULT)).unwrap_or(("white", "classic"));
+            marks.selectItemAtIndex(MARKS.iter().position(|m| m.id == mark).unwrap_or(0) as isize);
+            backgrounds.selectItemAtIndex(BACKGROUNDS.iter().position(|b| b.id == background).unwrap_or(0) as isize);
+        }
+    }
+
+    /// A Mark or Background picked: the pair kept and shown in the Dock; the default pair is the
+    /// icon in the app, so nothing is kept for it. A picture of one's own goes.
+    pub(crate) fn settings_icon_compose(&self, mark: Option<isize>, background: Option<isize>) {
+        use ebrowser_core::app_icon::{BACKGROUNDS, DEFAULT, MARKS, id, parse};
+        let (now_mark, now_background) = parse(&crate::app_icon::saved_pick().unwrap_or_else(|| DEFAULT.to_string())).unwrap_or(("white", "classic"));
+        let pick = |i: Option<isize>, parts: &[ebrowser_core::app_icon::Part], now: &'static str| {
+            i.and_then(|i| usize::try_from(i).ok()).and_then(|i| parts.get(i)).map(|p| p.id).unwrap_or(now)
+        };
+        let chosen = id(pick(mark, &MARKS, now_mark), pick(background, &BACKGROUNDS, now_background));
+        let _ = std::fs::remove_file(icon_file());
+        if chosen == DEFAULT {
+            let _ = std::fs::remove_file(crate::app_icon::pick_file());
+        } else {
+            if let Err(e) = std::fs::write(crate::app_icon::pick_file(), &chosen) {
+                eprintln!("ebrowser: the icon pick couldn't be kept: {e}");
+            }
+        }
+        self.apply_app_icon();
+        self.refresh_icon_pane();
     }
 
     /// The icon chosen before, at launch.
     pub(crate) fn apply_app_icon(&self) {
         let app = NSApplication::sharedApplication(self.mtm());
-        let path = NSString::from_str(&icon_file().display().to_string());
-        let image = icon_file().exists().then(|| NSImage::initWithContentsOfFile(NSImage::alloc(), &path)).flatten();
+        let image = self.chosen_icon();
         unsafe { app.setApplicationIconImage(image.as_deref()) };
+        // What the Settings preview shows: AppKit hands back the icon it had until later.
+        *self.ivars().icon_shown.borrow_mut() = image;
+    }
+
+    /// A picture of one's own, else a composed pick; None for the icon in the app.
+    fn chosen_icon(&self) -> Option<Retained<NSImage>> {
+        let path = NSString::from_str(&icon_file().display().to_string());
+        icon_file()
+            .exists()
+            .then(|| NSImage::initWithContentsOfFile(NSImage::alloc(), &path))
+            .flatten()
+            .or_else(|| crate::app_icon::picked_image(self.mtm()))
     }
 
     pub(crate) fn settings_icon_choose(&self) {
@@ -212,6 +267,8 @@ impl AppDelegate {
         let png = NSImage::initWithContentsOfURL(NSImage::alloc(), &url).and_then(|i| crate::icon_picker::png_of(&i, 1024.0));
         match png.and_then(|bytes| std::fs::write(icon_file(), bytes).ok()) {
             Some(()) => {
+                // One's own picture takes the composed pick's place.
+                let _ = std::fs::remove_file(crate::app_icon::pick_file());
                 self.apply_app_icon();
                 self.refresh_icon_pane();
             }
@@ -226,6 +283,7 @@ impl AppDelegate {
 
     pub(crate) fn settings_icon_remove(&self) {
         let _ = std::fs::remove_file(icon_file());
+        let _ = std::fs::remove_file(crate::app_icon::pick_file());
         self.apply_app_icon();
         self.refresh_icon_pane();
     }

@@ -51,6 +51,7 @@ pub mod picture_in_picture;
 pub mod site_menu;
 pub mod my_filters;
 pub mod menu_bar;
+pub mod app_icon;
 pub mod store;
 pub mod tab_sleep;
 pub mod tab_switcher;

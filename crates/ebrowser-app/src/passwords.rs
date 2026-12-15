@@ -426,6 +426,13 @@ impl AppDelegate {
     pub(crate) fn page_configuration(&self) -> Retained<WKWebViewConfiguration> {
         let mtm = self.mtm();
         let config = unsafe { WKWebViewConfiguration::new(mtm) };
+        // WebKit keeps Picture in Picture for Safari unless asked: video.requestPictureInPicture()
+        // answered NotSupportedError (Cra's WebKitBrowser).
+        let prefs = unsafe { config.preferences() };
+        if prefs.respondsToSelector(objc2::sel!(_setAllowsPictureInPictureMediaPlayback:)) {
+            let yes = objc2_foundation::NSNumber::new_bool(true);
+            unsafe { objc2_foundation::NSObjectNSKeyValueCoding::setValue_forKey(&**prefs, Some(&yes), &NSString::from_str("allowsPictureInPictureMediaPlayback")) };
+        }
         let controller = self.ivars().logins.controller.get_or_init(|| {
             let controller = unsafe { WKUserContentController::new(mtm) };
             let world = unsafe { WKContentWorld::defaultClientWorld(mtm) };

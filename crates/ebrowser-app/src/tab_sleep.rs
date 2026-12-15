@@ -341,3 +341,28 @@ fn page_state(page: &WKWebView, hidden_at: Option<f64>) -> PageState {
         ..PageState::default()
     }
 }
+
+impl AppDelegate {
+    /// A page left behind for another tab: its playing video into Picture in Picture, as the
+    /// settings allow for its site and the space switch (Arc's automatic Picture in Picture).
+    pub(crate) fn auto_picture_in_picture(&self, left: Id) {
+        let Some(page) = self.ivars().pages.borrow().get(&left).cloned() else { return };
+        let url = self.with_doc(|d| d.item(left).and_then(|i| i.tab()).map(|t| t.url.clone())).unwrap_or_default();
+        let (allowed, also) = {
+            let s = self.ivars().settings.borrow();
+            (s.allows_auto_picture_in_picture(&url), s.auto_picture_in_picture_on_space_switch)
+        };
+        let from = self.with_doc(|d| d.space_of_item(left));
+        if !allowed || !ebrowser_core::picture_in_picture::opens_on_leaving(from, self.ivars().space.get(), also) {
+            return;
+        }
+        self.probe(&page, ebrowser_core::picture_in_picture::SCRIPT, false, |_| {});
+    }
+
+    /// A page shown again: a video of its in Picture in Picture comes home.
+    pub(crate) fn picture_in_picture_home(&self, back: Id) {
+        if let Some(page) = self.ivars().pages.borrow().get(&back).cloned() {
+            self.probe(&page, ebrowser_core::picture_in_picture::HOME_SCRIPT, false, |_| {});
+        }
+    }
+}

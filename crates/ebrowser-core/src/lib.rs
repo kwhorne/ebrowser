@@ -47,6 +47,7 @@ pub mod spaces;
 pub mod split;
 pub mod split_layouts;
 pub mod space_swipe;
+pub mod picture_in_picture;
 pub mod store;
 pub mod tab_sleep;
 pub mod tab_switcher;

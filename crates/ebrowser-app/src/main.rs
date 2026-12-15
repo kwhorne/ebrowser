@@ -2763,7 +2763,18 @@ impl AppDelegate {
         self.with_doc(|d| self.ivars().prefs.borrow_mut().peek_shown_tab(d, id));
         // In a split, the pane with the keyboard; the split shows with it.
         self.with_doc(|d| d.set_split_focus(id));
+        let leaving = self.ivars().split.shown.borrow().clone();
         self.show_panes(id);
+        // A video playing in a page left behind goes on in its own window (Arc's automatic
+        // Picture in Picture).
+        let shown = self.ivars().split.shown.borrow().clone();
+        for left in leaving.iter().filter(|t| !shown.contains(t)) {
+            self.auto_picture_in_picture(*left);
+        }
+        // A page back on screen takes its video home.
+        for back in shown.iter().filter(|t| !leaving.contains(t)) {
+            self.picture_in_picture_home(*back);
+        }
         if let Some(page) = self.ivars().pages.borrow().get(&id).cloned()
             && let Some(window) = self.ivars().window.borrow().as_ref()
                 && !self.ivars().split.shown.borrow().is_empty() && self.ivars().bar.borrow().is_none() {

@@ -52,6 +52,7 @@ mod downloads;
 mod profiles;
 mod icon_sandbox;
 mod search_keywords;
+mod site_menu;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -150,6 +151,8 @@ struct Ivars {
     page_area: RefCell<Option<Retained<NSView>>>,
     address_box: RefCell<Option<Retained<NSBox>>>,
     address: RefCell<Option<Retained<NSTextField>>>,
+    /// The site menu's sliders at the end of the address field.
+    site_button: RefCell<Option<Retained<objc2_app_kit::NSButton>>>,
     /// The sidebar's rows as laid out, and the views made for those in view.
     sidebar_rows: RefCell<crate::sidebar::SidebarRows>,
     pages: RefCell<HashMap<Id, Retained<WKWebView>>>,
@@ -1840,10 +1843,41 @@ define_class!(
             }
         }
 
-        /// View ▸ Ad Blocking on This Site.
+        /// View ▸ Ad Blocking on This Site, and the site menu's Ad Blocking.
         #[unsafe(method(toggleSiteBlocking:))]
         fn toggle_site_blocking_action(&self, _sender: Option<&AnyObject>) {
             self.toggle_site_blocking();
+        }
+
+        /// The sliders at the end of the address field: the site menu.
+        #[unsafe(method(siteControls:))]
+        fn site_controls(&self, _sender: Option<&AnyObject>) {
+            self.show_site_menu();
+        }
+
+        #[unsafe(method(siteDeveloperMode:))]
+        fn site_developer_mode(&self, _sender: Option<&AnyObject>) {
+            self.toggle_site_developer_mode();
+        }
+
+        #[unsafe(method(sitePictureInPicture:))]
+        fn site_picture_in_picture(&self, _sender: Option<&AnyObject>) {
+            self.toggle_site_picture_in_picture();
+        }
+
+        #[unsafe(method(clearSiteCache:))]
+        fn clear_site_cache(&self, _sender: Option<&AnyObject>) {
+            self.clear_site(site_menu::Clear::Cache);
+        }
+
+        #[unsafe(method(clearSiteCookies:))]
+        fn clear_site_cookies(&self, _sender: Option<&AnyObject>) {
+            self.clear_site(site_menu::Clear::Cookies);
+        }
+
+        #[unsafe(method(clearSiteData:))]
+        fn clear_site_data(&self, _sender: Option<&AnyObject>) {
+            self.clear_site(site_menu::Clear::Everything);
         }
 
         #[unsafe(method(goBack:))]
@@ -2212,7 +2246,10 @@ impl AppDelegate {
             resize(b, 8.0, inner);
         }
         if let Some(a) = self.ivars().address.borrow().as_ref() {
-            resize(a, 18.0, width - 36.0);
+            resize(a, 18.0, width - 36.0 - site_menu::BUTTON);
+        }
+        if let Some(b) = self.ivars().site_button.borrow().as_ref() {
+            resize(b, width - 8.0 - site_menu::BUTTON_GAP - site_menu::BUTTON, site_menu::BUTTON);
         }
         if let Some(s) = self.ivars().sidebar_scroll.borrow().as_ref() {
             resize(s, 8.0, inner);
@@ -3033,7 +3070,7 @@ impl AppDelegate {
         let address_box = ui::fill_box(mtm, rect(8.0, TITLEBAR_INSET, sw - 16.0, 34.0), None, 10.0);
         sidebar.addSubview(&address_box);
         let address = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
-        address.setFrame(rect(18.0, TITLEBAR_INSET + 8.0, sw - 36.0, 18.0));
+        address.setFrame(rect(18.0, TITLEBAR_INSET + 8.0, sw - 36.0 - site_menu::BUTTON, 18.0));
         address.setBezeled(false);
         address.setDrawsBackground(false);
         address.setFocusRingType(NSFocusRingType::None);
@@ -3049,6 +3086,7 @@ impl AppDelegate {
             }
         }
         sidebar.addSubview(&address);
+        self.build_site_button(mtm, &sidebar, sw - 8.0 - site_menu::BUTTON_GAP, TITLEBAR_INSET);
         self.build_sidebar_header(&sidebar);
 
         let list_top = TITLEBAR_INSET + ADDRESS_ROW;
@@ -3115,6 +3153,7 @@ impl AppDelegate {
         if let Some(field) = self.ivars().address.borrow().as_ref() {
             field.setStringValue(&NSString::from_str(text));
         }
+        self.update_site_button(text);
     }
 
     fn focus_address(&self) {
@@ -3182,8 +3221,7 @@ impl AppDelegate {
         unsafe { full.setTarget(None) };
         view.addItem(&NSMenuItem::separatorItem(mtm));
         add_item(mtm, &view, "Reload Page", Some(sel!(reloadPage:)), "r", cmd);
-        // Cra's site menu row (Settings ▸ Privacy ▸ Block ads and trackers); a menu item until
-        // ebrowser has the site menu.
+        // Also the site menu's Ad Blocking row (Settings ▸ Privacy ▸ Block ads and trackers).
         add_item(mtm, &view, "Ad Blocking on This Site", Some(sel!(toggleSiteBlocking:)), "", NSEventModifierFlags::empty());
         add_item(mtm, &view, "Force Reload Page", Some(sel!(hardReload:)), "r", shift_cmd);
         add_item(mtm, &view, "Stop Loading", Some(sel!(stop:)), ".", cmd);

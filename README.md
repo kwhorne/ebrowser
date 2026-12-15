@@ -551,11 +551,19 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       restored pages block from their first load; View ▸ Ad Blocking on This Site pauses a site
       (Cra's pausedFilterHosts) from its next load (`WebKitContentRules`, `BlocklistRules`,
       `WebKitContentBlocking`)
+- [x] The site menu: sliders at the end of the sidebar's address field, there with a web page
+      (Arc's Site Control Center, as a menu): the site and its connection, Copy URL, Developer Mode,
+      Ad Blocking ("Off · Reload page") and Automatic Picture-In-Picture for the site, and Clear
+      Cache, Clear Cookies and Clear Site Data from the page's data store (the last loads the page
+      again past the cache), each with a toast
+- [x] Automatic Picture in Picture: a video playing in a tab you leave goes into its own window
+      (Settings ▸ Tabs, per site in the site menu; a space switch only with "Also when you switch
+      spaces"), and comes home when its tab is shown again
 - [ ] Settings: Strict blocking and Advanced… block lists (EasyList, EasyPrivacy and Cra's catalogue
       are downloaded: not yet decided), Standard's YouTube rules (fetched from uBlock Origin's
-      lists), My filters, cookie banners, fingerprinting protection, the site menu that holds Ad
-      Blocking; DNS over HTTPS, Translation, Picture in Picture on leaving a video tab, Keep in the
-      menu bar, Cra's composed icons
+      lists), My filters, cookie banners, fingerprinting protection; DNS over HTTPS, Translation,
+      Keep in the menu bar, Cra's composed icons. The site menu's Arc parts: Share, Capture, New
+      Boost and extension tiles
 - [ ] Easels, Boosts, ...
 - [x] App bundle (`.app`), signed with a Developer ID, notarized and stapled (see Building)
 - [x] Icons from the web are decoded in a sandbox: the app starts itself again as a helper

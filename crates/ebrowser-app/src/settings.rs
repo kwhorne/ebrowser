@@ -66,10 +66,11 @@ pub enum Switch {
     LittleShortcutEverywhere = 27,
     PersonalFilters = 28,
     KeepInMenuBar = 29,
+    ToolbarFullUrl = 30,
 }
 
 impl Switch {
-    const ALL: [Switch; 29] = [
+    const ALL: [Switch; 30] = [
         Switch::AutoArchive,
         Switch::PeekPinned,
         Switch::PeekShift,
@@ -99,6 +100,7 @@ impl Switch {
         Switch::LittleShortcutEverywhere,
         Switch::PersonalFilters,
         Switch::KeepInMenuBar,
+        Switch::ToolbarFullUrl,
     ];
     fn from_tag(tag: isize) -> Option<Switch> {
         Switch::ALL.into_iter().find(|s| *s as isize == tag)
@@ -609,14 +611,16 @@ impl AppDelegate {
         bars.addSubview(&heading(mtm, "Toolbar", 20.0));
         bars.addSubview(&checkbox(mtm, "Hide the toolbar until the pointer reaches the top of the page", settings.auto_hide_toolbar, Switch::AutoHideToolbar as isize, target, sel!(settingsToggle:), 48.0));
         bars.addSubview(&note(mtm, "The toolbar shows with View ▸ Show Toolbar (⇧⌘D). Hidden, it floats over the page's top edge; a split's panes keep their bars.", 76.0, 34.0));
-        bars.addSubview(&heading(mtm, "Peek", 128.0));
-        bars.addSubview(&checkbox(mtm, "Hide Peek's bar until the pointer reaches its top", settings.auto_hide_peek_toolbar, Switch::AutoHidePeekBar as isize, target, sel!(settingsToggle:), 156.0));
-        bars.addSubview(&heading(mtm, "Little Windows", 200.0));
-        bars.addSubview(&checkbox(mtm, "Hide a Little Window's bar until the pointer reaches its top", settings.auto_hide_little_window_toolbar, Switch::AutoHideLittleStrip as isize, target, sel!(settingsToggle:), 228.0));
+        bars.addSubview(&checkbox(mtm, "Show full URL when Toolbar is enabled", settings.toolbar_shows_full_url, Switch::ToolbarFullUrl as isize, target, sel!(settingsToggle:), 116.0));
+        bars.addSubview(&note(mtm, "The bar shows the page's whole address, path and query included, instead of the site only.", 140.0, 20.0));
+        bars.addSubview(&heading(mtm, "Peek", 180.0));
+        bars.addSubview(&checkbox(mtm, "Hide Peek's bar until the pointer reaches its top", settings.auto_hide_peek_toolbar, Switch::AutoHidePeekBar as isize, target, sel!(settingsToggle:), 208.0));
+        bars.addSubview(&heading(mtm, "Little Windows", 252.0));
+        bars.addSubview(&checkbox(mtm, "Hide a Little Window's bar until the pointer reaches its top", settings.auto_hide_little_window_toolbar, Switch::AutoHideLittleStrip as isize, target, sel!(settingsToggle:), 280.0));
         // Cra's own, not in Arc (GitHub #464).
-        bars.addSubview(&heading(mtm, "Sidebar", 272.0));
-        bars.addSubview(&checkbox(mtm, "Sidebar on the right", settings.sidebar_side == ebrowser_core::settings::SidebarSide::Right, Switch::SidebarOnRight as isize, target, sel!(settingsToggle:), 300.0));
-        bars.addSubview(&note(mtm, "The window laid out in a mirror: the sidebar, its window buttons and the hidden sidebar's edge on the right.", 324.0, 34.0));
+        bars.addSubview(&heading(mtm, "Sidebar", 324.0));
+        bars.addSubview(&checkbox(mtm, "Sidebar on the right", settings.sidebar_side == ebrowser_core::settings::SidebarSide::Right, Switch::SidebarOnRight as isize, target, sel!(settingsToggle:), 352.0));
+        bars.addSubview(&note(mtm, "The window laid out in a mirror: the sidebar, its window buttons and the hidden sidebar's edge on the right.", 376.0, 34.0));
         add_tab(mtm, &tabs, "Toolbar", &bars);
 
         // Passwords
@@ -817,6 +821,7 @@ impl AppDelegate {
                 Switch::LittleShortcutEverywhere => s.little_window_shortcut_everywhere = on,
                 Switch::PersonalFilters => s.personal_filters_enabled = on,
                 Switch::KeepInMenuBar => s.keep_in_menu_bar = on,
+                Switch::ToolbarFullUrl => s.toolbar_shows_full_url = on,
                 Switch::SidebarOnRight => {
                     s.sidebar_side = if on { ebrowser_core::settings::SidebarSide::Right } else { ebrowser_core::settings::SidebarSide::Left }
                 }
@@ -829,6 +834,9 @@ impl AppDelegate {
         }
         if switch == Switch::KeepInMenuBar {
             self.update_menu_bar_item();
+        }
+        if switch == Switch::ToolbarFullUrl {
+            self.refresh_toolbars();
         }
         if switch == Switch::LittleShortcutEverywhere {
             crate::global_hotkey::set(on);

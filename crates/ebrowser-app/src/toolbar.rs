@@ -187,6 +187,15 @@ impl AppDelegate {
     }
 
     /// Every bar: the panes', the Peek's and the Little Windows' strips.
+    /// The address a bar shows: the site, or the whole address with "Show full URL" on.
+    fn bar_address(&self, url: Option<&str>) -> String {
+        if self.ivars().settings.borrow().toolbar_shows_full_url {
+            toolbar::full_address_text(url)
+        } else {
+            toolbar::address_text(url)
+        }
+    }
+
     pub(crate) fn refresh_toolbars(&self) {
         {
             // Closed pages' colours go with them.
@@ -238,7 +247,7 @@ impl AppDelegate {
                 loading: unsafe { page.isLoading() },
             };
             let colour = self.page_bar_colour(&page).unwrap_or_else(NSColor::whiteColor);
-            self.fill_bar(&bar, &id.to_string(), &Composition::new(pane), &toolbar::address_text(url.as_deref()), colour, false);
+            self.fill_bar(&bar, &id.to_string(), &Composition::new(pane), &self.bar_address(url.as_deref()), colour, false);
         }
     }
 
@@ -421,7 +430,7 @@ impl AppDelegate {
             right: Vec::new(),
         };
         let colour = self.page_bar_colour(&page).unwrap_or_else(NSColor::whiteColor);
-        self.fill_bar(&bar, PEEK_MARK, &c, &toolbar::address_text(url.as_deref()), colour, true);
+        self.fill_bar(&bar, PEEK_MARK, &c, &self.bar_address(url.as_deref()), colour, true);
         if let Some(card) = unsafe { bar.superview() } {
             let b = card.bounds();
             let floats = self.peek_bar_floats();

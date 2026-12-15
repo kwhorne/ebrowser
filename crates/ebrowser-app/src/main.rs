@@ -723,6 +723,9 @@ define_class!(
             let Some(page) = object.and_then(|o| o.downcast_ref::<WKWebView>()) else { return };
             match key_path.map(|k| k.to_string()).as_deref() {
                 Some("title") => self.title_changed(page),
+                // A page that moves itself (history.pushState, a sign-in that routes in script)
+                // changes its address without a navigation: the tab, the field and the bars follow.
+                Some("URL") => self.url_changed(page),
                 Some("fullscreenState") => self.page_full_screen_changed(page),
                 // The toolbar's ↻ is an ✕ while the page loads.
                 Some("loading") => {
@@ -2642,7 +2645,7 @@ impl AppDelegate {
             unsafe {
                 page.addObserver_forKeyPath_options_context(observer, &NSString::from_str("title"), NSKeyValueObservingOptions::New, std::ptr::null_mut());
                 page.addObserver_forKeyPath_options_context(observer, &NSString::from_str("fullscreenState"), NSKeyValueObservingOptions::New, std::ptr::null_mut());
-                for key in ["loading", "canGoBack", "canGoForward"] {
+                for key in ["loading", "canGoBack", "canGoForward", "URL"] {
                     page.addObserver_forKeyPath_options_context(observer, &NSString::from_str(key), NSKeyValueObservingOptions::New, std::ptr::null_mut());
                 }
             }
@@ -2651,6 +2654,24 @@ impl AppDelegate {
     }
 
     /// The title of `page` changed: its tab keeps it and its row shows it; a Little Window's bar too.
+    /// A page's address changed, with or without a navigation.
+    fn url_changed(&self, page: &WKWebView) {
+        let url = unsafe { page.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+        if url.is_empty() || url == "about:blank" {
+            return;
+        }
+        let tab = self.ivars().pages.borrow().iter().find(|(_, p)| &***p == page).map(|(id, _)| *id);
+        if let Some(id) = tab {
+            let known = self.with_doc(|d| d.item(id).and_then(|i| i.tab()).map(|t| t.url.clone()));
+            if known.as_deref() != Some(url.as_str()) {
+                self.page_changed(page);
+                self.refresh_toolbars();
+            }
+        } else if let Some(i) = self.is_little_page(page) {
+            self.refresh_little_bar(i);
+        }
+    }
+
     fn title_changed(&self, page: &WKWebView) {
         let title = unsafe { page.title() }.map(|s| s.to_string()).unwrap_or_default();
         if title.is_empty() {
@@ -2695,7 +2716,7 @@ impl AppDelegate {
             unsafe {
                 page.removeObserver_forKeyPath(observer, &NSString::from_str("title"));
                 page.removeObserver_forKeyPath(observer, &NSString::from_str("fullscreenState"));
-                for key in ["loading", "canGoBack", "canGoForward"] {
+                for key in ["loading", "canGoBack", "canGoForward", "URL"] {
                     page.removeObserver_forKeyPath(observer, &NSString::from_str(key));
                 }
             }

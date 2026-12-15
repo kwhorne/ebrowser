@@ -124,6 +124,21 @@ pub fn address_x(width: f64, bar_width: f64, left_end: f64, right_start: f64, ga
     lowest.max(((bar_width - width) / 2.0).min(highest))
 }
 
+/// What the bar shows with "Show full URL" on (Arc's Show Full URL): host, path and query,
+/// without the scheme, "www." or the fragment; else as address_text.
+pub fn full_address_text(url: Option<&str>) -> String {
+    match url {
+        Some(u) if u.starts_with("http://") || u.starts_with("https://") => {
+            let rest = u.split_once("://").map(|(_, r)| r).unwrap_or(u);
+            let rest = rest.split('#').next().unwrap_or(rest);
+            let rest = rest.strip_prefix("www.").unwrap_or(rest);
+            let rest = rest.strip_suffix('/').unwrap_or(rest);
+            if rest.is_empty() { address_text(url) } else { rest.to_string() }
+        }
+        _ => address_text(url),
+    }
+}
+
 /// What the bar shows for a page: its host without "www." (Arc shows the host only), the
 /// placeholder for a blank page.
 pub fn address_text(url: Option<&str>) -> String {
@@ -221,6 +236,9 @@ mod tests {
         assert_eq!(address_text(Some("https://Docs.Rust-Lang.org/std")), "docs.rust-lang.org");
         assert_eq!(address_text(Some("about:blank")), PLACEHOLDER);
         assert_eq!(address_text(None), PLACEHOLDER);
+        assert_eq!(full_address_text(Some("https://www.inside.example.no/login?next=%2F#x")), "inside.example.no/login?next=%2F");
+        assert_eq!(full_address_text(Some("https://example.no/")), "example.no");
+        assert_eq!(full_address_text(None), PLACEHOLDER);
         assert_eq!(address_text(Some("file:///Users/me/Saved%20Page.html")), "Saved Page.html");
     }
 

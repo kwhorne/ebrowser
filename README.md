@@ -467,8 +467,13 @@ Tools are enough) and links FoundationModels weakly, so the app still opens befo
       centred on the bar (a click opens ⌘L), and Split View; the toggle first while the sidebar is
       hidden. Split panes get close, and the unfocused ones only ← → and the address. The bar takes
       the colour of its page's top-right corner once it loaded (Cra's ToolbarSample), white until
-      then. The sidebar keeps only its toggle, and its address field goes. Not ported: the
-      developer bar, extensions, Show Full URL, the reload menu, and hover reveal on unfocused panes
+      then. The sidebar keeps only its toggle, and its address field goes. Settings ▸ Toolbar ▸
+      "Show full URL when Toolbar is enabled" (`toolbarShowsFullURL`) shows host, path and query.
+      Not ported: the developer bar, extensions, the address's menu, the reload menu, and hover
+      reveal on unfocused panes
+- [x] Pages that move themselves (history.pushState, sign-ins that route in script): the tab, the
+      address field and the bars follow the page's URL as it changes, not only on a navigation; a
+      tab whose page title has no letter or digit ("-") shows its address (host and path) instead
 - [x] Toolbar auto-hide (Cra's ToolbarAutoHide, Settings ▸ Toolbar, `autoHideToolbar` and
       `autoHidePeekToolbar`): the bar of a page shown alone floats over the page's top edge, out of
       sight; the pointer resting 0.1 s in the strip at the card's top (6 pt in, up to 4 pt past

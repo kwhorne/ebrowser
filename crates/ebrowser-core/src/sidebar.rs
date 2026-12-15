@@ -752,8 +752,12 @@ impl SidebarItem {
             if let Some(e) = self.error_page_title.as_ref().filter(|e| !e.is_empty()) {
                 return e.clone();
             }
-            if !tab.saved_title.is_empty() {
+            // A title with no letter or digit ("-", "|") names nothing: the address does.
+            if tab.saved_title.chars().any(char::is_alphanumeric) {
                 return tab.saved_title.clone();
+            }
+            if !tab.saved_title.is_empty() {
+                return address_label(&tab.url);
             }
             return url::host(&tab.url).unwrap_or(&tab.url).to_string();
         }
@@ -774,6 +778,16 @@ impl SidebarItem {
                 tab.note_title(title, pinned);
             }
     }
+}
+
+/// An address as a row shows it in place of a title: host and path, without the scheme, "www.",
+/// the query or the fragment ("inside.example.no/login").
+pub fn address_label(address: &str) -> String {
+    let rest = address.split_once("://").map(|(_, r)| r).unwrap_or(address);
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if rest.is_empty() { address.to_string() } else { rest.to_string() }
 }
 
 #[derive(Serialize)]
@@ -1304,6 +1318,18 @@ mod tests {
         d.extend_from_slice(&h.to_be_bytes());
         d.extend_from_slice(&[8, 6, 0, 0, 0]);
         d
+    }
+
+    #[test]
+    fn a_title_of_only_punctuation_gives_way_to_the_address() {
+        let tab = SidebarItem::new_tab("https://www.inside.example.no/orders/42?token=x#top", "-", None);
+        assert_eq!(tab.display_title(), "inside.example.no/orders/42");
+        let tab = SidebarItem::new_tab("https://example.no/", " | ", None);
+        assert_eq!(tab.display_title(), "example.no");
+        // A title with a letter or digit stays, in any script.
+        assert_eq!(SidebarItem::new_tab("https://example.no/", "Ordre – 42", None).display_title(), "Ordre – 42");
+        assert_eq!(SidebarItem::new_tab("https://example.no/", "東京", None).display_title(), "東京");
+        assert_eq!(address_label("file:///Users/a/b.html"), "/Users/a/b.html");
     }
 
     /// Cra's FolderIconLookTests: "More folder icons" off, every folder looks as in Arc.
